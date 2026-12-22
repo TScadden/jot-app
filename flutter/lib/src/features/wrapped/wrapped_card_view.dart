@@ -317,34 +317,42 @@ class WrappedCardView extends StatelessWidget {
             child: Text('$year YEAR IN REVIEW',
                 style: _type(28, weight: FontWeight.w700, color: _lavender, tracking: 2.2)),
           ),
-          Positioned(top: 230, child: _glyph(_heartgem, 420)),
+          Positioned(top: 205, child: _glyph(_heartgem, 370)),
           Positioned(
-            top: 679,
+            top: 601,
             child: Text(
               '$year',
               key: ValueKey('wrappedHero_${card.cardId}'),
-              style: _type(225, family: 'Anton', color: _lavender, height: 1.1),
+              style: _type(198, family: 'Anton', color: _lavender, height: 1.1),
             ),
           ),
           Positioned(
-            top: 940,
-            left: 105,
-            right: 105,
-            height: 265,
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: SizedBox(
-                width: 870,
-                child: _highlighted(
-                  card.body,
-                  _type(60, weight: FontWeight.w800, height: 1.34),
-                  key: ValueKey('wrappedBody_${card.cardId}'),
-                ),
-              ),
+            top: 827,
+            left: 90,
+            right: 90,
+            height: 315,
+            // Lay the paragraph out at its actual available width. A FittedBox
+            // around an oversized paragraph shrinks the entire width with it.
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final style = _closingBodyStyle(context,
+                    constraints.maxWidth, constraints.maxHeight);
+                return Center(
+                  child: SizedBox(
+                    width: constraints.maxWidth,
+                    child: _highlighted(
+                      card.body,
+                      style,
+                      key: ValueKey('wrappedBody_${card.cardId}'),
+                      textScaler: TextScaler.noScaling,
+                    ),
+                  ),
+                );
+              },
             ),
           ),
           Positioned(
-            top: 1302,
+            top: 1185,
             left: 62,
             right: 62,
             child: Column(
@@ -362,9 +370,44 @@ class WrappedCardView extends StatelessWidget {
               ],
             ),
           ),
-          _foot(),
+          // Closing stats end at y=1675. Reserve a separate region for
+          // even a multi-line source/date footer in exports and playback.
+          Positioned(
+            left: 101,
+            right: 80,
+            top: 1700,
+            bottom: 68,
+            child: Align(
+              alignment: Alignment.bottomLeft,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.bottomLeft,
+                child: SizedBox(width: 899, child: _footContent()),
+              ),
+            ),
+          ),
         ],
       );
+  }
+
+  TextStyle _closingBodyStyle(BuildContext context, double width, double height) {
+    // Fit the font, rather than the whole column, to preserve legible
+    // full-width centered lines for short and long closing summaries.
+    var size = 44.0;
+    while (size > 12) {
+      final style = _type(size, weight: FontWeight.w800, height: 1.23);
+      final painter = TextPainter(
+        text: TextSpan(text: card.body, style: style),
+        textAlign: TextAlign.center,
+        textDirection: Directionality.of(context),
+        textScaler: TextScaler.noScaling,
+      )..layout(maxWidth: width);
+      final fits = painter.height <= height;
+      painter.dispose();
+      if (fits) return style;
+      size -= 1;
+    }
+    return _type(size, weight: FontWeight.w800, height: 1.23);
   }
 
   Widget _tile(WrappedRow row, AssetImage icon) {
@@ -400,7 +443,11 @@ class WrappedCardView extends StatelessWidget {
         left: 101,
         right: 80,
         bottom: 68,
-        child: Column(
+        child: _footContent(),
+      );
+
+  Widget _footContent() => Column(
+          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (card.sourceLine != null)
@@ -415,8 +462,7 @@ class WrappedCardView extends StatelessWidget {
               style: _type(30, color: _quietColor),
             ),
           ],
-        ),
-      );
+        );
 
   Widget _glyph(AssetImage image, double size, {Key? key, bool badge = false}) {
     final glyph = Image(
@@ -441,7 +487,8 @@ class WrappedCardView extends StatelessWidget {
     );
   }
 
-  Widget _highlighted(String text, TextStyle style, {Key? key}) => Text.rich(
+  Widget _highlighted(String text, TextStyle style,
+          {Key? key, TextScaler? textScaler}) => Text.rich(
         TextSpan(
           children: [
             for (final part in RegExp('($_number)|([^0-9]+)').allMatches(text))
@@ -453,6 +500,7 @@ class WrappedCardView extends StatelessWidget {
         ),
         key: key,
         textAlign: TextAlign.center,
+        textScaler: textScaler,
         style: style,
       );
 }

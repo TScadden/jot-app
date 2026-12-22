@@ -148,6 +148,7 @@ Future<void> pumpChat(
   required FakeCalendarBridge bridge,
   required List<CoachChatMessage> messages,
   bool connected = true,
+  bool banditDesign = false,
   List<http.BaseRequest>? log,
 }) async {
   await tester.pumpWidget(MaterialApp(
@@ -155,6 +156,7 @@ Future<void> pumpChat(
       backend: backendWith(chatBackend(log ?? [])),
       calendarService: serviceFor(bridge),
       calendarConnected: connected,
+      banditDesign: banditDesign,
       calendarEmail: 'me@example.com',
       sessionId: 's1',
       sessionTitle: 'Chat',
@@ -538,6 +540,32 @@ void main() {
   });
 
   group('calendar approval flows', () {
+    testWidgets('Bandit previews Calendar changes without applying them',
+        (tester) async {
+      final bridge = FakeCalendarBridge();
+      await pumpChat(tester, bridge: bridge, messages: const [_addMsg],
+          banditDesign: true);
+      final approve = find.widgetWithText(ElevatedButton, 'Approve');
+      expect(approve, findsOneWidget);
+      expect(tester.widget<ElevatedButton>(approve).onPressed, isNull);
+      expect(bridge.callsTo('insertEvent'), isEmpty);
+      expect(bridge.callsTo('deleteEventsByTitleOnDate'), isEmpty);
+    });
+
+    testWidgets('Bandit Deny leaves the calendar untouched', (tester) async {
+      final bridge = FakeCalendarBridge();
+      await pumpChat(tester, bridge: bridge, messages: const [_addMsg],
+          banditDesign: true);
+      final deny = find.text('Deny');
+      await tester.ensureVisible(deny);
+      await tester.pumpAndSettle();
+      await tester.tap(deny);
+      await tester.pumpAndSettle();
+      expect(bridge.callsTo('insertEvent'), isEmpty);
+      expect(bridge.callsTo('deleteEventsByTitleOnDate'), isEmpty);
+    });
+
+
     testWidgets('approve add, granted → insert once, confirmation, '
         'tag APPROVED', (tester) async {
       final bridge = FakeCalendarBridge();

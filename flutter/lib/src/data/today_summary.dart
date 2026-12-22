@@ -1126,12 +1126,15 @@ class TodaySummaryData {
 
   /// True when the sync pull succeeded (plan sources are live).
   final bool pullSucceeded;
+  /// False means the plan could not be read, not an empty or completed day.
+  final bool planKnown;
 
   const TodaySummaryData({
     required this.plan,
     required this.trends,
     this.fromCache = false,
     this.pullSucceeded = false,
+    this.planKnown = true,
   });
 }
 
@@ -1207,6 +1210,75 @@ class TodaySummaryLoader {
   /// re-saves the cache with plan + fresh trends together.
   TodayPlanData? _lastPlan;
 
+  ({String owner, int generation, String day, String category,
+      List<QuickLogEntry> entries})? _medicationContext;
+
+  void _rememberMedicationContext(String? email, String day,
+      String? category, List<QuickLogEntry> entries,
+      ({String owner, int generation})? origin) {
+    final owner = LogEntryOutbox.normalizeEmail(email);
+    if (owner == null || category == null || origin == null ||
+        origin.owner != owner) {
+      return;
+    }
+    _medicationContext = (
+      owner: owner, generation: origin.generation, day: day,
+      category: category, entries: entries,
+    );
+  }
+
+  Future<TodayPlanData> _withQueuedMedicationLogs(
+    TodayPlanData plan, String? email, DateTime at, String category,
+  ) async {
+    final entries = await LogEntryOutbox.instance.durableEntriesForOwner(email);
+    if (entries.isEmpty) return plan;
+    final day = dateStrOf(at);
+    final pending = entries.where((entry) =>
+        entry.categoryId == category &&
+        dateStrOf(DateTime.fromMillisecondsSinceEpoch(entry.timestamp)) == day);
+    final bodies = {for (final entry in pending) entry.body.trim()};
+    final open = <TodayPlanItem>[];
+    final done = <TodayPlanItem>[...plan.resolvedItems];
+    var overdue = plan.overdueCount;
+    for (final item in plan.items) {
+      final body = _medicationLogBody(item);
+      final status = item.kind == PlanItemKind.medication
+          ? bodies.contains(body)
+              ? DoseStatus.taken
+              : bodies.contains('[Corrected to Skipped] $body')
+                  ? DoseStatus.skipped
+                  : null
+          : null;
+      if (status == null) {
+        open.add(item);
+      } else {
+        if (item.slot == 'Morning' && at.hour >= 12 && overdue > 0) {
+          overdue--;
+        }
+        done.add(TodayPlanItem(
+          kind: item.kind, id: item.id, title: item.title,
+          timeDisplay: item.timeDisplay, isCompleted: status == DoseStatus.taken,
+          status: status, dose: item.dose, medKey: item.medKey, slot: item.slot,
+        ));
+      }
+    }
+    if (open.length == plan.items.length) return plan;
+    final remaining = open.length;
+    return TodayPlanData(
+      items: open, resolvedItems: done, plannedCount: plan.plannedCount,
+      remainingCount: remaining, overdueCount: overdue,
+      summaryText: remaining == 0
+          ? 'Everything planned for today is complete'
+          : '$remaining item${remaining > 1 ? 's' : ''} remaining'
+              '${overdue > 0 ? ' · $overdue overdue' : ''}',
+    );
+  }
+
+  static String _medicationLogBody(TodayPlanItem item) {
+    final dose = item.dose.trim();
+    return 'Took ${item.title}${dose.isEmpty ? '' : ' $dose'}';
+  }
+
   /// Daily Summary race (Nov 20, 2026) — serializes the entry-write
   /// critical section (fetch snapshot → allocate id → post) across
   /// ALL of this loader's actions. The card serializes its own
@@ -1249,6 +1321,7 @@ class TodaySummaryLoader {
     final at = now ?? DateTime.now();
     final todayStr = dateStrOf(at);
     final email = await _email();
+    final origin = await _captureMedSession();
     try {
       final profile = await backend.fetchProfile();
       if (profile != null) {
@@ -1260,21 +1333,24 @@ class TodaySummaryLoader {
         final reads = await Future.wait<Object?>([
           backend.fetchLogEntryDtos(),
           backend.fetchLogCategories(),
-          backend.fetchHabits(),
+          backend.fetchHabitsOrNull(),
           planStore.load(email: email, todayStr: todayStr),
         ]);
         final entries = reads[0] as List<QuickLogEntry>;
         final categories = reads[1] as List<QuickLogCategory>;
         // Offline-streak package: check-ins still waiting in the
         // habit outbox read as made.
-        final pulledHabits = reads[2] as List<HabitDto>;
+        final pulledHabits = reads[2] as List<HabitDto>?;
+        // A failed habits endpoint is not an empty roster. Fall back to
+        // the last confirmed plan instead of showing a false All done.
+        if (pulledHabits == null) throw StateError('Habits unavailable');
         final habits = outbox.hasPending
             ? await outbox.overlay(pulledHabits, owner: email)
             : pulledHabits;
         final localState = reads[3] as TodayPlanLocalState;
         final medCategoryId = resolveSummaryCategoryId(categories,
             name: 'Medication', fallbackId: 8);
-        final plan = buildTodayPlan(
+        final confirmedPlan = buildTodayPlan(
           medications: _parseMeds(profile),
           reminders: _parseReminders(profile),
           habits: habits,
@@ -1283,14 +1359,18 @@ class TodaySummaryLoader {
           medicationCategoryId: medCategoryId,
           now: at,
         );
-        _lastPlan = plan;
+        _rememberMedicationContext(email, todayStr, medCategoryId, entries,
+            origin);
+        final plan = await _withQueuedMedicationLogs(
+            confirmedPlan, email, at, medCategoryId ?? '8');
+        _lastPlan = confirmedPlan;
         final cached =
             await cache.load(email: email, todayStr: todayStr);
         final knownTrends = cached?.trends ?? const <TrendComparison>[];
         unawaited(cache.save(
             email: email,
             todayStr: todayStr,
-            plan: plan,
+            plan: confirmedPlan,
             trends: knownTrends));
         return TodaySummaryData(
             plan: plan, trends: knownTrends, pullSucceeded: true);
@@ -1299,15 +1379,22 @@ class TodaySummaryLoader {
       // Fall through to the cache path — a summary load failure must
       // never surface as an error or a blank section.
     }
-    // Offline-streak package: with no connection, rebuild today's
-    // plan from the last answered pull + habits (with queued
-    // check-ins applied), so the summary can still be worked
-    // through offline — including on a new day the last-known
-    // cache does not cover.
+    final cached = await loadCachedPlan(now: at);
+    if (cached != null) _lastPlan = cached.plan;
+    return cached ?? const TodaySummaryData(
+        plan: TodayPlanData.empty, trends: <TrendComparison>[], planKnown: false);
+  }
+
+  /// Fast local first paint, also used when the fresh read cannot answer.
+  /// A plan reconstructed from the last confirmed roster includes queued
+  /// offline check-ins and local medication actions, even on a new day.
+  Future<TodaySummaryData?> loadCachedPlan({DateTime? now}) async {
+    final at = now ?? DateTime.now();
+    final todayStr = dateStrOf(at);
+    final email = await _email();
     final offline =
         offlineSnapshot.isEnabled ? await _offlinePlan(at, email) : null;
     if (offline != null) {
-      _lastPlan = offline;
       final cachedTrends =
           (await cache.load(email: email, todayStr: todayStr))?.trends;
       return TodaySummaryData(
@@ -1317,12 +1404,16 @@ class TodaySummaryLoader {
     }
     final cached = await cache.load(email: email, todayStr: todayStr);
     if (cached != null) {
-      _lastPlan = cached.plan;
+      final context = _medicationContext;
+      final category = context?.owner == LogEntryOutbox.normalizeEmail(email)
+          ? context?.category
+          : null;
       return TodaySummaryData(
-          plan: cached.plan, trends: cached.trends, fromCache: true);
+          plan: await _withQueuedMedicationLogs(
+            cached.plan, email, at, category ?? '8'),
+          trends: cached.trends, fromCache: true);
     }
-    return const TodaySummaryData(
-        plan: TodayPlanData.empty, trends: <TrendComparison>[]);
+    return null;
   }
 
   /// Trends phase: live comparisons from Health Connect + the pulled
@@ -1373,6 +1464,7 @@ class TodaySummaryLoader {
   /// Today's plan from [offlineSnapshot] (offline-streak package),
   /// or null when no complete snapshot exists for this account.
   Future<TodayPlanData?> _offlinePlan(DateTime at, String? email) async {
+    final origin = await _captureMedSession();
     try {
       final profile = await offlineSnapshot.profile(owner: email);
       final rawHabits = await offlineSnapshot.habits(owner: email);
@@ -1380,8 +1472,13 @@ class TodaySummaryLoader {
       final habits = await outbox.overlay(rawHabits, owner: email);
       final categories =
           await offlineSnapshot.categories(owner: email) ?? const [];
-      final saved = await offlineSnapshot.entries(owner: email) ?? const [];
-      final entries = LogEntryOutbox.instance.merge(saved);
+      final saved = await offlineSnapshot.entries(owner: email);
+      if (saved == null) return null;
+      final entries = await LogEntryOutbox.instance
+          .mergeDurablyForOwner(saved, email);
+      final category = resolveSummaryCategoryId(categories,
+          name: 'Medication', fallbackId: 8);
+      _rememberMedicationContext(email, dateStrOf(at), category, saved, origin);
       final localState =
           await planStore.load(email: email, todayStr: dateStrOf(at));
       return buildTodayPlan(
@@ -1390,8 +1487,7 @@ class TodaySummaryLoader {
         habits: habits,
         localState: localState,
         entries: entries,
-        medicationCategoryId: resolveSummaryCategoryId(categories,
-            name: 'Medication', fallbackId: 8),
+        medicationCategoryId: category,
         now: at,
       );
     } catch (_) {
@@ -1403,11 +1499,12 @@ class TodaySummaryLoader {
   /// each lands on its own day, and its History row carries the
   /// moment it was tapped. Returns the number delivered. Never
   /// throws.
-  Future<int> flushOfflineHabitLogs() async {
+  Future<int> flushOfflineHabitLogs({bool Function()? mayContinue}) async {
     try {
       return await outbox.flush(
         backend,
         owner: await _email(),
+        mayContinue: mayContinue,
         mirror: (log) async {
           if (log.completed) {
             await postHabitCompletionEntry(log.title, now: log.at);
@@ -1662,8 +1759,9 @@ class TodaySummaryLoader {
   /// done, and the drain reload then removed it again, so the row
   /// flickered back in and out (Dec 19, 2026).
   Future<bool> setHabitCompleted(TodayPlanItem item, bool completed,
-      {DateTime? now, VoidCallback? onHabitNotFound}) async {
+      {DateTime? now, VoidCallback? onHabitNotFound, VoidCallback? onPrimaryLanded}) async {
     final at = now ?? DateTime.now();
+    final actionOwner = await _email();
     HabitWriteOutcome outcome;
     try {
       outcome = await backend.logHabitWithOutcome(
@@ -1681,7 +1779,8 @@ class TodaySummaryLoader {
       // moment it was tapped and the day it belongs to, and counts
       // on this phone right away; it is delivered (still dated
       // today) when the connection returns.
-      return outbox.stage(
+      if (await _email() != actionOwner) return false;
+      final staged = await outbox.stage(
         PendingHabitLog(
           habitId: item.habitId,
           title: item.title,
@@ -1689,10 +1788,23 @@ class TodaySummaryLoader {
           completed: completed,
           at: at,
         ),
-        owner: await _email(),
+        owner: actionOwner,
       );
+      if (staged && await _email() == actionOwner) onPrimaryLanded?.call();
+      return staged;
     }
     if (outcome != HabitWriteOutcome.success) return false;
+    // The check-in itself is authoritative. Update the existing confirmed
+    // roster before its History mirror or reminder bridge can stall.
+    if (await _email() == actionOwner) {
+      try {
+        await offlineSnapshot.applyConfirmedHabitLog(
+          habitId: item.habitId, date: dateStrOf(at), completed: completed,
+          owner: actionOwner,
+        );
+      } catch (_) {}
+      onPrimaryLanded?.call();
+    }
     try {
       // Mirror the accepted check-in to History before the notification
       // projection, whose bridge can stall. Its verdict no longer
@@ -1772,6 +1884,87 @@ class TodaySummaryLoader {
     }
   }
 
+  /// Persist a Summary tap before dispatching its network write. The
+  /// encrypted outbox row is the completion receipt; retry always uses
+  /// its exact id, and History can still delete the row to undo the tap.
+  Future<bool> stageMedicationTap(TodayPlanItem item, DoseStatus status,
+      {required DateTime at, String? expectedOwner}) async {
+    final context = _medicationContext;
+    final day = dateStrOf(at);
+    if (context == null || context.day != day ||
+        item.kind != PlanItemKind.medication ||
+        (status != DoseStatus.taken && status != DoseStatus.skipped) ||
+        (expectedOwner != null &&
+            LogEntryOutbox.normalizeEmail(expectedOwner) != context.owner)) {
+      return false;
+    }
+    final origin = await _captureMedSession();
+    if (origin == null || origin.owner != context.owner ||
+        origin.generation != context.generation) {
+      return false;
+    }
+    final queue = LogEntryOutbox.instance;
+    try {
+      final ready = await sessionStore.withCredentials((generation) async {
+        if (generation != origin.generation ||
+            LogEntryOutbox.normalizeEmail(await sessionStore.readEmail()) !=
+                origin.owner ||
+            (await sessionStore.readToken())?.trim().isNotEmpty != true) {
+          return false;
+        }
+        if (queue.isLoaded && queue.ownerEmail != null &&
+            queue.ownerEmail != origin.owner) {
+          return false;
+        }
+        await queue.load(ownerEmail: origin.owner);
+        if (!queue.isLoaded || queue.ownerEmail != origin.owner) return false;
+        final base = _medicationLogBody(item);
+        final skipped = '[Corrected to Skipped] $base';
+        final body = status == DoseStatus.taken ? base : skipped;
+        final entries = await queue.mergeDurablyForOwner(
+            context.entries, origin.owner);
+        QuickLogEntry? correction;
+        for (final entry in entries) {
+          if (entry.categoryId != context.category ||
+              dateStrOf(DateTime.fromMillisecondsSinceEpoch(entry.timestamp)) != day) {
+            continue;
+          }
+          if (entry.body.trim() == body) return true;
+          if (status == DoseStatus.skipped && entry.body.trim() == base) {
+            correction = entry;
+          }
+        }
+        final entry = QuickLogEntry(
+          id: correction?.id ?? generateUuidV4(),
+          categoryId: context.category,
+          body: body,
+          chips: correction?.chips ?? '[]',
+          manualText: correction?.manualText ?? '',
+          timestamp: correction?.timestamp ?? at.millisecondsSinceEpoch,
+        );
+        return queue.stage(entry,
+          serverKnown: correction != null &&
+              (queue.recordFor(correction.id)?.serverKnown ?? true),
+          ownerEmail: origin.owner, requireOwnerMatch: true);
+      });
+      if (ready) {
+        // Deliberately outside the credential lock: a stalled POST
+        // cannot hold a later tap's local stage.
+        unawaited(TabsBackend.forSession(origin.generation, () async {
+          try {
+            await queue.flush(backend,
+              mayContinue: () => queue.ownerEmail == origin.owner);
+          } catch (_) {
+            // A failed send remains durable for the next sync/retry.
+          }
+        }));
+      }
+      return ready;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Medication Take / Skip — native `markMedicationAction` →
   /// `ScheduledDoseRepository.recordDoseAction`:
   /// - the action itself is recorded device-locally (plan store);
@@ -1801,10 +1994,14 @@ class TodaySummaryLoader {
   /// [LogEntryOutbox] (the quick-log/history pattern), where it
   /// survives restart and flushes on the next sync trigger.
   Future<void> setMedicationAction(TodayPlanItem item, DoseStatus status,
-      {DateTime? now}) async {
+      {DateTime? now, VoidCallback? onPrimaryLanded}) async {
     final at = now ?? DateTime.now();
     final todayStr = dateStrOf(at);
     final email = await _email();
+    final origin = await _captureMedSession();
+    if (origin != null && origin.owner != LogEntryOutbox.normalizeEmail(email)) {
+      return;
+    }
     await planStore.setMedAction(
       email: email,
       todayStr: todayStr,
@@ -1815,13 +2012,25 @@ class TodaySummaryLoader {
     if (status != DoseStatus.taken && status != DoseStatus.skipped) {
       return;
     }
+    // Verify the device-local action really landed before the completion
+    // trigger; history delivery below may wait on a failed sync pull.
+    final verified = await planStore.load(email: email, todayStr: todayStr);
+    if (verified.medActions[TodayPlanStore.medActionKey(item.medKey, item.slot)] == status &&
+        await _email() == email &&
+        (origin == null || await _captureMedSession() == origin)) {
+      onPrimaryLanded?.call();
+    }
     // The fetch → allocate → deliver section runs inside the
     // loader's serialized entry-write chain (see [_runEntryWrite]):
     // its snapshot, its maxId allocation, and the outbox staging
     // that inherits both can never interleave with another
     // completion's. The device-local record above stays OUTSIDE
     // the chain — it must land even when the entry write fails.
-    await _runEntryWrite(() async {
+    // The local plan may be usable while disconnected, but a history
+    // write/retry must belong to the action's authenticated session.
+    if (origin == null) return;
+    await _runEntryWrite(() => TabsBackend.forSession(origin.generation, () async {
+      if (await _captureMedSession() != origin) return;
       backend.invalidateSyncPull();
       var entries = const <QuickLogEntry>[];
       var categories = const <QuickLogCategory>[];
@@ -1836,6 +2045,7 @@ class TodaySummaryLoader {
         entries = const <QuickLogEntry>[];
         categories = const <QuickLogCategory>[];
       }
+      if (await _captureMedSession() != origin) return;
       final dose = item.dose.trim();
       final doseSuffix = dose.isNotEmpty ? ' $dose' : '';
       final body = status == DoseStatus.taken
@@ -1853,6 +2063,7 @@ class TodaySummaryLoader {
         // exists — so the log is recovered on the next flush instead
         // of being silently dropped.
         await _stageNewMedEntry(
+          origin: origin,
           categoryId: '8',
           body: body,
           timestamp: at.millisecondsSinceEpoch,
@@ -1901,82 +2112,92 @@ class TodaySummaryLoader {
         );
         serverKnown = false;
       }
-      await _deliverMedEntry(entry, serverKnown: serverKnown);
+      await _deliverMedEntry(entry, origin: origin, serverKnown: serverKnown);
       backend.invalidateSyncPull();
-    });
+    }));
   }
 
-  /// Posts one medication entry, checking the result the way
-  /// [_postCompletionEntry] does: `postLogEntries` returns false on
-  /// HTTP failure instead of throwing, so BOTH outcomes are failure.
-  /// On failure the entry is staged in [LogEntryOutbox] instead of
-  /// dropped (C-07). Never throws.
-  Future<void> _deliverMedEntry(QuickLogEntry entry,
-      {required bool serverKnown}) async {
+  Future<({String owner, int generation})?> _captureMedSession() async {
+    try {
+      return await backend.captureCoachActionSession();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Posts one medication entry. A lost response is not proof that the
+  /// server did not receive it. On failure, stage the **exact** original
+  /// entry (including its UUID), so a later idempotent upsert cannot create
+  /// a duplicate dose record.
+  Future<void> _deliverMedEntry(
+    QuickLogEntry entry, {
+    required ({String owner, int generation}) origin,
+    required bool serverKnown,
+  }) async {
+    if (await _captureMedSession() != origin) return;
     var ok = false;
     try {
       ok = await backend.postLogEntries([entry]);
     } catch (_) {
       ok = false;
     }
-    if (ok) return;
-    if (serverKnown) {
-      // A rewrite of a row the server already holds: stage the exact
-      // entry under its own id.
-      try {
-        await LogEntryOutbox.instance.stageForBackend(
-          entry,
-          backend: backend,
-          serverKnown: true,
-        );
-      } catch (_) {
-        // Staging must never crash the med action (see
-        // [_stageNewMedEntry]).
-      }
-    } else {
-      await _stageNewMedEntry(
-        categoryId: entry.categoryId,
-        body: entry.body,
-        timestamp: entry.timestamp,
-      );
+    if (!ok) {
+      await _stageMedEntry(entry, origin: origin, serverKnown: serverKnown);
     }
   }
 
-  /// Stages a brand-new medication entry in [LogEntryOutbox]. The
-  /// id is allocated through the outbox (never reused from the
-  /// possibly-unloaded pulled list alone), mirroring quick-log's
-  /// allocate-then-stage order.
-  ///
-  /// Honest failure handling (PR #51): [LogEntryOutbox] allocation
-  /// throws StateError when its disk load failed, and staging
-  /// returns false in that window. Neither may crash the med
-  /// action — the local record already landed, and inventing an id
-  /// in that window could overwrite a staged entry the failed load
-  /// never saw, so the entry is left unstaged rather than risk a
-  /// second silent loss.
+  /// A missing category means no POST was attempted; only this path
+  /// constructs a new UUID and uses the seeded Medication category.
   Future<void> _stageNewMedEntry({
+    required ({String owner, int generation}) origin,
     required String categoryId,
     required String body,
     required int timestamp,
-  }) async {
-    try {
-      final id = await LogEntryOutbox.instance.allocateEntryIdForBackend(
-        backend: backend,
-      );
-      await LogEntryOutbox.instance.stageForBackend(
+  }) =>
+      _stageMedEntry(
         QuickLogEntry(
-          id: id,
+          id: generateUuidV4(),
           categoryId: categoryId,
           body: body,
           chips: '[]',
           manualText: '',
           timestamp: timestamp,
         ),
-        backend: backend,
+        origin: origin,
         serverKnown: false,
       );
+
+  /// Stage under the original credential generation, not whichever user
+  /// signs in while the direct POST is awaiting its response. The owner
+  /// check and durable outbox stage run under the session lock; a failed
+  /// blob load leaves the queue intact and never claims the entry synced.
+  Future<void> _stageMedEntry(
+    QuickLogEntry entry, {
+    required ({String owner, int generation}) origin,
+    required bool serverKnown,
+  }) async {
+    try {
+      await sessionStore.withCredentials((generation) async {
+        if (generation != origin.generation ||
+            LogEntryOutbox.normalizeEmail(await sessionStore.readEmail()) !=
+                origin.owner ||
+            (await sessionStore.readToken())?.trim().isNotEmpty != true) {
+          return;
+        }
+        final queue = LogEntryOutbox.instance;
+        // A late write must not rebind or erase a different owner's queue.
+        if (queue.isLoaded && queue.ownerEmail != null &&
+            queue.ownerEmail != origin.owner) {
+          return;
+        }
+        await queue.load(ownerEmail: origin.owner);
+        if (!queue.isLoaded || queue.ownerEmail != origin.owner) return;
+        await queue.stage(entry, serverKnown: serverKnown,
+            ownerEmail: origin.owner, requireOwnerMatch: true);
+      });
     } catch (_) {
-      // See the doc above: absorbed deliberately, never a crash.
+      // The local plan action is independent of the failed history
+      // delivery. Never crash or overwrite an unreadable queue.
     }
   }
 

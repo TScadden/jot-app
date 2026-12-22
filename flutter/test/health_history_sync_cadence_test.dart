@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tabs_lab/src/data/hc_coverage_store.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/health_history_sync.dart';
@@ -142,12 +143,47 @@ Future<void> _flush() async {
   }
 }
 
+class _SleepReceiptHc extends _CountingHc {
+  bool returnSleep = true;
+
+  @override
+  Future<List<({String date, int mins, int deep})>> readSleepHistory(
+    int days,
+  ) async => returnSleep
+      ? const [(date: '2026-10-21', mins: 480, deep: 75)]
+      : const [];
+}
+
 void main() {
   setUp(() {
     HealthHistorySync.debugResetFlight();
   });
   tearDown(() {
     HealthHistorySync.debugResetFlight();
+  });
+
+  test('a clean persisted metric earns a receipt; a later empty check does not',
+      () async {
+    const owner = 'receipt@example.test';
+    final store = _fakeStore(_FakeStore());
+    await store.warmFromDisk(currentEmail: owner);
+    final fake = _FakeStore();
+    final coverage = HcCoverageStore.testInstance();
+    coverage.debugSetStore(read: fake.read, write: fake.write, delete: fake.delete);
+    final hc = _SleepReceiptHc();
+    var now = _now;
+    final sync = HealthHistorySync.withDeps(
+      hc: hc, store: store, coverageStore: coverage, now: () => now,
+    );
+    expect(await sync.capture(force: true), isTrue);
+    final at = _now.millisecondsSinceEpoch;
+    expect(coverage.importsFor(owner), {'sleep': at});
+    expect(coverage.markFor('2026-10-21', 'calories'), isNotNull);
+
+    hc.returnSleep = false;
+    now = _now.add(const Duration(hours: 2));
+    expect(await sync.capture(force: true), isTrue);
+    expect(coverage.importsFor(owner), {'sleep': at});
   });
 
   test('(a)+(e) open capture runs with a stamp inside the 6h '

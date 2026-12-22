@@ -341,6 +341,11 @@ void main() {
       expect(find.text('Asleep 50 bpm'), findsOneWidget);
       expect(find.text('Last 130 bpm · 11:00 AM'), findsOneWidget);
       expect(find.text('Today’s pattern'), findsOneWidget);
+      final chart = find.byKey(const ValueKey('heart_pattern_plot'));
+      final size = tester.getSize(chart);
+      expect(chart, paints..clipRect(
+        rect: Rect.fromLTRB(38, 0, size.width - 12, size.height),
+      ));
       expect(find.text('Heart rate from 12 AM to 11:59 PM'),
           findsOneWidget);
       expect(find.text('Resting range (45 to 70 bpm)'), findsOneWidget);
@@ -426,6 +431,33 @@ void main() {
   });
 
   group('HeartSpikeReviewScreen widgets', () {
+    testWidgets('dense context draws a bounded plot without losing raw count',
+        (tester) async {
+      final start = DateTime(2026, 12, 19, 10).millisecondsSinceEpoch;
+      final samples = [
+        for (var i = 0; i < 800; i++)
+          HrSample(timeMs: start + i * 1000, bpm: i == 400 ? 147 : 70 + i % 7),
+      ];
+      final day = HeartDayData.fromSamples(samples);
+      await tester.pumpWidget(MaterialApp(home: HeartSpikeReviewScreen(
+        samples: day.samples,
+        heartData: day,
+      )));
+      expect(find.byWidgetPredicate((w) =>
+          w is CustomPaint && w.painter is SpikeContextSparkPainter), findsNothing);
+      await tester.tap(find.text('#1'));
+      await tester.pumpAndSettle();
+      expect(find.text('Surrounding Context (800 data points):'), findsOneWidget);
+      final chart = tester.widget<CustomPaint>(
+        find.byWidgetPredicate((w) =>
+            w is CustomPaint && w.painter is SpikeContextSparkPainter),
+      );
+      final points = (chart.painter! as SpikeContextSparkPainter).readings;
+      expect(points.length, lessThanOrEqualTo(160));
+      expect(points.any((sample) => sample.bpm == 147), isTrue);
+    });
+
+
     // Juno §4 BINDING (Nov 24, 2026) supersedes the old native
     // empty-state expectation: an EMPTY series is an unexamined
     // day and never gets the all-clear or a zero-spike claim — it

@@ -373,6 +373,44 @@ void main() {
     });
   });
 
+  testWidgets('reopened reminder proposal does not write the same reminder twice',
+      (tester) async {
+    var profile = <String, dynamic>{'reminders': '[]'};
+    var writes = 0;
+    final client = MockClient((request) async {
+      switch (request.url.path) {
+        case '/api/sync/pull':
+          return http.Response(jsonEncode({
+            'isUnlimited': true, 'profile': profile, 'entries': [], 'categories': [],
+          }), 200);
+        case '/api/sync/profile':
+          writes++;
+          profile = jsonDecode(request.body) as Map<String, dynamic>;
+          return http.Response('{"saved":true,"synced":1}', 200);
+        case '/api/sync/coach_messages':
+          return http.Response('unavailable', 500);
+      }
+      return http.Response('{}', 404);
+    });
+    final proposal = coachMsg('Reminder? [PROPOSE_REMINDER:Daily check-in|19:00]');
+    for (var attempt = 0; attempt < 2; attempt++) {
+      // Mount the original immutable pending message each time.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      await pumpChat(tester, backend: backendWith(client),
+          notifs: FakeReminderNotificationService(), messages: [proposal]);
+      await tester.ensureVisible(find.text('Set It'));
+      await tester.tap(find.text('Set It'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Allow'));
+      await tester.pumpAndSettle();
+      expect(find.text('✓ Reminder Set'), findsOneWidget);
+      expect(writes, 1);
+      expect(jsonDecode(profile['reminders'] as String), hasLength(1));
+      await flushSnack(tester);
+    }
+  });
+
   group('Vera F2 — note approval aborts on a failed pull', () {
     testWidgets('failed pull: zero posts, visible error, still pending',
         (tester) async {

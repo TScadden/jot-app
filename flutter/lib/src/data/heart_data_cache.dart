@@ -57,7 +57,11 @@ class HeartDataCache {
   @visibleForTesting
   void debugReset() => _resetMemory();
 
+  int _homeReadGeneration = 0;
+  int get homeReadGeneration => _homeReadGeneration;
+
   void _resetMemory() {
+    _homeReadGeneration++;
     _byDate.clear();
     _fetchedAtByDate.clear();
     _lastSyncAt = null;
@@ -158,12 +162,40 @@ class HeartDataCache {
   /// Health Connect row's "Synced … ago" subtitle.
   DateTime? get lastSyncAt => _lastSyncAt;
 
+  // A day series is replaced, never mutated. Home and Heart reuse the
+  // same derivation rather than re-analyzing it each time a ring repaints.
+  final _derived = Expando<HeartDayData>();
+  HeartDayData _derive(List<HrSample> samples) =>
+      _derived[samples] ??= HeartDayData.fromSamples(samples);
+
+  // Home reads the complete local day in the background. It may refresh the
+  // shared source, but not overwrite a Heart read that landed after it
+  // started or replace a more complete day's series with a thinner one.
+  void applyHomeRead(String date, List<HrSample> samples, DateTime started,
+      {required String? owner, required int generation}) {
+    final email = _normalizeEmail(owner);
+    if (_homeReadGeneration != generation || email != _ownerEmail) return;
+    final existing = _byDate[date];
+    final written = _fetchedAtByDate[date];
+    if (written?.isAfter(started) == true) return;
+    if (existing != null && existing.isNotEmpty) {
+      final earliest = existing.first.timeMs;
+      final latest = existing.last.timeMs;
+      final coversStart =
+          samples.any((sample) => sample.bpm > 0 && sample.timeMs <= earliest);
+      final coversEnd =
+          samples.any((sample) => sample.bpm > 0 && sample.timeMs >= latest);
+      if (!coversStart || !coversEnd) return;
+    }
+    apply(date, samples, ownerEmail: email);
+  }
+
   /// Synchronous snapshot for [dateStr] ("YYYY-MM-DD"), or null when
   /// nothing has loaded for that date yet.
   HeartDayData? snapshot(String dateStr) {
     final samples = _byDate[dateStr];
     if (samples == null) return null;
-    return HeartDayData.fromSamples(samples);
+    return _derive(samples);
   }
 
   bool hasDate(String dateStr) => _byDate.containsKey(dateStr);
@@ -203,11 +235,11 @@ class HeartDataCache {
     final valid = validHrSamples(raw);
     final cachedSeries = _byDate[dateStr];
     if (valid.isEmpty && cachedSeries != null && cachedSeries.isNotEmpty) {
-      return HeartDayData.fromSamples(cachedSeries);
+      return _derive(cachedSeries);
     }
     if (!succeeded) {
       final existing = _byDate[dateStr];
-      if (existing != null) return HeartDayData.fromSamples(existing);
+      if (existing != null) return _derive(existing);
       // Nothing cached (Vera F9): return the empty result WITHOUT
       // touching _byDate/_diskDateStr — a failed load must not move
       // the disk pointer, so the disk-safety invariant lives here
@@ -241,7 +273,7 @@ class HeartDataCache {
     _lastSyncAt = now ?? DateTime.now();
     _fetchedAtByDate[dateStr] = _lastSyncAt!;
     bindToAccount(ownerEmail);
-    return HeartDayData.fromSamples(stored);
+    return _derive(stored);
   }
 
   /// Persists the most recently applied date's series + sync time.

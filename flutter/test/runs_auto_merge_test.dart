@@ -83,6 +83,14 @@ WorkoutSessionSummary _summary({
 
 void main() {
   group('mergeRunsList', () {
+    test('two close but non-overlapping runs remain distinct', () {
+      final record = _runRecord(id: 'first', startMs: _baseMs, durationMin: 30);
+      final second = _summary(exerciseType: 56, startMs: _baseMs + 31 * _min,
+        durationMin: 30, entryId: 'second');
+      final rows = mergeRunsList(records: [record],
+        links: {'second': _liveLink('second')}, summaries: {'second': second});
+      expect(rows, hasLength(2));
+    });
     test('t1: linked type-56 summary with enrichment yields one AutoRunsRow '
         'carrying exact fixture values', () {
       const key = 'hc:run-1';

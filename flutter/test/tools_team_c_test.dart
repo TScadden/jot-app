@@ -6,8 +6,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
+import 'package:tabs_lab/src/data/health_history_queries.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/tools/health_coach_screen.dart';
+import 'package:tabs_lab/src/features/settings/settings_screen.dart';
 import 'package:tabs_lab/src/features/tools/key_metrics_screen.dart';
 import 'package:tabs_lab/src/features/tools/tips_tricks_screen.dart';
 import 'package:tabs_lab/src/features/tools/trends_screen.dart';
@@ -79,6 +81,21 @@ class _FakeHc extends HealthConnectService {
   Future<bool> isConnected() async => false;
 }
 
+/// Deterministic empty selector history for the disconnected-HC fixtures.
+class _EmptyKeyMetricsHistory extends HealthHistoryQueries {
+  @override
+  Future<HistoryUnion> loadDays(int days, {
+    DateTime? end,
+    Set<HistoryMetric> metrics = const {
+      HistoryMetric.restingHr, HistoryMetric.sleep, HistoryMetric.calories, HistoryMetric.spikes,
+    },
+    bool fetchFromHealthConnect = true,
+    Duration? readTimeout,
+    Duration? unionBudget,
+    int? maxFetchDays,
+  }) async => const HistoryUnion(startDate:'2026-12-14',endDate:'2026-12-21');
+}
+
 /// In-memory [TipsCacheStore] — the tools_r48c pattern. The default
 /// store reads through the flutter_secure_storage channel, whose
 /// futures never complete under FakeAsync; the screen's 3s timeout
@@ -132,25 +149,158 @@ void main() {
   });
 
   group('TipsTricksScreen', () {
-    testWidgets('locked state when not unlimited', (tester) async {
+    testWidgets('verified free account can explore Tips and open Premium plans', (tester) async {
       final backend = backendWith(
         MockClient((_) async =>
             http.Response(jsonEncode({'isUnlimited': false}), 200)),
         token: 't',
       );
-      await pumpScreen(tester, TipsTricksScreen(backend: backend));
-      expect(find.text('Tips & Insights is locked'), findsOneWidget);
-      expect(find.textContaining('requires a Tabs membership'), findsOneWidget);
-      // No onboarding CTA when locked.
-      expect(find.text('Generate Custom Tips'), findsNothing);
+      await pumpScreen(tester, TipsTricksScreen(backend: backend, cacheStore: emptyTipsCacheStore()));
+      expect(find.text('Personalized Insights'), findsOneWidget);
+      expect(find.text('Personalized tips require Tabs Premium'), findsOneWidget);
+      expect(find.text('View Premium plans'), findsOneWidget);
+      expect(find.text('Tips & Insights is locked'), findsNothing);
+      final plans = find.text('View Premium plans');
+      await tester.ensureVisible(plans);
+      await tester.tap(plans);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SettingsScreen>(find.byType(SettingsScreen)).openMembership, isTrue);
     });
 
-    testWidgets('auth failure → locked state (honest, no crash)', (tester) async {
+    testWidgets('auth failure stays unknown instead of showing a free lock',
+        (tester) async {
       final backend = backendWith(
         MockClient((_) async => http.Response('{"error":"bad"}', 401)),
       );
-      await pumpScreen(tester, TipsTricksScreen(backend: backend));
-      expect(find.text('Tips & Insights is locked'), findsOneWidget);
+      await pumpScreen(tester, TipsTricksScreen(backend: backend, cacheStore: emptyTipsCacheStore()));
+      expect(find.text('Could not check membership'), findsOneWidget);
+      expect(find.text('Try again'), findsOneWidget);
+      expect(find.text('Tips & Insights is locked'), findsNothing);
+      expect(find.text('Generate Custom Tips'), findsOneWidget);
+      expect(find.text('Personalized Insights'), findsOneWidget);
+    });
+
+    testWidgets('malformed sync retries automatically and unlocks Premium',
+        (tester) async {
+      var pulls = 0;
+      final backend = backendWith(
+        MockClient((_) async {
+          pulls++;
+          return http.Response(
+              pulls == 1 ? '{}' : '{"isUnlimited":true}', 200);
+        }),
+        token: 't',
+      );
+      await pumpScreen(tester, TipsTricksScreen(
+          backend: backend, cacheStore: emptyTipsCacheStore()));
+      expect(pulls, 2);
+      expect(find.text('Generate Custom Tips'), findsOneWidget);
+      expect(find.text('Tips & Insights is locked'), findsNothing);
+    });
+
+    testWidgets('unavailable check lets a member retry and unlock',
+        (tester) async {
+      var online = false;
+      final backend = backendWith(
+        MockClient((_) async => online
+            ? http.Response('{"isUnlimited":true}', 200)
+            : http.Response('{}', 503)),
+        token: 't',
+      );
+      await pumpScreen(tester, TipsTricksScreen(
+          backend: backend, cacheStore: emptyTipsCacheStore()));
+      expect(find.text('Could not check membership'), findsOneWidget);
+      expect(find.text('Tips & Insights is locked'), findsNothing);
+      online = true;
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(find.text('Generate Custom Tips'), findsOneWidget);
+    });
+
+    testWidgets('admin entitlement is accepted even without unlimited flag',
+        (tester) async {
+      final backend = backendWith(
+        MockClient((_) async =>
+            http.Response('{"isAdmin":true,"isUnlimited":false}', 200)),
+        token: 't',
+      );
+      await pumpScreen(tester, TipsTricksScreen(
+          backend: backend, cacheStore: emptyTipsCacheStore()));
+      expect(find.text('Generate Custom Tips'), findsOneWidget);
+      expect(find.text('Tips & Insights is locked'), findsNothing);
+    });
+
+    testWidgets('confirmed free can recheck after entitlement updates',
+        (tester) async {
+      var premium = false;
+      final backend = backendWith(
+        MockClient((_) async =>
+            http.Response(jsonEncode({'isUnlimited': premium}), 200)),
+        token: 't',
+      );
+      await pumpScreen(tester, TipsTricksScreen(
+          backend: backend, cacheStore: emptyTipsCacheStore()));
+      expect(find.text('Personalized Insights'), findsOneWidget);
+      expect(find.text('View Premium plans'), findsOneWidget);
+      premium = true;
+      await tester.tap(find.text('Check again'));
+      await tester.pumpAndSettle();
+      expect(find.text('Generate Custom Tips'), findsOneWidget);
+    });
+
+    testWidgets('unknown membership never sends AI requests; landing stays visible',
+        (tester) async {
+      var advice = 0;
+      final backend = backendWith(MockClient((request) async {
+        if (request.url.path == '/api/ai/advice') advice++;
+        return http.Response('{}', 503);
+      }), token: 't');
+      await pumpScreen(tester, TipsTricksScreen(
+          backend: backend, cacheStore: emptyTipsCacheStore()));
+      expect(find.text('Personalized Insights'), findsOneWidget);
+      expect(find.text('View Premium plans'), findsNothing);
+      await tester.ensureVisible(find.text('Generate Custom Tips'));
+      await tester.tap(find.text('Generate Custom Tips'));
+      await tester.pumpAndSettle();
+      expect(advice, 0);
+      expect(find.text('Could not check membership'), findsOneWidget);
+      expect(find.text('Personalized Insights'), findsOneWidget);
+    });
+
+    testWidgets('free member never reads private cached topics or calls AI',
+        (tester) async {
+      var cacheReads = 0;
+      var advice = 0;
+      final cache = TipsCacheStore()..debugSetIO(
+        read: (key) async { cacheReads++; return '["PRIVATE TOPIC"]'; },
+        write: (key, value) async {},
+        delete: (key) async {},
+      );
+      final backend = backendWith(MockClient((request) async {
+        if (request.url.path == '/api/ai/advice') advice++;
+        return http.Response('{"isUnlimited":false}', 200);
+      }), token: 't');
+      await pumpScreen(tester, TipsTricksScreen(backend: backend, cacheStore: cache));
+      expect(find.text('Personalized Insights'), findsOneWidget);
+      expect(find.text('PRIVATE TOPIC'), findsNothing);
+      expect(cacheReads, 0);
+      expect(advice, 0);
+    });
+
+    testWidgets('server premium refusal returns to visible landing page',
+        (tester) async {
+      final backend = backendWith(MockClient((request) async {
+        if (request.url.path == '/api/ai/advice') {
+          return http.Response('{"error":"Premium membership required for this feature."}', 403);
+        }
+        return http.Response('{"isUnlimited":true,"entries":[]}', 200);
+      }), token: 't');
+      await pumpScreen(tester, TipsTricksScreen(
+          backend: backend, cacheStore: emptyTipsCacheStore()));
+      await tester.tap(find.text('Generate Custom Tips'));
+      await tester.pumpAndSettle();
+      expect(find.text('Personalized Insights'), findsOneWidget);
+      expect(find.text('View Premium plans'), findsOneWidget);
     });
 
     testWidgets('unlimited + no topics → onboarding empty state', (tester) async {
@@ -184,7 +334,7 @@ void main() {
         }),
         token: 't',
       );
-      await pumpScreen(tester, TipsTricksScreen(backend: backend));
+      await pumpScreen(tester, TipsTricksScreen(backend: backend, cacheStore: emptyTipsCacheStore()));
       await tester.tap(find.text('Generate Custom Tips'));
       await tester.pumpAndSettle();
       expect(find.text('How can I sleep better?'), findsOneWidget);
@@ -271,8 +421,29 @@ void main() {
         token: 't',
       );
       await pumpScreen(tester, HealthCoachScreen(backend: backend));
-      expect(find.text('Health Coach is locked'), findsOneWidget);
-      expect(find.textContaining('requires a Tabs membership'), findsOneWidget);
+      expect(find.text('Meet your health coach.'), findsOneWidget);
+      expect(find.text('View Premium plans'), findsOneWidget);
+      expect(find.text('Keep using Tabs free'), findsOneWidget);
+      expect(find.byTooltip('New Chat'), findsNothing);
+      final plans = find.byKey(const ValueKey('bandit_view_premium_plans'));
+      await tester.ensureVisible(plans);
+      await tester.tap(plans);
+      await tester.pumpAndSettle();
+      final settings = tester.widget<SettingsScreen>(find.byType(SettingsScreen));
+      expect(settings.openMembership, isTrue);
+      expect(settings.backend, same(backend));
+    });
+
+    testWidgets('unknown membership offers retry, not Premium plans',
+        (tester) async {
+      final backend = backendWith(
+        MockClient((_) async => http.Response('{}', 500)),
+        token: 't',
+      );
+      await pumpScreen(tester, HealthCoachScreen(backend: backend));
+      expect(find.text('Could not check membership'), findsOneWidget);
+      expect(find.text('Try again'), findsOneWidget);
+      expect(find.text('View Premium plans'), findsNothing);
     });
 
     testWidgets('session list renders from the sync pull', (tester) async {
@@ -420,26 +591,20 @@ void main() {
       );
       // Health Connect is unavailable in tests → hcConnected=false,
       // resting HR + calories show honest empty states.
-      await pumpScreen(tester, KeyMetricsScreen(backend: backend, healthConnect: _FakeHc()));
+      await pumpScreen(tester, KeyMetricsScreen(backend: backend, healthConnect: _FakeHc(), historyQueries: _EmptyKeyMetricsHistory()));
       expect(find.text('78'), findsOneWidget);
       expect(find.text('bpm'), findsWidgets); // R53 B12: unit typeset lowercase per Mira rulings §8
       expect(find.text('154'), findsOneWidget); // 70kg → lbs
-      // The tile grid is lazy. With HC disconnected the night
-      // metrics (Breathing Rate, Blood Oxygen, HRV) show their
-      // calculated-at-night note, so Resting HR — in the last row,
-      // outside the initial build range — is the tile carrying
-      // "No Data Recorded" (native renders exactly this label on
-      // every empty tile). The tiles are ~482px tall at this
-      // surface (376 wide / 0.78 aspect), so a single drag leaves
-      // the last row — and the label at its bottom — still
-      // offstage; drive the grid until the label is on screen,
-      // the scrollUntilVisible pattern the Trends tests below use.
+      // Metric cards are now content-sized equal-height row pairs.
+      // They remain in a lazy vertical list. Scroll to the final row
+      // and verify the same honest missing-data label, without
+      // depending on the old fixed-aspect GridView implementation.
       await tester.scrollUntilVisible(
         find.text('No Data Recorded'),
         300,
         scrollable: find
             .descendant(
-                of: find.byType(GridView),
+                of: find.byType(ListView),
                 matching: find.byType(Scrollable))
             .first,
       );
@@ -457,7 +622,7 @@ void main() {
             200)),
         token: 't',
       );
-      await pumpScreen(tester, KeyMetricsScreen(backend: backend, healthConnect: _FakeHc()));
+      await pumpScreen(tester, KeyMetricsScreen(backend: backend, healthConnect: _FakeHc(), historyQueries: _EmptyKeyMetricsHistory()));
       expect(find.text('0'), findsNothing);
       expect(find.text('No Data Recorded'), findsWidgets);
     });
@@ -466,7 +631,7 @@ void main() {
       final backend = backendWith(
         MockClient((_) async => http.Response('{"error":"bad"}', 401)),
       );
-      await pumpScreen(tester, KeyMetricsScreen(backend: backend, healthConnect: _FakeHc()));
+      await pumpScreen(tester, KeyMetricsScreen(backend: backend, healthConnect: _FakeHc(), historyQueries: _EmptyKeyMetricsHistory()));
       expect(find.textContaining('Could not load your metrics'),
           findsOneWidget);
       expect(find.text('Try again'), findsOneWidget);

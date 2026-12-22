@@ -41,6 +41,31 @@ String? _normalizeOwner(String? email) {
   return (e == null || e.isEmpty) ? null : e;
 }
 
+/// Decode a complete server-owned userLists blob. Unlike loose display
+/// parsers, malformed JSON returns null and cannot be used as an empty
+/// starting point for a full-blob write. A null/blank database value is empty.
+List<dynamic>? decodeConfirmedUserLists(dynamic value) {
+  if (value == null || (value is String && value.trim().isEmpty)) return [];
+  var decoded = value;
+  for (var i = 0; i < 3 && decoded is String; i++) {
+    try { decoded = jsonDecode(decoded); } catch (_) { return null; }
+  }
+  if (decoded is List) return List<dynamic>.of(decoded);
+  if (decoded is Map) return [decoded];
+  return null;
+}
+
+/// A display-only, notes-only projection. Never contains ordinary lists or
+/// any extra row metadata, and never becomes a profile write source.
+List<dynamic> _notesOnly(List<dynamic> rows) => [
+  for (final row in rows)
+    if (row is Map && row['name'] == '__user_notes__' && row['items'] is List)
+      {'name': '__user_notes__', 'items': [
+        for (final item in row['items'] as List)
+          if (item is String) item,
+      ]},
+];
+
 /// Shared storage + owner binding for the three stores.
 abstract class _OwnedBlobStore {
   String get storageKey;
@@ -141,15 +166,23 @@ abstract class _OwnedBlobStore {
   }
 
   Future<void> _persist() async {
+    await _persistConfirmed();
+  }
+
+  Future<bool> _persistConfirmed() async {
     final owner = _owner;
-    if (owner == null) return;
+    if (owner == null) return false;
     final raw = jsonEncode({'ownerEmail': owner, ...encodeData()});
-    if (raw == _lastWritten) return;
+    if (raw == _lastWritten) return true;
     try {
       await _write(storageKey, raw);
+      if (_owner != owner) return false;
       _lastWritten = raw;
+      return true;
     } catch (_) {
-      // Memory copy stands; the next change retries the write.
+      // Display memory stands; callers needing durable queue receipts
+      // must check the explicit result.
+      return false;
     }
   }
 
@@ -180,26 +213,47 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
   @override
   String get storageKey => 'offline_sync_snapshot_v1';
 
-  /// The profile fields the Daily Summary plan reads.
+  /// Account-owned display fields used by Daily Summary and Tools.
   static const List<String> profileKeys = [
     'medications',
     'reminders',
     'habitReminderEnabled',
+    'manualBloodPressureLogs',
+    'conditions',
+    'focusState',
   ];
 
   List<dynamic>? _entries;
   List<dynamic>? _categories;
   Map<String, dynamic>? _profile;
+  List<dynamic>? _notesRows;
   List<dynamic>? _habits;
   int? _savedAtMs;
+  List<BpRecord>? _bpWeek;
+  DateTime? _bpWeekSavedAt;
+  int _bpWeekRead = 0;
+  Map<String, int>? _totalCalorieWeek;
+  int _totalCalorieWeekRead = 0;
+  List<int>? _cachedLogTimestamps;
+  List<HabitDto>? _cachedHabits;
+  ({List<QuickLogEntry> entries, List<QuickLogCategory> categories})? _cachedMorning;
 
   @override
   void resetData() {
     _entries = null;
     _categories = null;
     _profile = null;
+    _notesRows = null;
     _habits = null;
     _savedAtMs = null;
+    _bpWeek = null;
+    _bpWeekSavedAt = null;
+    _bpWeekRead++;
+    _totalCalorieWeek = null;
+    _totalCalorieWeekRead++;
+    _cachedLogTimestamps = null;
+    _cachedHabits = null;
+    _cachedMorning = null;
   }
 
   @override
@@ -210,8 +264,26 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
     _profile = json['profile'] is Map<String, dynamic>
         ? json['profile'] as Map<String, dynamic>
         : null;
+    final notes = json['notesRows'];
+    _notesRows = notes is List ? _notesOnly(notes) : null;
     _habits = json['habits'] is List ? json['habits'] as List : null;
     _savedAtMs = json['savedAt'] is int ? json['savedAt'] as int : null;
+    // Separate cache key: the original history caloriesKcal is
+    // active-preferred and must never be relabeled as total calories.
+    final total = json['snapshotTotalCalories'];
+    if (total is Map<String, dynamic>) {
+      _totalCalorieWeek = {
+        for (final e in total.entries)
+          if (e.value is int && (e.value as int) > 0)
+            e.key: e.value as int,
+      };
+    }
+    final bp = json['snapshotBp'];
+    final bpAt = json['snapshotBpAt'];
+    if (bp is List && bpAt is String) {
+      _bpWeekSavedAt = DateTime.tryParse(bpAt);
+      if (_bpWeekSavedAt != null) _bpWeek = _decodeSnapshotRows(bp, BpRecord.fromJson);
+    }
   }
 
   @override
@@ -219,8 +291,17 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
         'entries': ?_entries,
         'categories': ?_categories,
         'profile': ?_profile,
+        'notesRows': ?_notesRows,
         'habits': ?_habits,
         'savedAt': ?_savedAtMs,
+        'snapshotBpAt': ?_bpWeekSavedAt?.toIso8601String(),
+        'snapshotTotalCalories': ?_totalCalorieWeek,
+        if (_bpWeek case final records?)
+          'snapshotBp': [
+            for (final row in records)
+              {'systolic': row.systolic, 'diastolic': row.diastolic,
+               'timeEpochMs': row.timeEpochMs},
+          ],
       };
 
   /// When the snapshot was last refreshed from a live answer.
@@ -235,16 +316,112 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
     final entries = body['entries'];
     final categories = body['categories'];
     final profile = body['profile'];
-    if (entries is List) _entries = entries;
-    if (categories is List) _categories = categories;
+    if (entries is List) {
+      _entries = entries;
+      _cachedLogTimestamps = null;
+      _cachedMorning = null;
+    }
+    if (categories is List) {
+      _categories = categories;
+      _cachedMorning = null;
+    }
     if (profile is Map<String, dynamic>) {
-      _profile = {
-        for (final k in profileKeys)
-          if (profile.containsKey(k)) k: profile[k],
-      };
+      // A partial response is not evidence that an absent or malformed
+      // plan field was cleared. Keep each previous confirmed value
+      // until a new response explicitly includes that field.
+      _profile = {...?_profile, ..._displayProfile(profile)};
+      if (profile.containsKey('userLists')) {
+        final rows = decodeConfirmedUserLists(profile['userLists']);
+        if (rows != null) _notesRows = _notesOnly(rows);
+      }
     }
     _savedAtMs = DateTime.now().millisecondsSinceEpoch;
     await _persist();
+  }
+
+  /// Display-only tool fields. Do not copy the whole private profile,
+  /// arbitrary metadata, or the notes pseudo-list into the Lists view.
+  static Map<String, dynamic> _displayProfile(Map<String, dynamic> profile) {
+    final out = <String, dynamic>{
+      for (final k in profileKeys)
+        if (profile.containsKey(k) &&
+            (k == 'habitReminderEnabled' || decodeConfirmedUserLists(profile[k]) != null))
+          k: profile[k],
+    };
+    if (profile.containsKey('userLists')) {
+      final rows = decodeConfirmedUserLists(profile['userLists']);
+      if (rows != null) {
+        out['userLists'] = [
+          for (final row in rows)
+            if (row is Map && row['name'] != '__user_notes__')
+              {'name': row['name'], 'items': row['items']}
+            else if (row is String && row != '__user_notes__')
+              row,
+        ];
+      }
+    }
+    return out;
+  }
+
+  /// Reflect an acknowledged server profile mutation in the existing
+  /// same-owner display snapshot. Call ONLY under the actual mutation's
+  /// credential generation + owner fence. This never rebinds an account
+  /// from a late network result and is never a source of profile writes.
+  Future<void> applyConfirmedProfileFields(Map<String, dynamic> fields,
+      {String? owner}) async {
+    if (!_ownsSnapshot(owner)) return;
+    // The server's partial profile updates coalesce nulls. A null in an
+    // acknowledged patch is not proof that a persisted value was cleared.
+    final nonNull = {for (final e in fields.entries) if (e.value != null) e.key: e.value};
+    final projected = _displayProfile(nonNull);
+    final notes = nonNull.containsKey('userLists')
+        ? decodeConfirmedUserLists(nonNull['userLists']) : null;
+    if (projected.isEmpty && notes == null) return;
+    _profile = {...?_profile, ...projected};
+    if (notes != null) _notesRows = _notesOnly(notes);
+    await _persist();
+  }
+
+  /// Last confirmed note rows only. Null means no usable snapshot; a
+  /// confirmed empty list remains distinct. This is never a write source.
+  Future<List<dynamic>?> notes({String? owner}) async {
+    if (!await _ensureFor(owner)) return null;
+    final rows = _notesRows;
+    return rows == null ? null : _notesOnly(rows);
+  }
+
+  /// Record a confirmed server read or acknowledged note mutation.
+  Future<void> saveNotesRows(List<dynamic> rows, {String? owner}) async {
+    if (!await _ensureFor(owner)) return;
+    _notesRows = _notesOnly(rows);
+    await _persist();
+  }
+
+  /// Apply a server-acknowledged check-in to a previously confirmed roster.
+  /// Never creates a missing habit or treats an absent roster as empty.
+  Future<void> applyConfirmedHabitLog({required String habitId,
+    required String date, required bool completed, String? owner}) async {
+    if (!await _ensureFor(owner)) return;
+    final rows = _habits;
+    if (rows == null) return;
+    final matches = rows.whereType<Map<String, dynamic>>()
+        .where((row) => '${row['id']}' == habitId).toList();
+    if (matches.length != 1) return;
+    final row = matches.single;
+    HabitDto habit;
+    try { habit = HabitDto.fromJson(row); } catch (_) { return; }
+    final logs = List<String>.of(habit.logs);
+    if (completed) {
+      if (!logs.contains(date)) logs.add(date);
+    } else {
+      logs.remove(date);
+    }
+    _habits = [for (final raw in rows)
+      if (identical(raw, row)) {...row, 'logs': logs} else raw];
+    _cachedHabits = null;
+    // The server already durably confirmed this action; refresh the local
+    // memory immediately and persist the display snapshot without waiting.
+    unawaited(_persist());
   }
 
   /// Records a habits list the server actually answered with (the
@@ -252,7 +429,144 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
   Future<void> saveHabits(List<dynamic> rawHabits, {String? owner}) async {
     if (!await _ensureFor(owner)) return;
     _habits = rawHabits;
+    _cachedHabits = null;
     await _persist();
+  }
+
+  /// Read the already hydrated History snapshot without opening storage or
+  /// re-binding it. No owner, no snapshot; an empty list is confirmed data.
+  ({List<int> timestamps, DateTime? syncedAt})? peekLogWeek(String? owner) {
+    final expected = _normalizeOwner(owner);
+    final raw = _entries;
+    if (!_enabled || !_loaded || expected == null ||
+        _owner != expected || raw == null) {
+      return null;
+    }
+    return (timestamps: _cachedLogTimestamps ??= List.unmodifiable(logTimestamps(raw)),
+        syncedAt: savedAt);
+  }
+
+  /// A read-only view of already hydrated profile data for this owner.
+  /// Never rebinds, erases, or consults storage based on a stale screen.
+  Map<String, dynamic>? peekSnapshotProfile(String? owner) {
+    if (!_ownsSnapshot(owner) || _profile == null) return null;
+    // Defensive copy: a display cannot mutate the stored write source.
+    return Map<String, dynamic>.from(jsonDecode(jsonEncode(_profile)) as Map);
+  }
+
+  /// Already hydrated log rows for read-only Body Info projections.
+  List<QuickLogEntry>? peekSnapshotBodyEntries(String? owner) {
+    if (!_ownsSnapshot(owner) || _entries == null) return null;
+    return List.unmodifiable(_decodeSnapshotRows(_entries!, QuickLogEntry.fromJson));
+  }
+
+  List<HabitDto>? peekSnapshotHabits(String? owner) {
+    if (!_ownsSnapshot(owner)) return null;
+    final raw = _habits;
+    if (raw == null) return null;
+    return _cachedHabits ??= List.unmodifiable(
+        _decodeSnapshotRows(raw, HabitDto.fromJson).where((h) => h.id.isNotEmpty));
+  }
+
+  ({List<QuickLogEntry> entries, List<QuickLogCategory> categories})?
+      peekSnapshotMorningScore(String? owner) {
+    if (!_ownsSnapshot(owner)) return null;
+    final entries = _entries;
+    final categories = _categories;
+    if (entries == null || categories == null) return null;
+    return _cachedMorning ??= decodeMorningScoreSources(entries, categories);
+  }
+
+  bool _ownsSnapshot(String? owner) {
+    final expected = _normalizeOwner(owner);
+    return _enabled && _loaded && expected != null && _owner == expected;
+  }
+
+  static List<T> _decodeSnapshotRows<T>(List<dynamic> rows,
+      T Function(Map<String, dynamic>) parse) {
+    final out = <T>[];
+    for (final row in rows) {
+      if (row is! Map<String, dynamic>) continue;
+      try { out.add(parse(row)); } catch (_) {}
+    }
+    return out;
+  }
+
+  static ({List<QuickLogEntry> entries, List<QuickLogCategory> categories})
+      decodeMorningScoreSources(List<dynamic> entries, List<dynamic> categories) => (
+        entries: List.unmodifiable(_decodeSnapshotRows(entries, QuickLogEntry.fromJson)),
+        categories: List.unmodifiable(_decodeSnapshotRows(categories, QuickLogCategory.fromJson)),
+      );
+
+  List<BpRecord>? peekSnapshotBloodPressure(String? owner, DateTime now) {
+    if (!_ownsSnapshot(owner)) return null;
+    final records = _bpWeek;
+    final saved = _bpWeekSavedAt?.toLocal();
+    if (records == null || saved == null ||
+        DateTime.utc(now.year, now.month, now.day).difference(
+          DateTime.utc(saved.year, saved.month, saved.day)).inDays >= 7) {
+      return null;
+    }
+    if (records.isEmpty && (now.year != saved.year || now.month != saved.month || now.day != saved.day)) return null;
+    return List.unmodifiable(records);
+  }
+
+  int? beginSnapshotBloodPressure(String? owner) =>
+      _ownsSnapshot(owner) ? ++_bpWeekRead : null;
+
+  Future<void> saveSnapshotBloodPressure(
+      String? owner, int? ticket, List<BpRecord> records, DateTime now) async {
+    // Never warm or rebind from a network response. The account and
+    // its newest refresh must both still match the original read.
+    if (ticket == null || ticket != _bpWeekRead || !_ownsSnapshot(owner)) return;
+    final oldest = DateTime(now.year, now.month, now.day - 6).millisecondsSinceEpoch;
+    final newest = now.millisecondsSinceEpoch;
+    _bpWeek = [for (final row in records)
+      if (row.timeEpochMs >= oldest && row.timeEpochMs <= newest) row];
+    _bpWeekSavedAt = now;
+    await _persist();
+  }
+
+  Map<String, int>? peekSnapshotTotalCalories(String? owner,
+      List<String> dates) {
+    if (!_ownsSnapshot(owner) || _totalCalorieWeek == null) return null;
+    final values = <String, int>{
+      for (final date in dates)
+        date: ?_totalCalorieWeek![date],
+    };
+    return values.isEmpty ? null : Map.unmodifiable(values);
+  }
+
+  int? beginSnapshotTotalCalories(String? owner) =>
+      _ownsSnapshot(owner) ? ++_totalCalorieWeekRead : null;
+
+  bool isSnapshotTotalCaloriesCurrent(String? owner, int ticket) =>
+      ticket == _totalCalorieWeekRead && _ownsSnapshot(owner);
+
+  Future<void> saveSnapshotTotalCalories(String? owner, int? ticket,
+      Map<String, int> values, List<String> dates) async {
+    if (ticket == null || ticket != _totalCalorieWeekRead ||
+        !_ownsSnapshot(owner)) {
+      return;
+    }
+    _totalCalorieWeek = {
+      for (final date in dates)
+        if ((values[date] ?? 0) > 0) date: values[date]!,
+    };
+    await _persist();
+  }
+
+  static List<int> logTimestamps(List<dynamic> entries) {
+    final result = <int>[];
+    for (final entry in entries) {
+      if (entry is! Map<String, dynamic>) continue;
+      final raw = entry['timestamp'];
+      final time = raw is num
+          ? (raw.isFinite ? raw.toInt() : null)
+          : raw is String ? int.tryParse(raw) : null;
+      if (time != null && time.abs() <= 8640000000000000) result.add(time);
+    }
+    return result;
   }
 
   Future<List<QuickLogEntry>?> entries({String? owner}) async {
@@ -368,6 +682,8 @@ class HabitLogOutbox extends _OwnedBlobStore {
   String get storageKey => 'habit_log_outbox_v1';
 
   final Map<String, PendingHabitLog> _pending = {};
+  final ValueNotifier<int> retryChanges = ValueNotifier(0);
+  String? get ownerEmail => _owner;
   bool _flushing = false;
 
   /// Whether a check-in is queued in memory (warmed before the first
@@ -375,7 +691,10 @@ class HabitLogOutbox extends _OwnedBlobStore {
   bool get hasPending => _pending.isNotEmpty;
 
   @override
-  void resetData() => _pending.clear();
+  void resetData() {
+    _pending.clear();
+    retryChanges.value++;
+  }
 
   @override
   void decodeData(Map<String, dynamic> json) {
@@ -405,9 +724,20 @@ class HabitLogOutbox extends _OwnedBlobStore {
   /// readable account).
   Future<bool> stage(PendingHabitLog log, {String? owner}) async {
     if (!await _ensureFor(owner)) return false;
+    final previous = _pending[log.key];
     _pending[log.key] = log;
-    await _persist();
-    return true;
+    if (await _persistConfirmed()) {
+      retryChanges.value++;
+      return true;
+    }
+    if (identical(_pending[log.key], log)) {
+      if (previous == null) {
+        _pending.remove(log.key);
+      } else {
+        _pending[log.key] = previous;
+      }
+    }
+    return false;
   }
 
   /// The habits list as it will read once every queued check-in has
@@ -453,33 +783,49 @@ class HabitLogOutbox extends _OwnedBlobStore {
     TabsBackend backend, {
     String? owner,
     Future<void> Function(PendingHabitLog log)? mirror,
+    bool Function()? mayContinue,
   }) async {
     if (_flushing) return 0;
     _flushing = true;
     var delivered = 0;
     try {
-      for (final p in await pending(owner: owner)) {
+      final session = await backend.captureCoachActionSession();
+      if (session == null || session.owner != _normalizeOwner(owner)) return 0;
+      Future<bool> stillCurrent() async =>
+          await backend.captureCoachActionSession() == session;
+      for (final p in await pending(owner: session.owner)) {
+        if (mayContinue?.call() == false || !await stillCurrent()) break;
+        if (!identical(_pending[p.key], p)) continue;
         HabitWriteOutcome outcome;
         try {
-          outcome = await backend.logHabitDetailed(
-            habitId: p.habitId,
-            date: p.date,
-            completed: p.completed,
-          );
+          outcome = await TabsBackend.forSession(session.generation,
+              () => backend.logHabitDetailed(
+                habitId: p.habitId,
+                date: p.date,
+                completed: p.completed,
+              ));
         } catch (_) {
           outcome = HabitWriteOutcome.noAnswer;
         }
-        if (outcome == HabitWriteOutcome.noAnswer) break;
-        _pending.remove(p.key);
-        await _persist();
+        if (!await stillCurrent() || outcome == HabitWriteOutcome.noAnswer) {
+          break;
+        }
+        final stillLatest = identical(_pending[p.key], p);
+        if (stillLatest) {
+          _pending.remove(p.key);
+          if (!await _persistConfirmed() && !_pending.containsKey(p.key)) {
+            _pending[p.key] = p;
+          }
+          retryChanges.value++;
+        }
         if (outcome == HabitWriteOutcome.success) {
           delivered++;
-          if (mirror != null) {
+          // A superseding queued action will mirror the final state.
+          if (stillLatest && mirror != null && await stillCurrent()) {
             try {
-              await mirror(p);
+              await TabsBackend.forSession(session.generation, () => mirror(p));
             } catch (_) {
-              // The habit log landed; the History row self-heals on
-              // the next mirror (PR #320's rule).
+              // The primary habit write has landed; mirror is best effort.
             }
           }
         }

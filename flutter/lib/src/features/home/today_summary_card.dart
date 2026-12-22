@@ -2,10 +2,12 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/analytics.dart';
 import 'package:tabs_lab/src/data/daily_summary_open_signal.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
+import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/migraine_controller.dart';
 import 'package:tabs_lab/src/data/migraine_time_format.dart';
 import 'package:tabs_lab/src/data/notification_service.dart';
@@ -15,6 +17,7 @@ import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/features/home/daily_summary_groups.dart';
 import 'package:tabs_lab/src/features/home/migraine_block.dart';
+import 'package:tabs_lab/src/features/home/guided_migraine_flow.dart';
 import 'package:tabs_lab/src/features/quicklog/history_screen.dart';
 import 'package:tabs_lab/src/features/tools/habit_strings.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
@@ -125,6 +128,7 @@ class TodaySummaryCard extends StatefulWidget {
   /// instance so the card, the collapsed header, and the
   /// notification tap handler share ONE state.
   final MigraineController? migraineController;
+  final bool showIdleMigraineControl;
 
   /// Home redesign — optional builder for the check-in section hosted
   /// inside this card's summary SHEET. Home passes a builder returning
@@ -184,9 +188,8 @@ class TodaySummaryCard extends StatefulWidget {
   final String? checkInAnnouncement;
 
   /// Celebration-delay fix (Nov 23, 2026) — invoked after each
-  /// plan write LANDS through the card's action chain (habit
-  /// toggle, med action: every completing write
-  /// funnels through `_enqueueAction`). Home passes this so a
+  /// plan write lands, either a serialized habit write or a locally
+  /// staged medication log. Home passes this so a
   /// write from THIS surface queues a Home completion evaluation
   /// immediately: before this seam, the card's writes bypassed
   /// Home's outbox listener and no other Home trigger knew the
@@ -209,6 +212,7 @@ class TodaySummaryCard extends StatefulWidget {
     this.account,
     this.notificationService,
     this.migraineController,
+    this.showIdleMigraineControl = true,
     this.checkInBuilder,
     this.headerTrailing,
     this.margin = const EdgeInsets.symmetric(horizontal: 16.0, vertical: 6.0),
@@ -236,6 +240,7 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
   Timer? _migraineTimer;
 
   TodaySummaryData? _data;
+  int _planLoadGeneration = 0;
   bool _trendsRefreshing = false;
 
   /// Home redesign — the card no longer expands in place; its tap
@@ -245,6 +250,10 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
   /// override) so the sheet re-reads the card's current data.
   bool _sheetOpen = false;
   bool _habitWriteRefused = false;
+  bool _medicationSaveFailed = false;
+  final Set<String> _medicationSaves = {};
+  Timer? _medicationReload;
+  List<(String, String)> _observedMedicationRows = const [];
   final ValueNotifier<int> _sheetTick = ValueNotifier<int>(0);
 
   @override
@@ -401,6 +410,8 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
     _migraine = widget.migraineController ??
         MigraineController.production(backend: widget.backend);
     _migraine.addListener(_onMigraineChanged);
+    _observedMedicationRows = _queuedMedicationRows();
+    LogEntryOutbox.instance.addListener(_onMedicationQueueChanged);
     // Rich streak reminder: subscribe to the app-level Daily
     // Summary open signal (see DailySummaryOpenSignal) — a
     // notification tap asks this card, the sheet's only host,
@@ -432,6 +443,8 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
   void dispose() {
     _sheetTick.dispose();
     _migraineTimer?.cancel();
+    _medicationReload?.cancel();
+    LogEntryOutbox.instance.removeListener(_onMedicationQueueChanged);
     DailySummaryOpenSignal.instance
         .removeListener(_onDailySummaryOpenSignal);
     _migraine.removeListener(_onMigraineChanged);
@@ -506,30 +519,50 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
   /// whenever they land. Neither phase blocks the other, and a
   /// failed phase leaves the other phase's values untouched.
   Future<void> _load({bool includeTrends = true}) async {
-    final data = await _loader.loadPlan();
-    if (!mounted) return;
-    setState(() {
-      _data = TodaySummaryData(
-        plan: data.plan,
-        trends: _data?.trends ?? data.trends,
-        fromCache: data.fromCache,
-        pullSucceeded: data.pullSucceeded,
-      );
-    });
-    // A pending Daily Summary open request (notification tap)
-    // becomes honorable the moment the plan lands.
+    final generation = ++_planLoadGeneration;
+    bool current() => mounted && generation == _planLoadGeneration;
+    var liveLanded = false;
+    final live = _loader.loadPlan();
+    unawaited(() async {
+      try {
+        final cached = await _loader.loadCachedPlan();
+        if (!current() || liveLanded || cached == null) return;
+        if (_data == null || _data!.fromCache || !_data!.planKnown) {
+          setState(() {
+            _data = TodaySummaryData(plan: cached.plan,
+              trends: _data?.trends ?? cached.trends, fromCache: true);
+          });
+          _maybeOpenSheetFromSignal();
+        }
+      } catch (_) {}
+    }());
+    final data = await live;
+    liveLanded = true;
+    if (!current()) return;
+    if (data.planKnown || _data?.planKnown != true) {
+      setState(() {
+        _data = TodaySummaryData(
+          plan: data.plan,
+          trends: _data?.trends ?? data.trends,
+          fromCache: data.fromCache,
+          pullSucceeded: data.pullSucceeded,
+          planKnown: data.planKnown,
+        );
+      });
+    }
     _maybeOpenSheetFromSignal();
     if (includeTrends) {
       final trends = await _loader.loadLiveTrends();
-      if (!mounted) return;
+      if (!current()) return;
       setState(() {
-        final current = _data;
-        if (current != null) {
+        final currentData = _data;
+        if (currentData != null) {
           _data = TodaySummaryData(
-            plan: current.plan,
-            trends: trends.isNotEmpty ? trends : current.trends,
-            fromCache: current.fromCache,
-            pullSucceeded: current.pullSucceeded,
+            plan: currentData.plan,
+            trends: trends.isNotEmpty ? trends : currentData.trends,
+            fromCache: currentData.fromCache,
+            pullSucceeded: currentData.pullSucceeded,
+            planKnown: currentData.planKnown,
           );
         }
       });
@@ -552,6 +585,7 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
           trends: trends.isNotEmpty ? trends : current.trends,
           fromCache: current.fromCache,
           pullSucceeded: current.pullSucceeded,
+          planKnown: current.planKnown,
         );
       }
     });
@@ -609,10 +643,15 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
     }
   }
 
-  String get _subtitle => _migraine.isActive
-      ? 'Migraine attack · '
-          '${formatElapsedDuration(_migraine.elapsedMinutes())}'
-      : (_data?.plan.summaryText ?? '');
+  String get _subtitle {
+    final attack = _migraine.activeAttack;
+    if (attack == null) {
+      return _data?.planKnown == false
+          ? 'Plan unavailable · retry' : _data?.plan.summaryText ?? 'Loading your plan…';
+    }
+    if (attack.guidedEndTimestamp != null) return 'Finish migraine log';
+    return 'Migraine attack · ${formatElapsedDuration(_migraine.elapsedMinutes())}';
+  }
 
   void _openHistory() {
     Navigator.of(context, rootNavigator: true).push(
@@ -680,10 +719,16 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
       ...resolved,
       for (final i in data?.plan.items ?? const <TodayPlanItem>[])
         if (_goneItemIds.contains(i.id) &&
+            !_medicationSaves.contains(i.id) &&
             !resolved.any((r) => r.id == i.id))
           i,
     ];
-    final open = visibleItems;
+    final open = [
+      ...visibleItems,
+      for (final item in data?.plan.items ?? const <TodayPlanItem>[])
+        if (_medicationSaves.contains(item.id) &&
+            _goneItemIds.contains(item.id)) item,
+    ];
     final overdueRows = open.where((i) => i.isOverdue(now)).length;
     final nextUp = dailySummaryNextUp(open, now);
 
@@ -706,6 +751,7 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
                 children: [
                   _DailySummaryHero(
                     planned: data?.plan.plannedCount ?? 0,
+                    planKnown: data?.planKnown == true,
                     open: open,
                     done: done,
                     overdueRows: overdueRows,
@@ -734,6 +780,17 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
                       ),
                     ),
                   ),
+                  if (_medicationSaveFailed)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 6, 4, 0),
+                      child: Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          'Could not save a medication check-off. Check History before logging it again.',
+                          style: TextStyle(color: NotelColors.textSecondary),
+                        ),
+                      ),
+                    ),
                   if (_habitWriteRefused)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(4, 6, 4, 0),
@@ -746,9 +803,17 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
                       ),
                     ),
                   const SizedBox(height: 12),
-                  if (data == null || groups.isEmpty)
+                  if (data?.planKnown != true)
+                    Padding(padding: const EdgeInsets.all(12), child: Row(children: [
+                      Expanded(child: Text('Your plan hasn’t loaded yet. Saved tasks have not been changed.',
+                          style: TextStyle(color: NotelColors.textSecondary))),
+                      TextButton(onPressed: () => unawaited(_load(includeTrends: false)), child: const Text('Retry')),
+                    ]))
+                  else if (groups.isEmpty && _medicationSaves.isNotEmpty)
+                    const Center(child: Text('Saving check-offs…'))
+                  else if (groups.isEmpty)
                     _DailySummaryEmptyPlan(
-                      allDone: data != null && data.plan.plannedCount > 0,
+                      allDone: data!.plan.plannedCount > 0,
                     )
                   else
                     for (final g in DailySummaryGroup.values)
@@ -765,15 +830,26 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
                     const SizedBox(height: 4),
                     _DailySummaryDoneStrip(done: done),
                   ],
-                  const SizedBox(height: 22),
-                  Container(
-                    padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-                    decoration: _dailySummaryCardDecoration(),
-                    child: MigraineBlock(
-                      controller: _migraine,
-                      onOpenLoggedEntry: _openLoggedEntry,
+                  if (widget.showIdleMigraineControl || _migraine.isActive ||
+                      _migraine.lastLoggedAttack != null) ...[
+                    const SizedBox(height: 22),
+                    Container(
+                      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                      decoration: _dailySummaryCardDecoration(),
+                      child: _migraine.activeAttack?.isGuided == true
+                          ? TextButton(
+                              onPressed: () => openGuidedMigraineFlow(context,
+                                  controller: _migraine, onOpenLoggedEntry: _openLoggedEntry),
+                              child: Text(_migraine.activeAttack?.guidedEndTimestamp != null
+                                  ? 'Finish migraine log' : 'Resume migraine attack'),
+                            )
+                          : MigraineBlock(
+                              controller: _migraine,
+                              onOpenLoggedEntry: _openLoggedEntry,
+                              showIdleStart: widget.showIdleMigraineControl,
+                            ),
                     ),
-                  ),
+                  ],
                   const SizedBox(height: 22),
                   Padding(
                     padding: const EdgeInsets.only(left: 4),
@@ -1036,11 +1112,8 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
     });
   }
 
-  /// Failure rollback for habit toggles: the optimistic
-  /// exit is undone so the row honestly returns — no phantom
-  /// completion. (Medication actions have no rollback: they
-  /// return void and land device-locally first by design — the
-  /// local dose record governs the plan.)
+  /// If local persistence fails, restore the row rather than leaving
+  /// an optimistic check-off visible as a completed action.
   void _restoreItem(TodayPlanItem item) {
     if (!mounted) return;
     setState(() {
@@ -1079,7 +1152,8 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
         // switch exhaustive over the stored-state kind enum.
         PlanItemKind.reminder => true,
         PlanItemKind.habit => await _loader.setHabitCompleted(
-            item, true, onHabitNotFound: () => habitNotFound = true),
+            item, true, onHabitNotFound: () => habitNotFound = true,
+            onPrimaryLanded: widget.onPlanActionLanded),
         PlanItemKind.medication => true, // unreachable (guard above)
       };
       if (!ok) {
@@ -1089,21 +1163,55 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
     });
   }
 
+  List<(String, String)> _queuedMedicationRows() => [
+    for (final entry in LogEntryOutbox.instance.entries)
+      if (entry.body.startsWith('Took ') ||
+          entry.body.startsWith('[Corrected to Skipped] Took '))
+        (entry.id, entry.body),
+  ];
+
+  void _scheduleMedicationReload() {
+    _medicationReload?.cancel();
+    _medicationReload = Timer(const Duration(milliseconds: 120), () {
+      if (mounted) unawaited(_load(includeTrends: false));
+    });
+  }
+
+  void _onMedicationQueueChanged() {
+    final previous = _observedMedicationRows;
+    final next = _queuedMedicationRows();
+    if (listEquals(previous, next)) return;
+    _observedMedicationRows = next;
+    // A tap can finish disk staging after the first card has unmounted.
+    // The replacement card still learns about the durable result.
+    _scheduleMedicationReload();
+  }
+
   void _onMedAction(TodayPlanItem item, DoseStatus status) {
-    // Per-item idempotency, as in _onToggleItem.
-    if (_goneItemIds.contains(item.id) || _exitingItemId == item.id) {
-      return;
-    }
-    // Only Take/Skip render on a plan row (Round 41 removed the
-    // completed row and its Undo) — both resolve the dose, so the
-    // row slides away. Optimistic order (Nov 2, 2026 fix): slide
-    // FIRST, the same frame as the tap; the write + reconciling
-    // reload run in the background through the serialized chain.
-    // No rollback for meds: the loader records the action
-    // device-locally first by design, and that local record is
-    // what governs the plan.
+    if (_goneItemIds.contains(item.id) || _exitingItemId == item.id) return;
+    final at = DateTime.now();
+    final owner = widget.account?.email;
+    final onLanded = widget.onPlanActionLanded;
+    _medicationSaveFailed = false;
+    _medicationReload?.cancel();
+    _medicationSaves.add(item.id);
     _slideOrVanish(item, _renderedIndexOf(item));
-    _enqueueAction(() => _loader.setMedicationAction(item, status));
+    unawaited(() async {
+      final ok = await _loader.stageMedicationTap(
+        item, status, at: at, expectedOwner: owner,
+      );
+      if (!mounted) return;
+      setState(() {
+        _medicationSaves.remove(item.id);
+        if (!ok) _medicationSaveFailed = true;
+      });
+      if (ok) {
+        onLanded?.call();
+      } else {
+        _restoreItem(item);
+      }
+      if (_medicationSaves.isEmpty) _scheduleMedicationReload();
+    }());
   }
 
   @override
@@ -1569,6 +1677,7 @@ class _DailySummaryTopBar extends StatelessWidget {
 
 /// Progress ring + "N things left" + Meds/Habits pills.
 class _DailySummaryHero extends StatelessWidget {
+  final bool planKnown;
   final int planned;
   final List<TodayPlanItem> open;
   final List<TodayPlanItem> done;
@@ -1581,6 +1690,7 @@ class _DailySummaryHero extends StatelessWidget {
 
   const _DailySummaryHero({
     required this.planned,
+    required this.planKnown,
     required this.open,
     required this.done,
     required this.overdueRows,
@@ -1594,7 +1704,10 @@ class _DailySummaryHero extends StatelessWidget {
     final left = open.length;
     final String headline;
     final String detail;
-    if (planned == 0 && total == 0) {
+    if (!planKnown) {
+      headline = 'Plan unavailable';
+      detail = 'Waiting for synced tasks';
+    } else if (planned == 0 && total == 0) {
       headline = 'Nothing planned';
       detail = 'No plans recorded today';
     } else if (left == 0) {

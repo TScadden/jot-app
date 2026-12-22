@@ -312,6 +312,26 @@ class EnergyBatteryStore {
   final _startOverrides = <String, int>{};
   BatteryCalibrationState? _calibration;
   String? _firstBoundDate;
+  String? _recentHistoryCheckedFor;
+  bool _recentHistoryComplete = false;
+
+  /// Null means no backfill pass has reached the Battery for this date and
+  /// account yet; false means some recent days could not be assessed.
+  bool? recentHistoryCompleteFor(String date) {
+    if (!isLoaded || _recentHistoryCheckedFor != date) return null;
+    return _recentHistoryComplete;
+  }
+
+  void noteRecentHistoryCheck({
+    required EnergyBatteryStoreStamp stamp,
+    required String date,
+    required bool complete,
+  }) {
+    if (!_accepts(stamp)) return;
+    if (_recentHistoryCheckedFor == date && _recentHistoryComplete) return;
+    _recentHistoryCheckedFor = date;
+    _recentHistoryComplete = complete;
+  }
   String? _ownerEmail;
   int _generation = 0;
   int _loadedPersistedGeneration = 0;
@@ -477,6 +497,8 @@ class EnergyBatteryStore {
     _startOverrides.clear();
     _calibration = null;
     _firstBoundDate = null;
+    _recentHistoryCheckedFor = null;
+    _recentHistoryComplete = false;
   }
 
   /// Rotates the memory fence and publishes durable revocation of every blob

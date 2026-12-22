@@ -476,17 +476,14 @@ void main() {
       await pumpHistory(tester, isUnlimited: false, isAdmin: true);
       expect(find.text('Health Coach is locked'), findsNothing);
       expect(find.text('No chats yet.'), findsOneWidget);
-      expect(find.text('Coach memory'), findsOneWidget);
+      expect(find.byTooltip('Bandit settings'), findsOneWidget);
     });
 
-    testWidgets('neither flag locks, with the unchanged copy',
-        (tester) async {
+    testWidgets('neither flag opens the Premium gate', (tester) async {
       await pumpHistory(tester, isUnlimited: false, isAdmin: false);
-      expect(find.text('Health Coach is locked'), findsOneWidget);
-      expect(
-          find.text('Health Coach requires a Tabs membership. '
-              'Upgrade in the native app to unlock it.'),
-          findsOneWidget);
+      expect(find.text('View Premium plans'), findsOneWidget);
+      expect(find.text('Keep using Tabs free'), findsOneWidget);
+      expect(find.text('No chats yet.'), findsNothing);
     });
   });
 
@@ -694,7 +691,7 @@ void main() {
   group('Step 2 — REMEMBER in the send path', () {
     testWidgets(
         'reply REMEMBER line is stripped from display AND the '
-        'persisted message, and stored as a fact', (tester) async {
+        'persisted message, and cannot write a fact', (tester) async {
       final log = <http.BaseRequest>[];
       final mem = <String, String>{};
       final store = memoryStore(mem);
@@ -702,11 +699,11 @@ void main() {
         tester,
         backend: backendWith(serverClient(log,
             coachReply:
-                'Good plan.\nREMEMBER: User started creatine on Oct 13.')),
+                'Good plan.\nREMEMBER: Sample project note.')),
         messages: const [],
         memory: store,
       );
-      await tester.enterText(find.byType(TextField), 'I started creatine');
+      await tester.enterText(find.byType(TextField), 'Show my notes from this week');
       await tester.tap(find.byIcon(Icons.send));
       await tester.pumpAndSettle();
 
@@ -720,8 +717,7 @@ void main() {
         }
       }
       final facts = await store.load('user@example.com');
-      expect(facts.map((f) => f.text),
-          contains('User started creatine on Oct 13.'));
+      expect(facts, isEmpty);
       // The request itself carried the enriched context + body load.
       final coachReq = requestsTo(log, '/api/ai/coach').single;
       final sent = jsonDecode(coachReq.body) as Map<String, dynamic>;
@@ -1053,10 +1049,9 @@ void main() {
           contains('Name|Dose|Frequency|StartDate|EndDate|isPresent'));
       expect(ctx, contains('[PROPOSE_LOG_ENTRY:CategoryName|Entry text]'));
       expect(ctx, contains('[PROPOSE_COUNTER:Counter name|yyyy-MM-dd]'));
-      // Juno B2: the MEMORY instruction's exact wording.
-      expect(ctx, contains('what they decided to start'));
-      expect(ctx, contains("starting with 'User reported', and not "
-          'as an established result'));
+      // Untrusted model replies no longer carry a memory-write instruction.
+      expect(ctx, isNot(contains('what they decided to start')));
+      expect(ctx, isNot(contains('REMEMBER:')));
     });
 
     test('name-with-pipe and non-literal-flag tags fail safe', () {
@@ -1159,8 +1154,8 @@ void main() {
       ));
       await tester.pumpAndSettle();
       expect(
-          find.text('Coach memory is stored on this device. It is '
-              'not synced to your other devices.'),
+          find.text('These are older Coach action records on this device. '
+              'Bandit does not use them as saved preferences.'),
           findsOneWidget);
       expect(find.text('Fact one'), findsOneWidget);
       expect(find.text('Fact two'), findsOneWidget);
@@ -1174,7 +1169,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Clear all').last);
       await tester.pumpAndSettle();
-      expect(find.textContaining('No coach memory yet.'), findsOneWidget);
+      expect(find.text('No older Coach activity.'), findsOneWidget);
       expect(await store.load('user@example.com'), isEmpty);
     });
   });

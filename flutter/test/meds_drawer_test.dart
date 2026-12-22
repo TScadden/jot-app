@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
@@ -157,6 +158,14 @@ void main() {
         delete: (k) async => mem.remove(k),
       );
       HealthHistoryStore.instance.debugReset();
+      final outbox = _MemoryStore();
+      LogEntryOutbox.instance
+        ..debugReset()
+        ..debugSetStore(
+          read: outbox.read,
+          write: outbox.write,
+          delete: outbox.delete,
+        );
     });
 
     testWidgets(

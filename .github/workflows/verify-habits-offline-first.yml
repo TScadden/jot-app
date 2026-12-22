@@ -1,0 +1,22 @@
+name: Verify owner-bound offline habits (no release)
+on:
+  push:
+    branches: [rusty/habits-offline-first]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze
+      - run: flutter test test/habits_offline_first_test.dart test/habits_mosaic_test.dart test/tools_r48d_test.dart test/tools_screen_test.dart test/offline_first_paint_regression_test.dart test/offline_streak_test.dart test/celebration_delay_repro_test.dart --reporter expanded

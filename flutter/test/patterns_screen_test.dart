@@ -6,6 +6,7 @@ import 'package:tabs_lab/src/data/correlation_copy.dart';
 import 'package:tabs_lab/src/data/correlation_engine.dart';
 import 'package:tabs_lab/src/data/correlation_insight_store.dart';
 import 'package:tabs_lab/src/data/quick_log_cache.dart';
+import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/home/patterns_screen.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
 
@@ -76,6 +77,7 @@ Future<void> pumpPatterns(
   Future<List<InsightRecord>> Function()? recordsLoader,
   Object? insightStore,
   Future<bool?> Function()? membershipLoader,
+  TabsBackend? membershipBackend,
 }) async {
   await tester.pumpWidget(MaterialApp(
     home: PatternsScreen(
@@ -84,6 +86,7 @@ Future<void> pumpPatterns(
       insightStore: insightStore,
       isUnlimited: isUnlimited as bool?,
       membershipLoader: membershipLoader,
+      membershipBackend: membershipBackend,
       computeCallback: computeCallback,
       initialTab: PatternsScreenTab.dailyScore,
     ),
@@ -110,6 +113,21 @@ List<String> allRenderedTexts(WidgetTester tester) => [
       for (final w in tester.widgetList<Text>(find.byType(Text)))
         w.data ?? w.textSpan?.toPlainText() ?? '',
     ];
+
+class _MembershipBackend extends TabsBackend {
+  _MembershipBackend(this.owner);
+  final String owner;
+  int generation = 1;
+  final result = Completer<({bool isUnlimited, bool isAdmin})?>();
+
+  @override
+  Future<({String owner, int generation})?> captureCoachActionSession() async =>
+      (owner: owner, generation: generation);
+
+  @override
+  Future<({bool isUnlimited, bool isAdmin})?> fetchMembershipOrNull() =>
+      result.future;
+}
 
 void main() {
   testWidgets(
@@ -245,33 +263,79 @@ void main() {
         ],
       ),
     ]);
-    expect(
-      find.text(
-          'Not enough days yet. This pattern needs at least 5 days in each group, and 14 days in total. So far: 3 nights under 6 hours of sleep, 4 nights with 6 or more hours of sleep — 7 days in total.'),
-      findsOneWidget,
-    );
+    expect(find.text(correlationProgressRequirements), findsOneWidget);
+    expect(find.text('Sleep duration'), findsOneWidget);
+    expect(find.text('3'), findsOneWidget);
+    expect(find.text('Under 6 hours'), findsOneWidget);
+    expect(find.text('4'), findsOneWidget);
+    expect(find.text('6 hours or more'), findsOneWidget);
+    expect(find.text('7 / 14 days'), findsOneWidget);
+    expect(find.text('Group minimum not met'), findsOneWidget);
     final texts = allRenderedTexts(tester).join('\n');
     expect(texts.contains('64'), isFalse, reason: 'rounded mean A leaked');
     expect(texts.contains('88'), isFalse, reason: 'rounded mean B leaked');
     expect(texts.contains('averaged'), isFalse);
   });
 
-  testWidgets('S7 forms are byte-exact (F2 and F5 unavailable)',
+  testWidgets('approved progress: total cap, group minimum and text scaling',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final fixtures = [
+      rec(familyId: 'F3', splitId: 'F3', state: InsightState.progress,
+          groups: [grp(f3GroupALabel, 2), grp(f3GroupBLabel, 13)]),
+      rec(familyId: 'F4', splitId: 'F4', state: InsightState.progress,
+          groups: [grp(f4GroupALabel, 6), grp(f4GroupBLabel, 6)]),
+    ];
+    await tester.pumpWidget(MaterialApp(
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(1.8)),
+        child: child!,
+      ),
+      home: PatternsScreen(records: fixtures, isUnlimited: true,
+          initialTab: PatternsScreenTab.dailyScore),
+    ));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.text('5 days per group • 14 days total'), findsOneWidget);
+    expect(find.text('15 / 14 days'), findsOneWidget);
+    expect(find.text('2'), findsOneWidget);
+    expect(find.text('13'), findsOneWidget);
+    expect(find.text(correlationGroupMinimumNotMet), findsOneWidget);
+    final bar = tester.widget<LinearProgressIndicator>(
+       find.byKey(const ValueKey('patterns_progress_F3_F3')));
+    expect(bar.value, 1.0);
+    // A larger type scale puts the second count below the first viewport.
+    // Scroll the Daily Score list rather than forcing all cards to build.
+    expect(find.text(correlationCollectingData), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('12 / 14 days'), 180,
+      scrollable: find.descendant(
+        of: find.byType(ListView), matching: find.byType(Scrollable),
+      ).first);
+    expect(find.text('12 / 14 days'), findsOneWidget);
+    expect(find.text(correlationCollectingData), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('unavailable F2 and F5 have concise titles and no data badges',
       (tester) async {
     await pumpPatterns(tester, [
       rec(familyId: 'F2', splitId: '', state: InsightState.unavailable),
       rec(familyId: 'F5', splitId: '', state: InsightState.unavailable),
     ]);
     expect(
-      find.text(
-          'This pattern needs salt and fluid logging. There is no recorded salt and fluid intake in Tabs yet.'),
+      find.text(correlationUnavailableF2Compact),
       findsOneWidget,
     );
     expect(
-      find.text(
-          'This pattern needs your medication change history. There are no recorded medication changes in Tabs yet.'),
+      find.text(correlationUnavailableF5Compact),
       findsOneWidget,
     );
+    expect(find.text('Salt and fluid intake'), findsOneWidget);
+    expect(find.text('Medication changes'), findsOneWidget);
+    expect(find.text(correlationNoDataBadge), findsNWidgets(2));
+    expect(find.byType(LinearProgressIndicator), findsNothing);
   });
 
   testWidgets(
@@ -317,8 +381,7 @@ void main() {
     // collapsed F2 card, F3 progress. (No per-card S3 captions
     // since Juno's Nov 29, 2026 ruling — the intro carries it.)
     expect(
-      find.text(
-          'This pattern needs salt and fluid logging. There is no recorded salt and fluid intake in Tabs yet.'),
+      find.text(correlationUnavailableF2Compact),
       findsOneWidget,
     );
     expect(find.text(correlationCaption), findsNothing);
@@ -334,9 +397,9 @@ void main() {
     // R1 fixed order).
     double dyOf(String needle) =>
         tester.getTopLeft(find.textContaining(needle).first).dy;
-    final f1Dy = dyOf('nights under 6 hours of sleep');
-    final f2Dy = dyOf('There is no recorded salt and fluid intake');
-    final f3Dy = dyOf('days you logged a flare');
+    final f1Dy = dyOf('Under 6 hours');
+    final f2Dy = dyOf(correlationUnavailableF2Compact);
+    final f3Dy = dyOf('Flare logged');
     expect(f2Dy, greaterThan(f1Dy));
     expect(f3Dy, greaterThan(f2Dy));
   });
@@ -373,6 +436,7 @@ void main() {
       f2Progress('fluid-migraine', 3, 2),
       f2Progress('sodium-migraine', 3, 3),
     ]);
+    expect(find.text(correlationProgressRequirements), findsOneWidget);
     // Three fluid cards, three sodium cards; the F1 progress card
     // carries neither header (headers are F2-only).
     expect(find.text('Fluid target'), findsNWidgets(3));
@@ -397,7 +461,7 @@ void main() {
     // The first header stands below the F1 card's sentence: no
     // header was added to the non-F2 card above it.
     final f1Dy = tester
-        .getTopLeft(find.textContaining('nights under 6 hours of sleep').first)
+        .getTopLeft(find.text('Under 6 hours').first)
         .dy;
     expect(sequence.first, greaterThan(f1Dy));
   });
@@ -455,7 +519,7 @@ void main() {
       dyOf('label-f2sm-a'),
       dyOf('label-f3-a'),
       dyOf('label-f4-a'),
-      dyOf('scored days before the change'),
+      dyOf('Before the change'),
     ];
     for (var i = 1; i < order.length; i++) {
       expect(order[i], greaterThan(order[i - 1]),
@@ -575,7 +639,7 @@ void main() {
     final texts = allRenderedTexts(tester).join('\n');
     expect(texts.contains('averaged 71'), isFalse);
     expect(texts.contains('averaged 80'), isFalse);
-    expect(find.textContaining('Not enough days yet.'), findsOneWidget);
+    expect(find.text(correlationProgressRequirements), findsOneWidget);
     // No locked/teaser copy: nothing beyond the ruled strings.
     expect(find.textContaining('Unlock'), findsNothing);
     expect(find.textContaining('Premium'), findsNothing);
@@ -610,20 +674,44 @@ void main() {
     expect(computeCalls, 0);
   });
 
-  testWidgets('empty store renders the global new-user progress state',
+  testWidgets('cold cache schedules analysis once and repaints when saved',
+      (tester) async {
+    final analysis = Completer<void>();
+    var requested = 0;
+    var hasAnalysis = false;
+    await tester.pumpWidget(MaterialApp(home: PatternsScreen(
+      isUnlimited: true,
+      initialTab: PatternsScreenTab.dailyScore,
+      recordsLoader: () async => hasAnalysis ? [f1aNumbers()] : [],
+      surfaceLoader: () async => null,
+      analysisRefresh: () {
+        requested++;
+        return analysis.future;
+      },
+    )));
+    await tester.pump();
+    expect(requested, 1);
+    expect(find.text(correlationNoSavedAnalysis), findsOneWidget);
+    expect(find.textContaining('0 nights'), findsNothing);
+    hasAnalysis = true;
+    analysis.complete();
+    await tester.pump();
+    expect(find.textContaining('averaged 71'), findsOneWidget);
+    expect(find.text(correlationNoSavedAnalysis), findsNothing);
+    expect(requested, 1);
+  });
+
+  testWidgets('empty store renders an honest no-analysis state',
       (tester) async {
     await pumpPatterns(tester, const []);
     expect(find.text('Patterns in your records'), findsWidgets);
     expect(find.text(correlationIntro), findsOneWidget);
     expect(find.text(correlationSurfaceDisclaimer), findsOneWidget);
-    // Zero-count progress cards + the F2 unavailable form.
+    // A missing saved analysis is not evidence of zero matching days.
+    expect(find.text(correlationNoSavedAnalysis), findsOneWidget);
     expect(find.textContaining('0 nights under 6 hours of sleep'),
-        findsOneWidget);
-    expect(
-      find.text(
-          'This pattern needs salt and fluid logging. There is no recorded salt and fluid intake in Tabs yet.'),
-      findsOneWidget,
-    );
+        findsNothing);
+    expect(find.text(correlationUnavailableF2Compact), findsNothing);
     final texts = allRenderedTexts(tester).join('\n');
     expect(texts.contains('averaged'), isFalse);
   });
@@ -661,7 +749,7 @@ void main() {
       expect(find.text('Checking your membership status.'), findsOneWidget);
       expect(find.byType(SkeletonBox), findsWidgets);
       expect(find.textContaining('averaged 71'), findsNothing);
-      expect(find.textContaining('Not enough days yet.'), findsOneWidget);
+      expect(find.text(correlationProgressRequirements), findsOneWidget);
       // Resolve as member: label gone, numbers render.
       resolution.complete(true);
       await tester.pump();
@@ -676,14 +764,19 @@ void main() {
     testWidgets(
         '(2) omitted gate + cache seeded premium: numbers render, '
         'no pending label', (tester) async {
+      final backend = _MembershipBackend('owner@example.test');
       QuickLogCache.instance.applyLoad(
         categories: const [],
         recentSuggestions: const [],
         todayCount: 0,
         isUnlimited: true,
         isAdmin: false,
+        ownerEmail: backend.owner,
       );
-      await pumpPatterns(tester, [f1aNumbers()], isUnlimited: null);
+      await pumpPatterns(tester, [f1aNumbers()], isUnlimited: null,
+          membershipBackend: backend);
+      backend.result.complete((isUnlimited: true, isAdmin: false));
+      await tester.pump();
       expect(
         find.text(
             'On nights under 6 hours of sleep (7 days), your Daily Score averaged 71 · middle score 70. On nights with 6 or more hours of sleep (9 days), it averaged 80 · middle score 81.'),
@@ -695,23 +788,57 @@ void main() {
     testWidgets(
         '(3) omitted gate + cache seeded known non-premium: numbers '
         'omitted, no pending label, no replacement copy', (tester) async {
+      final backend = _MembershipBackend('owner@example.test');
       QuickLogCache.instance.applyLoad(
         categories: const [],
         recentSuggestions: const [],
         todayCount: 0,
         isUnlimited: false,
         isAdmin: false,
+        ownerEmail: backend.owner,
       );
       await pumpPatterns(
         tester,
         [f1aNumbers(), f4Progress()],
-        isUnlimited: null,
+        isUnlimited: null, membershipBackend: backend,
       );
+      backend.result.complete((isUnlimited: false, isAdmin: false));
+      await tester.pump();
       expect(find.textContaining('averaged'), findsNothing);
       expect(find.text(correlationMembershipPendingLabel), findsNothing);
-      expect(find.textContaining('Not enough days yet.'), findsOneWidget);
+      expect(find.text(correlationProgressRequirements), findsOneWidget);
       expect(find.textContaining('Premium'), findsNothing);
       expect(find.textContaining('Unlock'), findsNothing);
+    });
+
+    testWidgets('another owner cannot seed Premium or survive a late reply',
+        (tester) async {
+      final backend = _MembershipBackend('new@example.test');
+      QuickLogCache.instance.applyLoad(
+        categories: const [], recentSuggestions: const [], todayCount: 0,
+        isUnlimited: true, isAdmin: false, ownerEmail: 'old@example.test',
+      );
+      await pumpPatterns(tester, [f1aNumbers()], isUnlimited: null,
+          membershipBackend: backend);
+      expect(find.text(correlationMembershipPendingLabel), findsOneWidget);
+      expect(find.textContaining('averaged 71'), findsNothing);
+      backend.generation++;
+      backend.result.complete((isUnlimited: true, isAdmin: false));
+      await tester.pump();
+      expect(find.textContaining('averaged 71'), findsNothing);
+      expect(find.text(correlationLoadError), findsOneWidget);
+    });
+
+    testWidgets('no analyzed rows display while recording cache loads',
+        (tester) async {
+      final load = Completer<List<InsightRecord>>();
+      await pumpPatterns(tester, null, recordsLoader: () => load.future);
+      expect(find.byType(SkeletonBox), findsOneWidget);
+      expect(find.text(correlationNoSavedAnalysis), findsNothing);
+      expect(find.textContaining('0 nights'), findsNothing);
+      load.complete(const []);
+      await tester.pump();
+      expect(find.text(correlationNoSavedAnalysis), findsOneWidget);
     });
 
     testWidgets(
@@ -737,7 +864,7 @@ void main() {
       expect(find.text('Try again'), findsOneWidget);
       // No cards at all: every card carries the S3 caption.
       expect(find.text(correlationCaption), findsNothing);
-      expect(find.text(correlationUnavailableF2), findsNothing);
+      expect(find.text(correlationUnavailableF2Compact), findsNothing);
       expect(find.textContaining('0 nights under 6 hours of sleep'),
           findsNothing);
       // Retry re-runs the load; success renders the records.
@@ -749,13 +876,14 @@ void main() {
     });
 
     testWidgets(
-        '(5) recordsLoader returns []: placeholder new-user state '
-        'renders; an empty result never routes to the error string',
+        '(5) recordsLoader returns []: no saved analysis without fake zeros '
+        'or a load error',
         (tester) async {
       await pumpPatterns(tester, null, recordsLoader: () async => const []);
+      expect(find.text(correlationNoSavedAnalysis), findsOneWidget);
       expect(find.textContaining('0 nights under 6 hours of sleep'),
-          findsOneWidget);
-      expect(find.text(correlationUnavailableF2), findsOneWidget);
+          findsNothing);
+      expect(find.text(correlationUnavailableF2Compact), findsNothing);
       expect(find.text(correlationLoadError), findsNothing);
     });
 
@@ -775,7 +903,7 @@ void main() {
       expect(find.text(correlationLoadError), findsOneWidget);
       expect(find.text(correlationLoadRetryLabel), findsOneWidget);
       expect(find.text(correlationCaption), findsNothing);
-      expect(find.text(correlationUnavailableF2), findsNothing);
+      expect(find.text(correlationUnavailableF2Compact), findsNothing);
     });
 
     testWidgets(
@@ -792,7 +920,7 @@ void main() {
       expect(find.text(correlationLoadError), findsOneWidget);
       expect(find.text(correlationLoadRetryLabel), findsOneWidget);
       expect(find.text(correlationCaption), findsNothing);
-      expect(find.text(correlationUnavailableF2), findsNothing);
+      expect(find.text(correlationUnavailableF2Compact), findsNothing);
       expect(find.textContaining('0 nights under 6 hours of sleep'),
           findsNothing);
     });
@@ -833,8 +961,8 @@ void main() {
       expect(find.text(correlationLoadRetryLabel), findsOneWidget);
       expect(find.text(correlationCaption), findsNothing);
       expect(find.textContaining('averaged'), findsNothing);
-      expect(find.textContaining('Not enough days yet.'), findsNothing);
-      expect(find.text(correlationUnavailableF2), findsNothing);
+      expect(find.text(correlationProgressRequirements), findsNothing);
+      expect(find.text(correlationUnavailableF2Compact), findsNothing);
       expect(find.byType(SkeletonBox), findsNothing);
       // Condition 3: the pending label is NOT in/above/alongside
       // the error state.
@@ -853,7 +981,7 @@ void main() {
       await tester.pump();
       expect(find.text(correlationMembershipPendingLabel), findsNothing);
       expect(find.textContaining('averaged 71'), findsOneWidget);
-      expect(find.textContaining('Not enough days yet.'), findsOneWidget);
+      expect(find.text(correlationProgressRequirements), findsOneWidget);
     });
 
     testWidgets(
@@ -884,8 +1012,8 @@ void main() {
       // cards, no pending label, no skeleton alongside it.
       expect(find.text(correlationCaption), findsNothing);
       expect(find.textContaining('averaged'), findsNothing);
-      expect(find.textContaining('Not enough days yet.'), findsNothing);
-      expect(find.text(correlationUnavailableF2), findsNothing);
+      expect(find.text(correlationProgressRequirements), findsNothing);
+      expect(find.text(correlationUnavailableF2Compact), findsNothing);
       expect(find.text(correlationMembershipPendingLabel), findsNothing);
       expect(find.byType(SkeletonBox), findsNothing);
     });
@@ -920,12 +1048,12 @@ void main() {
       );
       // The default backend's secure-storage read does not
       // settle under the test clock in a few pumps, so — exactly
-      // as in (9) — advance past the screen's 20s resolve bound:
+      // as in (9) — advance past the screen's 8s resolve bound:
       // whichever way the default read lands (a null result, a
       // throw now converted to null by _loadMembershipOrNull,
       // or no answer at all), the resolution counts as failed
       // and lands in the same Slot 1 failure state.
-      await tester.pump(const Duration(seconds: 21));
+      await tester.pump(const Duration(seconds: 9));
       await tester.pump();
       expect(find.text(correlationLoadError), findsOneWidget);
       expect(
@@ -951,8 +1079,8 @@ void main() {
         membershipLoader: () => Completer<bool?>().future,
       );
       expect(find.text(correlationMembershipPendingLabel), findsOneWidget);
-      // Advance past the screen's 20s resolve bound.
-      await tester.pump(const Duration(seconds: 21));
+      // Advance past the screen's 8s resolve bound.
+      await tester.pump(const Duration(seconds: 9));
       expect(find.text(correlationMembershipPendingLabel), findsNothing);
       expect(find.text(correlationLoadError), findsOneWidget);
       expect(find.text(correlationLoadRetryLabel), findsOneWidget);

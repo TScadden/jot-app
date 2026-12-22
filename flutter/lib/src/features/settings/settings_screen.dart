@@ -1539,6 +1539,11 @@ class _SettingsScreenState extends State<SettingsScreen>
               // preview, PDF generation via the pure-Dart pdf
               // package, share confirmation, appointment card.
               profileData: _data,
+              revenueCatPremium: _isIos && (_rcPremium ?? false),
+              onViewPremiumPlans: () {
+                setState(() => _page = _Page.membership);
+                _trackPaywallShown();
+              },
               backend: _backend,
               store: _store,
               healthConnectService: _hc,
@@ -2499,6 +2504,22 @@ class _SettingsScreenState extends State<SettingsScreen>
       children: [
         _membershipCard(tier,
             effectiveUnlimited: effectiveUnlimited, isAdmin: d.isAdmin),
+        if (tier == MembershipTier.free) ...[
+          const SizedBox(height: 24),
+          ..._membershipSubscribeSection(),
+        ],
+        const SizedBox(height: 36),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Text(
+            'Tabs Premium is for education and personal self tracking only. It does not provide medical advice, diagnosis, or treatment. Talk to a qualified health professional about any health decisions.',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+                color: NotelColors.textSecondary.withValues(alpha: 0.8),
+                fontSize: 11,
+                height: 16 / 11),
+          ),
+        ),
         const SizedBox(height: 24),
         Padding(
           padding: const EdgeInsets.only(left: 4),
@@ -2520,22 +2541,6 @@ class _SettingsScreenState extends State<SettingsScreen>
         // onboarding paywall carries. The caption above still
         // keys on the flag exactly as before.
         const TierCompareTable(),
-        if (tier == MembershipTier.free) ...[
-          const SizedBox(height: 24),
-          ..._membershipSubscribeSection(),
-        ],
-        const SizedBox(height: 36),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: Text(
-            'Tabs Premium is for education and personal self tracking only. It does not provide medical advice, diagnosis, or treatment. Talk to a qualified health professional about any health decisions.',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-                color: NotelColors.textSecondary.withValues(alpha: 0.8),
-                fontSize: 11,
-                height: 16 / 11),
-          ),
-        ),
       ],
     );
   }
@@ -4715,6 +4720,19 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// fallback line for unpreviewable types plus the extracted
   /// panel (see the round report's STOPPED item).
   Future<void> _openDocument(KnowledgeDocumentMeta doc) async {
+    // One preview fetch/decode for this dialog. Editing or retrying
+    // extraction rebuilds the panel, not the original file request.
+    final previewBytes = doc.mimeType == 'text/plain' ||
+            doc.mimeType.startsWith('image/')
+        ? _backend.fetchDocumentData(doc.id).then((raw) {
+            if (raw == null) return null;
+            try {
+              return base64Decode(raw);
+            } on FormatException {
+              return null;
+            }
+          })
+        : null;
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -4747,14 +4765,14 @@ class _SettingsScreenState extends State<SettingsScreen>
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (doc.mimeType == 'text/plain')
-                    FutureBuilder<String?>(
-                      future: _backend.fetchDocumentData(doc.id),
+                    FutureBuilder(
+                      future: previewBytes,
                       builder: (ctx2, snap) {
                         final raw = snap.data;
                         String shown;
                         if (raw != null) {
                           try {
-                            shown = utf8.decode(base64Decode(raw));
+                            shown = utf8.decode(raw);
                           } catch (_) {
                             shown = 'Could not read file.';
                           }
@@ -4772,8 +4790,8 @@ class _SettingsScreenState extends State<SettingsScreen>
                       },
                     )
                   else if (doc.mimeType.startsWith('image/'))
-                    FutureBuilder<String?>(
-                      future: _backend.fetchDocumentData(doc.id),
+                    FutureBuilder(
+                      future: previewBytes,
                       builder: (ctx2, snap) {
                         final raw = snap.data;
                         if (raw == null) {
@@ -4782,7 +4800,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                                   color: NotelColors.textSecondary));
                         }
                         try {
-                          return Image.memory(base64Decode(raw),
+                          return Image.memory(raw,
                               fit: BoxFit.contain);
                         } catch (_) {
                           return Text('Preview not available for this file type.',
@@ -4867,7 +4885,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                       key: ValueKey('doc_extract_now_${doc.id}'),
                       onPressed: () async {
                         await _retryExtraction(doc);
-                        setLocal(() {});
+                        if (ctx.mounted) setLocal(() {});
                       },
                       child: const Text('Extract now',
                           style: TextStyle(color: NotelColors.primary)),
@@ -4882,7 +4900,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                       key: ValueKey('doc_retry_extract_${doc.id}'),
                       onPressed: () async {
                         await _retryExtraction(doc);
-                        setLocal(() {});
+                        if (ctx.mounted) setLocal(() {});
                       },
                       child: const Text('Retry extraction',
                           style: TextStyle(color: NotelColors.primary)),
@@ -4899,7 +4917,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                       key: ValueKey('doc_retry_extract_${doc.id}'),
                       onPressed: () async {
                         await _retryExtraction(doc);
-                        setLocal(() {});
+                        if (ctx.mounted) setLocal(() {});
                       },
                       child: const Text('Retry extraction',
                           style: TextStyle(color: NotelColors.primary)),
@@ -4959,7 +4977,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                     );
                     if (saved == true) {
                       await _kStore.saveEditedText(doc.id, editC.text);
-                      setLocal(() {});
+                      if (ctx.mounted) setLocal(() {});
                       if (mounted) setState(() {});
                     }
                     // Controller intentionally not disposed (exit
@@ -5186,6 +5204,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                   child: ElevatedButton(
                     key: ValueKey(keyName),
                     style: ElevatedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
                       backgroundColor: _navBarStyle == style
                           ? NotelColors.primary
                           : NotelColors.surfaceHigh,
@@ -5202,12 +5221,16 @@ class _SettingsScreenState extends State<SettingsScreen>
                                 AnalyticsSettingKey.navBarStyle.wireName,
                           });
                     },
-                    child: Text(label,
-                        style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: _navBarStyle == style
-                                ? FontWeight.bold
-                                : FontWeight.w500)),
+                    child: Text(
+                      label,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: _navBarStyle == style
+                            ? FontWeight.bold
+                            : FontWeight.w500,
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -5293,23 +5316,32 @@ class _SettingsScreenState extends State<SettingsScreen>
                 TextStyle(color: NotelColors.textSecondary, fontSize: 11)),
       ]),
       const SizedBox(height: 24),
-      _sectionLabel('SOUND'),
+      _sectionLabel('HAPTICS'),
       _card([
-        // Opening sound (Dec 2, 2026): the opening splash's one
-        // heartbeat. Default ON; OFF persists through the store
-        // and the splash reads it at the next cold start — the
-        // animation is identical, only the sound is gone. (Label
-        // and subtitle are the working shape; Juno gives the
-        // final wording on her pass.)
+        // Preserve the saved opening preference. The splash is silent
+        // and uses it only to gate the haptic at the heartbeat peak.
         _toggleRow(
-          'Opening sound',
-          'Play the heartbeat sound when the app opens',
+          'Opening haptic',
+          'One quiet tap at the heartbeat peak when Tabs opens.',
           _openingSound,
           (v) async {
             setState(() => _openingSound = v);
             await _store.setOpeningSoundEnabled(v);
           },
           key: const ValueKey('opening_sound_toggle'),
+        ),
+        TextButton(
+          key: const ValueKey('opening_haptic_preview'),
+          onPressed: _openingSound
+              ? () async {
+                  try {
+                    // Same OS request as the current opening; it never
+                    // overrides touch-feedback settings or plays sound.
+                    await HapticFeedback.vibrate();
+                  } catch (_) {}
+                }
+              : null,
+          child: const Text('Test haptic'),
         ),
       ]),
     ];

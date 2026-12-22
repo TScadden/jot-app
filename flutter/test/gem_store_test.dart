@@ -677,6 +677,80 @@ void main() {
 
   // ── Store screen ────────────────────────────────────────────
 
+  group('Gem Store sales pause', () {
+    Future<void> openStore(
+      WidgetTester tester,
+      FakeStoreBackend backend,
+      GemService gems,
+    ) async {
+      final cosmetics = backend.service();
+      await tester.pumpWidget(MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => GemStoreScreen.show(
+              context, cosmeticsService: cosmetics, gemService: gems,
+              chestService: fakeChests(const []),
+            ),
+            child: const Text('Open gem store'),
+          ),
+        ),
+      ));
+      await tester.tap(find.text('Open gem store'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('real entry shows empty shelf, keeps balance, no items for sale',
+        (tester) async {
+      final fake = FakeStoreBackend()
+        ..profileBody = profileWith({'owned': [], 'equipped': {}});
+      final gems = fakeGems(balance: 445);
+      await openStore(tester, fake, gems);
+      expect(find.byKey(const Key('gemStoreEmpty')), findsOneWidget);
+      expect(find.text('Nothing for sale right now'), findsOneWidget);
+      expect(find.text('445'), findsOneWidget);
+      expect(find.byKey(const Key('gemStoreFreezeBuy')), findsNothing);
+      expect(find.byKey(const Key('gemStoreFreezeCard')), findsNothing);
+      expect(find.byKey(const Key('gemStoreSection-bandit')), findsNothing);
+      expect(find.byKey(const Key('gemStoreOpenCollection')), findsNothing);
+      expect(fake.purchaseItemIds, isEmpty);
+    });
+
+    testWidgets('separate collection keeps owned items and never shows a price',
+        (tester) async {
+      final fake = FakeStoreBackend()
+        ..profileBody = profileWith({
+          'owned': ['bandit_rose'],
+          'equipped': {'bandit': 'bandit_original'},
+        })
+        ..equipBody = {
+          'cosmetics': {
+            'owned': ['bandit_rose'],
+            'equipped': {'bandit': 'bandit_rose'},
+          },
+        };
+      await openStore(tester, fake, fakeGems(balance: 445));
+      expect(find.byKey(const Key('storeCard-bandit_rose')), findsNothing);
+      await tester.tap(find.byKey(const Key('gemStoreOpenCollection')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('gemStoreCollection')), findsOneWidget);
+      expect(find.byKey(const Key('storeCard-bandit_rose')), findsOneWidget);
+      expect(find.byKey(const Key('storeCard-bandit_sky')), findsNothing);
+      expect(find.byKey(const Key('gemStoreFreezeCard')), findsNothing);
+      await tester.tap(find.byKey(const Key('storeCard-bandit_rose')));
+      // The preview includes a repeating animation; don't pumpAndSettle.
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      final equip = find.byKey(const Key('detailEquipButton'));
+      await tester.ensureVisible(equip);
+      expect(find.byKey(const Key('detailBuyButton')), findsNothing);
+      await tester.tap(equip);
+      await tester.pump();
+      expect(fake.equipCalls.single.itemId, 'bandit_rose');
+      expect(fake.purchaseItemIds, isEmpty);
+      await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+    });
+  });
+
   group('GemStoreScreen', () {
     Future<void> pumpStore(
       WidgetTester tester, {
@@ -688,6 +762,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: GemStoreScreen(
+            showLegacyListingsForTest: true,
             gemService: gems,
             cosmeticsService: cosmetics,
             chestService: chests ?? fakeChests(const []),

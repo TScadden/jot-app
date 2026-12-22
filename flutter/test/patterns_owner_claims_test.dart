@@ -9,7 +9,7 @@ String _callbackBody(String source, String name) {
   // closing braces. Ignore comments when looking for executable statements.
   final callback = RegExp(
     '^  (?:static )?(?:void|Future<void>|Future<_RefreshOutcome>) $name'
-        r'\([^\n]*\) (?:async )?\{\n'
+        r'\([^)]*\)[ \t]+(?:async[ \t]+)?\{\n'
         r'([\s\S]*?)^  \}',
     multiLine: true,
   ).firstMatch(source);

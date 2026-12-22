@@ -235,7 +235,7 @@ class _Harness {
                   Navigator.of(ctx).push(MaterialPageRoute<void>(
                 builder: (_) => Scaffold(
                   body: ProgressReportsPage(
-                    profileData: const SettingsProfileData(),
+                    profileData: const SettingsProfileData(isUnlimited: true),
                     backend: backend,
                     store: store,
                     pipeline: pipeline,

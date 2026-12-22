@@ -5,6 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/billing_service.dart';
 import 'package:tabs_lab/src/data/labs_api.dart';
+import 'package:tabs_lab/src/data/migraine_controller.dart';
+import 'package:tabs_lab/src/data/patterns_cache_session.dart';
+import 'package:tabs_lab/src/data/tabs_backend.dart';
+import 'package:tabs_lab/src/features/home/guided_migraine_flow.dart';
+import 'package:tabs_lab/src/features/quicklog/history_screen.dart';
 import 'package:tabs_lab/src/data/revenuecat_service.dart';
 import 'package:tabs_lab/src/data/water_strings.dart';
 import 'package:tabs_lab/src/features/tools/blood_pressure_tool_screen.dart';
@@ -27,11 +32,12 @@ import 'package:tabs_lab/src/features/tools/tools_live.dart';
 import 'package:tabs_lab/src/features/tools/trends_screen.dart';
 import 'package:tabs_lab/src/features/tools/water_screen.dart';
 import 'package:tabs_lab/src/features/shell/tablet_content_shell.dart';
+import 'package:tabs_lab/src/features/wrapped/wrapped_entry_screen.dart';
+import 'package:tabs_lab/src/features/wrapped/wrapped_service.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/notel_glass.dart';
 import 'package:tabs_lab/src/theme/slide_page_route.dart';
-import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
 /// Tools bento redesign (founder pick "C", Dec 18, 2026): the
 /// first [kFeaturedToolSlots] tools in the saved order fill the
@@ -41,8 +47,7 @@ import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 /// on another to SWAP them ([swapTiles]), so a tool dragged out of a
 /// featured card into More tools trades places with the tool it
 /// lands on, and each adapts to its new space. A wide "Wrapped"
-/// card sits between the two featured rows; it says "coming soon"
-/// for now (founder, Dec 18, 2026). A search field filters tools.
+/// card sits between the two featured rows. A search field filters tools.
 ///
 /// History — Round 17 — the Tools screen (native `InfoScreen.kt`):
 ///
@@ -71,6 +76,12 @@ class ToolTile {
   final String description;
 
   const ToolTile(this.id, this.title, this.icon, this.description);
+
+  /// Identifies tools with core Premium AI actions. The outline is shown
+  /// only to a confirmed free account; it is not an authorization gate.
+  bool get hasPremiumActions => const {
+    'project_focus', 'tips_and_tricks', 'health_coach', 'food',
+  }.contains(id);
 }
 
 /// The native `DEFAULT_INFO_TILES` order, verbatim — minus
@@ -253,7 +264,28 @@ class ToolOrderStore {
 // ordinary log entries filed under Symptoms). See
 // team/memory/decisions/2026-11-09-lean-test-guided-flow-pulled.md.
 
+const _migraineAttackTile = ToolTile(
+  'migraine_attack', 'Migraine Attack', Icons.bolt_outlined,
+  'Track an attack and its duration',
+);
+
+/// In-memory browse state for one signed-in shell. The Tools route can
+/// unmount without losing its place, while dialogs, loaders and focus do
+/// not survive a tab switch. Never persist the search text to disk.
+class ToolsBrowseState {
+  String _query = '';
+  double _offset = 0;
+}
+
+/// A positive Premium/admin flag wins; missing or malformed membership
+/// never labels an account as free.
+bool isConfirmedFreeToolsMembership(Map<String, dynamic>? pull) =>
+    pull?['isUnlimited'] == false &&
+    (pull?['isAdmin'] == null || pull?['isAdmin'] == false);
+
 class ToolsScreen extends StatefulWidget {
+  final ToolsBrowseState? browseState;
+  final MigraineController? migraineController;
   /// Injectable for tests.
   final ToolOrderStore? orderStore;
 
@@ -266,16 +298,28 @@ class ToolsScreen extends StatefulWidget {
   /// Settings screen.
   final RevenueCatService? revenueCatService;
 
-  /// Injectable for tests: the featured cards' live glances.
-  /// Null uses [loadToolsLive].
+  /// Injectable batch loader for existing fixtures.
   final ToolsLiveLoader? liveLoader;
+
+  /// Injectable readers for exercising the production progressive path.
+  final Map<String, ToolsLiveRead>? liveReads;
+
+  final WrappedService? wrappedService;
+
+  /// Injectable membership response for widget tests only.
+  final Future<Map<String, dynamic>?> Function()? membershipReader;
 
   const ToolsScreen({
     super.key,
     this.orderStore,
+    this.browseState,
+    this.migraineController,
     this.billingService,
     this.revenueCatService,
     this.liveLoader,
+    this.liveReads,
+    this.wrappedService,
+    this.membershipReader,
   });
 
   @override
@@ -283,10 +327,12 @@ class ToolsScreen extends StatefulWidget {
 }
 
 class _ToolsScreenState extends State<ToolsScreen>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final ToolOrderStore _store;
   List<ToolTile> _tiles = defaultToolTiles;
   bool _editMode = false;
+  bool _showPremiumOutlines = false;
+  int _membershipRequest = 0;
 
   /// Labs (DRAFT): founder display gate, resolved async ([LabsGate]).
   bool _labsEnabled = false;
@@ -297,35 +343,150 @@ class _ToolsScreenState extends State<ToolsScreen>
 
   /// Live glances for the featured cards, keyed by tool id.
   Map<String, ToolLive> _live = const {};
-  int _liveGen = 0;
+  int _labsLiveGeneration = 0;
+  late final Map<String, ToolsLiveRead> _liveReads;
+  late final Map<String, ToolsLiveRead> _cachedReads;
+  late final Future<PatternsCacheEpoch?> _liveOwner;
 
-  final TextEditingController _search = TextEditingController();
-  String _query = '';
+  late final TextEditingController _search;
+  late final ScrollController _scroll;
+  late String _query;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    final browse = widget.browseState;
+    _query = browse?._query ?? '';
+    _search = TextEditingController(text: _query);
+    _scroll = ScrollController(
+      initialScrollOffset: browse?._offset ?? 0,
+      // The snapshot is scoped to this shell, not the Navigator route.
+      keepScrollOffset: false,
+    );
+    if (browse != null) {
+      _scroll.addListener(() => browse._offset = _scroll.offset);
+    }
     _store = widget.orderStore ?? ToolOrderStore();
     _enter = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 300),
     );
+    _liveReads = widget.liveReads ?? toolsLiveReads();
+    _cachedReads = widget.liveReads == null ? toolsCachedReads() : const {};
+    final batch = widget.liveLoader;
+    if (batch == null) {
+      _liveOwner = _captureLiveOwner();
+      for (final id in _liveReads.keys) {
+        if (id != 'labs') unawaited(_loadLiveGlance(id));
+      }
+    } else {
+      unawaited(_loadBatchFixture(batch));
+    }
     _loadOrder();
     _loadLabsGate();
-    _loadLive();
+    unawaited(_loadMembership());
   }
 
-  Future<void> _loadLive() async {
-    final gen = ++_liveGen;
-    Map<String, ToolLive> live;
-    try {
-      live = await (widget.liveLoader ??
-          () => loadToolsLive(includeLabs: _labsEnabled))();
-    } catch (_) {
-      return;
+  Future<void> _loadMembership({bool refresh = false}) async {
+    final request = ++_membershipRequest;
+    if (_showPremiumOutlines && mounted) {
+      setState(() => _showPremiumOutlines = false);
     }
-    if (!mounted || gen != _liveGen) return;
-    setState(() => _live = live);
+    bool free = false;
+    try {
+      final fixture = widget.membershipReader;
+      if (fixture != null) {
+        free = isConfirmedFreeToolsMembership(await fixture());
+      } else {
+        final owner = await _captureLiveOwner();
+        if (owner == null || !mounted || request != _membershipRequest) return;
+        final backend = TabsBackend();
+        try {
+          // The normal read shares the existing session-scoped pull with
+          // Labs and featured glances. Only a relevant route return or
+          // resume after a possible upgrade asks for fresh membership.
+          if (refresh) backend.invalidateSyncPull();
+          final pull = await backend.fetchSyncPull();
+          free = isConfirmedFreeToolsMembership(pull) &&
+              await _captureLiveOwner() == owner;
+        } finally {
+          backend.close();
+        }
+      }
+    } catch (_) {
+      // The Tools screen remains responsive; unknown never gets gold.
+    }
+    if (mounted && request == _membershipRequest && free != _showPremiumOutlines) {
+      setState(() => _showPremiumOutlines = free);
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_loadMembership(refresh: _showPremiumOutlines));
+    }
+  }
+
+  Future<void> _loadBatchFixture(ToolsLiveLoader loader) async {
+    try {
+      final live = await loader();
+      if (mounted) setState(() => _live = live);
+    } catch (_) {
+      // The static cards remain usable.
+    }
+  }
+
+  Future<PatternsCacheEpoch?> _captureLiveOwner() async {
+    try {
+      return await PatternsCacheSession.capture();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _loadLiveGlance(String id) async {
+    final read = _liveReads[id];
+    if (read == null) return;
+    final labsGeneration = _labsLiveGeneration;
+    bool current() =>
+        mounted &&
+        (id != 'labs' ||
+            (_labsEnabled && labsGeneration == _labsLiveGeneration));
+    try {
+      final owner = await _liveOwner;
+      if (owner == null || !current()) return;
+      if (id == 'labs' && (await _captureLiveOwner() != owner || !current())) {
+        return;
+      }
+      final cachedRead = _cachedReads[id];
+      if (cachedRead != null) {
+        final cached = await cachedRead();
+        if (cached != null && current() && await _captureLiveOwner() == owner) {
+          setState(() => _live = {..._live, id: ToolLive(
+            value: cached.value, unit: cached.unit, fill: cached.fill,
+            items: cached.items, spark: cached.spark,
+            caption: cached.caption == null ? 'Saved' : '${cached.caption} · saved',
+          )});
+        }
+      }
+      if (!current()) return;
+      final glance = await read();
+      if (glance == null || !current()) return;
+      // A late reply from a departing account or revoked Labs display
+      // generation must not paint, even if the route hasn't disposed yet.
+      final activeOwner = await _captureLiveOwner();
+      if (activeOwner != owner || !current()) return;
+      setState(() => _live = {..._live, id: glance});
+    } on LabsApiException catch (error) {
+      if (id == 'labs' && error.invalidatesSavedView && current() &&
+          await _captureLiveOwner() == await _liveOwner && current()) {
+        setState(() => _live = {..._live}..remove(id));
+      }
+    } catch (_) {
+      // A failed source preserves its explicitly labelled saved glance.
+    }
   }
 
   /// Labs (DRAFT): the tile list for this session — defaults, the saved
@@ -340,13 +501,19 @@ class _ToolsScreenState extends State<ToolsScreen>
   /// the revalidation share this one path).
   void _applyLabsEnabled(bool enabled) {
     if (!mounted) return;
+    _labsLiveGeneration++;
     setState(() {
       _labsEnabled = enabled;
+      if (!enabled && _live.containsKey('labs')) {
+        _live = {..._live}..remove('labs');
+      }
       _tiles = _ordered(_savedOrder.isNotEmpty
           ? _savedOrder
           : _tiles.map((t) => t.id).toList());
     });
-    if (enabled && widget.liveLoader == null) _loadLive();
+    if (enabled && widget.liveLoader == null) {
+      unawaited(_loadLiveGlance('labs'));
+    }
   }
 
   Future<void> _loadLabsGate() async {
@@ -387,7 +554,9 @@ class _ToolsScreenState extends State<ToolsScreen>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _enter.dispose();
+    _scroll.dispose();
     _search.dispose();
     super.dispose();
   }
@@ -411,15 +580,24 @@ class _ToolsScreenState extends State<ToolsScreen>
   /// Unknown ids fall back to the placeholder (should never happen).
   void _onTileTap(ToolTile tile) {
     if (_editMode) return;
+    final migraine = widget.migraineController;
+    if (tile.id == _migraineAttackTile.id && migraine == null) return;
     final Widget screen = switch (tile.id) {
+      'migraine_attack' => _MigraineAttackToolPage(controller: migraine!),
       'habits' => const HabitsScreen(),
       'reminders' => const RemindersScreen(),
       'lists' => const ListsScreen(),
       'notes' => const NotesScreen(),
       'project_focus' => const ProjectFocusScreen(),
       'body_info' => const BodyInfoScreen(),
-      'tips_and_tricks' => const TipsTricksScreen(),
-      'health_coach' => const HealthCoachScreen(),
+      'tips_and_tricks' => TipsTricksScreen(
+          billingService: widget.billingService,
+          revenueCatService: widget.revenueCatService,
+        ),
+      'health_coach' => HealthCoachScreen(
+          billingService: widget.billingService,
+          revenueCatService: widget.revenueCatService,
+        ),
       'key_metrics' => const KeyMetricsScreen(),
       'trends' => const TrendsScreen(),
       'blood_pressure' => const BloodPressureToolScreen(),
@@ -433,12 +611,17 @@ class _ToolsScreenState extends State<ToolsScreen>
       'water' => const WaterScreen(),
       _ => ToolPlaceholderScreen(tile: tile),
     };
-    Navigator.of(context).push(
+    final route = Navigator.of(context).push(
       SlidePageRoute(
         reducedMotion: animationsDisabled(context),
         builder: (_) => screen,
       ),
     );
+    if (tile.hasPremiumActions || tile.id == 'research') {
+      unawaited(route.then<void>((_) async {
+        if (mounted) await _loadMembership(refresh: true);
+      }));
+    }
   }
 
   void _reorder(String draggedId, String targetId) {
@@ -455,21 +638,22 @@ class _ToolsScreenState extends State<ToolsScreen>
 
 
   void _onWrappedTap() {
-    // Founder (Dec 18, 2026): Wrapped is not ready yet — the card
-    // stays on the page but only says it is coming soon.
-    final messenger = ScaffoldMessenger.of(context);
-    messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(const SnackBar(
-      key: ValueKey('tools_wrapped_coming_soon'),
-      duration: kAppSnackBarDuration,
-      content: Text('Wrapped, your year in review, is coming soon.'),
-    ));
+    final route = WrappedEntryScreen.routeForPushTap(
+      wrappedService: widget.wrappedService,
+      reducedMotion: animationsDisabled(context),
+    );
+    if (route != null) Navigator.of(context).push(route);
+  }
+
+  void _setQuery(String value) {
+    _query = value;
+    widget.browseState?._query = value;
   }
 
   List<ToolTile> get _searchResults {
     final q = _query.trim().toLowerCase();
     return [
-      for (final t in _tiles)
+      for (final t in [..._tiles, if (widget.migraineController != null) _migraineAttackTile])
         if (t.title.toLowerCase().contains(q) ||
             t.description.toLowerCase().contains(q))
           t,
@@ -490,6 +674,7 @@ class _ToolsScreenState extends State<ToolsScreen>
               child: LayoutBuilder(
                 builder: (context, constraints) => ListView(
                   key: const ValueKey('tools_scroll'),
+                  controller: _scroll,
                   padding: const EdgeInsets.fromLTRB(16, 14, 16, 120),
                   children: [
                     if (_editMode)
@@ -497,7 +682,7 @@ class _ToolsScreenState extends State<ToolsScreen>
                     else
                       _SearchField(
                         controller: _search,
-                        onChanged: (v) => setState(() => _query = v),
+                        onChanged: (v) => setState(() => _setQuery(v)),
                       ),
                     const SizedBox(height: 14),
                     if (searching)
@@ -566,7 +751,7 @@ class _ToolsScreenState extends State<ToolsScreen>
             onTap: () => setState(() {
               _editMode = true;
               _search.clear();
-              _query = '';
+              _setQuery('');
             }),
           );
     return Container(
@@ -623,6 +808,7 @@ class _ToolsScreenState extends State<ToolsScreen>
           padding: const EdgeInsets.only(bottom: 10),
           child: _ResultRow(
             tile: t,
+            showPremiumOutline: _showPremiumOutlines && t.hasPremiumActions,
             live: _live[t.id],
             onTap: () => _onTileTap(t),
           ),
@@ -653,6 +839,7 @@ class _ToolsScreenState extends State<ToolsScreen>
           tile,
           (dragging, highlighted) => _FeaturedCard(
             tile: tile,
+            showPremiumOutline: _showPremiumOutlines && tile.hasPremiumActions,
             live: _live[tile.id],
             size: size,
             editMode: _editMode,
@@ -684,7 +871,11 @@ class _ToolsScreenState extends State<ToolsScreen>
         ],
       ),
       const SizedBox(height: gap),
-      _WrappedCard(onTap: _editMode ? null : _onWrappedTap),
+      _WrappedCard(
+        controller: widget.migraineController,
+        onTap: _editMode ? null : _onWrappedTap,
+        onMigraineTap: _editMode ? null : () => _onTileTap(_migraineAttackTile),
+      ),
       const SizedBox(height: gap),
       Row(
         children: [
@@ -693,7 +884,7 @@ class _ToolsScreenState extends State<ToolsScreen>
           feat(4, _CardSize.regular, rowH),
         ],
       ),
-      if (more.isNotEmpty) ...[
+      if (more.isNotEmpty || widget.migraineController != null) ...[
         Padding(
           padding: const EdgeInsets.fromLTRB(4, 22, 4, 10),
           child: Text(
@@ -723,11 +914,21 @@ class _ToolsScreenState extends State<ToolsScreen>
                 tile,
                 (dragging, highlighted) => _MoreTile(
                   tile: tile,
+                  showPremiumOutline: _showPremiumOutlines && tile.hasPremiumActions,
                   editMode: _editMode,
                   dragging: dragging,
                   highlighted: highlighted,
                   onTap: () => _onTileTap(tile),
                 ),
+              ),
+            if (widget.migraineController != null)
+              _MoreTile(
+                key: const ValueKey('tools_migraine_attack'),
+                tile: _migraineAttackTile,
+                editMode: _editMode,
+                dragging: false,
+                highlighted: false,
+                onTap: () => _onTileTap(_migraineAttackTile),
               ),
           ],
         ),
@@ -757,7 +958,7 @@ class _ToolsScreenState extends State<ToolsScreen>
                 setState(() {
                   _editMode = true;
                   _search.clear();
-                  _query = '';
+                  _setQuery('');
                 });
               }
             },
@@ -778,9 +979,74 @@ class _ToolsScreenState extends State<ToolsScreen>
   }
 }
 
+class _MigraineAttackToolPage extends StatefulWidget {
+  const _MigraineAttackToolPage({required this.controller});
+  final MigraineController controller;
+
+  @override
+  State<_MigraineAttackToolPage> createState() => _MigraineAttackToolPageState();
+}
+
+class _MigraineAttackToolPageState extends State<_MigraineAttackToolPage> {
+  Timer? _elapsed;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_syncTick);
+    _syncTick();
+  }
+
+  void _syncTick() {
+    if (widget.controller.isActive &&
+        widget.controller.activeAttack?.guidedEndTimestamp == null) {
+      _elapsed ??= Timer.periodic(const Duration(seconds: 30), (_) {
+        if (!mounted || !(ModalRoute.of(context)?.isCurrent ?? false)) return;
+        setState(() {});
+        unawaited(widget.controller.refreshNotification());
+      });
+    } else {
+      _elapsed?.cancel();
+      _elapsed = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_syncTick);
+    _elapsed?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Migraine Attack')),
+    body: SafeArea(
+      child: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [GuidedMigraineFlow(
+          controller: widget.controller,
+          onOpenLoggedEntry: (id) => Navigator.of(context).push<void>(
+            SlidePageRoute<void>(
+              reducedMotion: animationsDisabled(context),
+              builder: (_) => HistoryScreen(focusEntryId: id),
+            ),
+          ),
+        )],
+      ),
+    ),
+  );
+}
+
 enum _CardSize { tall, regular }
 
-BoxDecoration _cardDecoration(double radius, {Color? border}) {
+/// Opaque, softly muted gold: avoiding blending with the violet
+/// theme outline prevents the accent from looking purple on dark cards.
+Color get premiumToolBorderColor => NotelColors.brightness == Brightness.dark
+    ? const Color(0xff5b4c32)
+    : const Color(0xffd7c9aa);
+
+BoxDecoration _cardDecoration(double radius, {Color? border, bool premium = false}) {
   final base = NotelGlass.decoration(
     radius: radius,
     lightFallback: BoxDecoration(
@@ -789,8 +1055,14 @@ BoxDecoration _cardDecoration(double radius, {Color? border}) {
       border: Border.all(color: NotelColors.cardBorder),
     ),
   );
-  if (border == null) return base;
-  return base.copyWith(border: Border.all(color: border, width: 2));
+  if (border != null) {
+    return base.copyWith(border: Border.all(color: border, width: 2));
+  }
+  if (!premium) return base;
+  return base.copyWith(border: Border.all(
+    color: premiumToolBorderColor,
+    width: 1,
+  ));
 }
 
 class _RoundButton extends StatelessWidget {
@@ -827,13 +1099,10 @@ class _RoundButton extends StatelessWidget {
                   border: Border.all(color: NotelColors.cardBorder),
                 ),
               ),
-              child: CustomPaint(
-                foregroundPainter: NotelGlass.rimPainter(22),
-                child: Icon(icon,
-                    size: 22,
-                    color: NotelColors.textPrimary,
-                    semanticLabel: semanticLabel),
-              ),
+              child: Icon(icon,
+                  size: 22,
+                  color: NotelColors.textPrimary,
+                  semanticLabel: semanticLabel),
             ),
           ),
         ),
@@ -925,16 +1194,120 @@ class _EditHint extends StatelessWidget {
   }
 }
 
-class _WrappedCard extends StatelessWidget {
+class _WrappedCard extends StatefulWidget {
+  final MigraineController? controller;
   final VoidCallback? onTap;
+  final VoidCallback? onMigraineTap;
 
-  const _WrappedCard({this.onTap});
+  const _WrappedCard({this.controller, this.onTap, this.onMigraineTap});
+
+  @override
+  State<_WrappedCard> createState() => _WrappedCardState();
+}
+
+class _WrappedCardState extends State<_WrappedCard> {
+  Timer? _tick;
+
+  bool get _running {
+    final attack = widget.controller?.activeAttack;
+    return attack != null && attack.guidedEndTimestamp == null;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller?.addListener(_onAttackChanged);
+    _scheduleMinute();
+  }
+
+  @override
+  void didUpdateWidget(covariant _WrappedCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller?.removeListener(_onAttackChanged);
+      widget.controller?.addListener(_onAttackChanged);
+      _scheduleMinute();
+    }
+  }
+
+  void _onAttackChanged() {
+    if (!mounted) return;
+    setState(() {});
+    _scheduleMinute();
+  }
+
+  void _scheduleMinute() {
+    _tick?.cancel();
+    _tick = null;
+    final controller = widget.controller;
+    final attack = controller?.activeAttack;
+    if (controller == null || attack == null ||
+        attack.guidedEndTimestamp != null) {
+      return;
+    }
+    const minuteMs = Duration.millisecondsPerMinute;
+    final elapsedMs = controller.nowMs() - attack.startTimestamp;
+    final delay = elapsedMs < 0 ? minuteMs : minuteMs - elapsedMs % minuteMs;
+    _tick = Timer(Duration(milliseconds: delay), _onAttackChanged);
+  }
+
+  @override
+  void dispose() {
+    _tick?.cancel();
+    widget.controller?.removeListener(_onAttackChanged);
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
+    final controller = widget.controller;
+    final running = _running;
+    final minutes = controller == null
+        ? 0
+        : controller.activeAttack?.elapsedMinutes(controller.nowMs()) ?? 0;
+    final onTap = running ? widget.onMigraineTap : widget.onTap;
+    final face = Row(
+      key: ValueKey(running),
+      children: [
+        Icon(running ? Icons.timer_outlined : Icons.celebration,
+            size: 40, color: Colors.white),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                running ? '$minutes MIN ELAPSED' : 'YEAR IN REVIEW',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.6,
+                  color: Color(0xFFC8C0FF),
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                running ? 'Migraine in progress' : 'Wrapped 2026',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w800,
+                  color: Colors.white,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
     return Semantics(
       button: onTap != null,
-      label: 'Wrapped 2026, year in review. Coming soon.',
+      label: running
+          ? 'Migraine in progress. $minutes minutes elapsed. Open attack.'
+          : 'Wrapped 2026, year in review.',
       excludeSemantics: true,
       child: Material(
         color: Colors.transparent,
@@ -959,32 +1332,22 @@ class _WrappedCard extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 18),
             child: Row(
               children: [
-                const Icon(Icons.celebration, size: 40, color: Colors.white),
-                const SizedBox(width: 14),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'YEAR IN REVIEW',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 1.6,
-                          color: Color(0xFFC8C0FF),
+                  child: animationsDisabled(context)
+                      ? face
+                      : AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 240),
+                          transitionBuilder: (child, animation) => FadeTransition(
+                            opacity: animation,
+                            child: ScaleTransition(
+                              scale: Tween<double>(begin: 0.98, end: 1)
+                                  .animate(animation),
+                              alignment: Alignment.centerLeft,
+                              child: child,
+                            ),
+                          ),
+                          child: face,
                         ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'Wrapped 2026',
-                        style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w800,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ],
-                  ),
                 ),
                 const Icon(Icons.chevron_right, color: Colors.white, size: 24),
               ],
@@ -1018,6 +1381,7 @@ class _Badge extends StatelessWidget {
 
 class _FeaturedCard extends StatelessWidget {
   final ToolTile tile;
+  final bool showPremiumOutline;
   final ToolLive? live;
   final _CardSize size;
   final bool editMode;
@@ -1027,6 +1391,7 @@ class _FeaturedCard extends StatelessWidget {
 
   const _FeaturedCard({
     required this.tile,
+    this.showPremiumOutline = false,
     required this.live,
     required this.size,
     required this.editMode,
@@ -1215,12 +1580,11 @@ class _FeaturedCard extends StatelessWidget {
 
     final fill = l?.fill;
     Widget card = Container(
-      decoration: _cardDecoration(20, border: border),
+      decoration: _cardDecoration(20, border: border, premium: showPremiumOutline),
       clipBehavior: Clip.antiAlias,
-      child: CustomPaint(
-        foregroundPainter: NotelGlass.rimPainter(20),
-        child: Stack(
-          children: [
+      // Tools keeps the dark glass fill and border, without the lit rim.
+      child: Stack(
+        children: [
             if (fill != null && fill > 0)
               Positioned.fill(
                 child: FractionallySizedBox(
@@ -1244,8 +1608,7 @@ class _FeaturedCard extends StatelessWidget {
               padding: EdgeInsets.all(tall ? 16 : 14),
               child: body,
             ),
-          ],
-        ),
+        ],
       ),
     );
     if (dragging) {
@@ -1268,7 +1631,7 @@ class _FeaturedCard extends StatelessWidget {
     }
     return Semantics(
       button: !editMode,
-      label: _semantics,
+      label: showPremiumOutline ? '$_semantics, Premium features' : _semantics,
       excludeSemantics: true,
       child: GestureDetector(
         onTap: editMode || dragging ? null : onTap,
@@ -1287,13 +1650,16 @@ class _FeaturedCard extends StatelessWidget {
 /// before they tap it).
 class _MoreTile extends StatelessWidget {
   final ToolTile tile;
+  final bool showPremiumOutline;
   final bool editMode;
   final bool dragging;
   final bool highlighted;
   final VoidCallback onTap;
 
   const _MoreTile({
+    super.key,
     required this.tile,
+    this.showPremiumOutline = false,
     required this.editMode,
     required this.dragging,
     required this.highlighted,
@@ -1308,13 +1674,11 @@ class _MoreTile extends StatelessWidget {
             ? NotelColors.primary.withValues(alpha: 0.45)
             : null;
     Widget box = Container(
-      decoration: _cardDecoration(18, border: border),
+      decoration: _cardDecoration(18, border: border, premium: showPremiumOutline),
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
-      child: CustomPaint(
-        foregroundPainter: NotelGlass.rimPainter(18),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
             Icon(tile.icon, size: 26, color: NotelColors.primaryText),
             const SizedBox(height: 6),
             Text(
@@ -1329,14 +1693,13 @@ class _MoreTile extends StatelessWidget {
                 color: NotelColors.textPrimary,
               ),
             ),
-          ],
-        ),
+        ],
       ),
     );
     if (dragging) box = Transform.scale(scale: 1.08, child: box);
     return Semantics(
       button: !editMode,
-      label: '${tile.title}, ${tile.description}',
+      label: '${tile.title}, ${tile.description}${showPremiumOutline ? ', Premium features' : ''}',
       excludeSemantics: true,
       child: GestureDetector(
         onTap: editMode || dragging ? null : onTap,
@@ -1349,10 +1712,11 @@ class _MoreTile extends StatelessWidget {
 
 class _ResultRow extends StatelessWidget {
   final ToolTile tile;
+  final bool showPremiumOutline;
   final ToolLive? live;
   final VoidCallback onTap;
 
-  const _ResultRow({required this.tile, required this.live, required this.onTap});
+  const _ResultRow({required this.tile, required this.showPremiumOutline, required this.live, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
@@ -1362,7 +1726,7 @@ class _ResultRow extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        decoration: _cardDecoration(18),
+        decoration: _cardDecoration(18, premium: showPremiumOutline),
         child: Row(
           children: [
             _Badge(tile.icon, size: 40),

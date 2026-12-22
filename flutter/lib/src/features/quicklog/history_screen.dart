@@ -278,7 +278,7 @@ class LogEntrySyncBadge extends StatelessWidget {
 /// `QuickLogViewModel.repeatLastEntry()` — it takes the single most
 /// recent log entry and inserts a DUPLICATE of it (same category, body,
 /// chips, new timestamp, source "Repeat Last Entry"). It is NOT an
-/// undo/delete. That exact behavior is preserved here.
+/// undo/delete. The duplicate now requires an explicit preview and confirmation.
 ///
 /// Data: the user's REAL history — sync-pull `entries[]` (the same
 /// source native syncs into its local DB; his ~580 entries). Native
@@ -318,6 +318,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
 
   bool _loading = true;
   bool _focusHandled = false;
+  bool _repeatBusy = false;
+  late final Future<({String owner, int generation})?> _repeatScreenSession;
   String? _loadError;
   List<QuickLogEntry> _entries = const [];
 
@@ -331,6 +333,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
   /// Offline-streak package: true while the list shows the last
   /// answered pull because the server cannot be reached.
   bool _offline = false;
+  bool _refreshing = false;
+  String? _cachedHistoryOwner;
 
   String _searchQuery = '';
   final TextEditingController _searchController = TextEditingController();
@@ -350,6 +354,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
   @override
   void initState() {
     super.initState();
+    _repeatScreenSession = _captureRepeatSession();
     _outbox.addListener(_onOutboxChanged);
     _load();
   }
@@ -366,6 +371,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
   /// row staged elsewhere merges in over the displayed list.
   void _onOutboxChanged() {
     if (!mounted) return;
+    if (_cachedHistoryOwner != null && _outbox.ownerEmail != _cachedHistoryOwner) return;
     setState(() {
       _entries = _outbox.merge(_entries);
     });
@@ -403,7 +409,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
   /// it and are unchanged.
   Future<void> _load() async {
     setState(() {
-      _loading = true;
+      _loading = _lastSyncAt == null && _entries.isEmpty;
       _loadError = null;
     });
     // Migraine log trio fix 2: the initial load must NOT be served
@@ -454,17 +460,29 @@ class _HistoryScreenState extends State<HistoryScreen> {
     final generation = ++_fetchGeneration;
     bool isNewest() => generation == _fetchGeneration;
     _primeOutbox();
+    bool seeded = false;
     try {
-      final pull = await _backend.fetchSyncPull();
+      if (!quiet) setState(() => _refreshing = true);
+      final livePull = _backend.fetchSyncPull().catchError((_) => null);
+      // Start the fresh read now, but never make the last confirmed list
+      // wait for the connection or its timeout. All applies are guarded.
+      if (!quiet && OfflineSyncSnapshot.instance.isEnabled) {
+        seeded = await _showOfflineHistory(isNewest: isNewest);
+        if (seeded && mounted && isNewest() && widget.focusEntryId != null &&
+            _entries.any((e) => e.id == widget.focusEntryId)) {
+          _maybeOpenFocusedEntry();
+        }
+      }
+      final pull = await livePull;
       if (!mounted) return;
       if (!isNewest()) return;
-      if (pull == null) {
+      if (pull == null || pull['entries'] is! List) {
         // Offline-streak package (Dec 19, 2026): with no connection,
         // show the history saved from the last answered pull (plus
         // anything staged since) instead of an error.
         if ((!quiet || _entries.isEmpty) &&
             OfflineSyncSnapshot.instance.isEnabled) {
-          final shown = await _showOfflineHistory();
+          final shown = seeded || await _showOfflineHistory(isNewest: isNewest);
           if (!mounted || !isNewest()) return;
           if (shown) {
             unawaited(_outbox.flush(_backend));
@@ -478,7 +496,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
           setState(() {
             _entries = _outbox.merge(_entries);
             _loading = false;
-            _loadError = _entries.isEmpty
+            _loadError = _entries.isEmpty && _lastSyncAt == null
                 ? "Couldn't reach the Tabs server. "
                     'Check your connection and retry.'
                 : null;
@@ -493,6 +511,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
         _entries = _outbox.merge(serverEntries);
         _lastSyncAt = DateTime.now();
         _offline = false;
+        _cachedHistoryOwner = null;
         _loading = false;
         _loadError = null;
       });
@@ -516,10 +535,13 @@ class _HistoryScreenState extends State<HistoryScreen> {
       if (!quiet) {
         setState(() {
           _loading = false;
-          _loadError = TODO_JUNO_HISTORY_LOAD_ERROR;
+          _loadError = seeded || _lastSyncAt != null || _entries.isNotEmpty
+              ? null : TODO_JUNO_HISTORY_LOAD_ERROR;
         });
       }
       // Quiet failure: keep what's on screen; the next action retries.
+    } finally {
+      if (mounted && isNewest() && _refreshing) setState(() => _refreshing = false);
     }
   }
 
@@ -540,19 +562,27 @@ class _HistoryScreenState extends State<HistoryScreen> {
 
   /// Fills the list from [OfflineSyncSnapshot]. False when no saved
   /// history exists for this account.
-  Future<bool> _showOfflineHistory() async {
+  Future<bool> _showOfflineHistory({required bool Function() isNewest}) async {
     try {
       final snap = OfflineSyncSnapshot.instance;
+      final session = await _backend.captureCoachActionSession();
       final email = await _backend.readEmail();
+      if (session == null || email == null || email.isEmpty) return false;
       final saved = await snap.entries(owner: email);
       if (saved == null) return false;
       final cats = await snap.categories(owner: email);
-      if (!mounted) return false;
+      final current = await _backend.captureCoachActionSession();
+      if (!mounted || !isNewest() || session != current ||
+          await _backend.readEmail() != email) {
+        return false;
+      }
+      if (!mounted || !isNewest()) return false;
       final sorted = [...saved]
         ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
       setState(() {
         _serverEntryIds = {for (final e in sorted) e.id};
-        _entries = _outbox.merge(sorted);
+        _cachedHistoryOwner = email.trim().toLowerCase();
+        _entries = _outbox.ownerEmail == _cachedHistoryOwner ? _outbox.merge(sorted) : sorted;
         if (cats != null) _categories = cats;
         _lastSyncAt = snap.savedAt;
         _offline = true;
@@ -581,130 +611,164 @@ class _HistoryScreenState extends State<HistoryScreen> {
     return out;
   }
 
-  List<QuickLogEntry> get _filtered {
-    var list = _entries;
-    if (_todayOnly) {
-      final now = DateTime.now();
-      final midnight = DateTime(
-        now.year,
-        now.month,
-        now.day,
-      ).millisecondsSinceEpoch;
-      list = list.where((e) => e.timestamp >= midnight).toList();
-    }
-    if (_categoryFilter != null) {
-      list = list.where((e) => e.categoryId == _categoryFilter).toList();
-    }
-    final q = _searchQuery.trim().toLowerCase();
-    if (q.isNotEmpty) {
-      // UXPeak fix (Nov 29, 2026; Juno item 4): the match is
-      // widened beyond body text to the entry's category name
-      // (resolved by categoryId) and its chip labels, so the
-      // ruled hint ('Search symptoms, meds, notes…') tells the
-      // truth. Case-insensitive substring, in-memory, instant.
-      list = list.where((e) {
-        if (e.body.toLowerCase().contains(q)) return true;
-        final catName = _categories
-            .where((c) => c.id == e.categoryId)
-            .firstOrNull
-            ?.name
-            .toLowerCase();
-        if (catName != null && catName.contains(q)) return true;
-        return parseEntryChips(e.chips)
-            .any((chip) => chip.toLowerCase().contains(q));
-      }).toList();
-    }
-    return list;
-  }
-
-  /// UXPeak fix (Nov 29, 2026; Juno item 5): the TODAY chip's
-  /// count — entries in the FULL [_entries] list at or after
-  /// local midnight today, the identical predicate [_filtered]
-  /// applies. Chip counts never move with search text, category
-  /// selection, or the TODAY toggle.
-  int get _todayEntryCount {
+  // Share one render snapshot across the chip counts, result count and list.
+  ({List<QuickLogEntry> entries, int todayCount, Map<String, int> categoryCounts})
+      _logView() {
     final now = DateTime.now();
     final midnight =
         DateTime(now.year, now.month, now.day).millisecondsSinceEpoch;
-    return _entries.where((e) => e.timestamp >= midnight).length;
-  }
-
-  /// UXPeak fix (Nov 29, 2026; Juno item 5): a category chip's
-  /// count over the FULL [_entries] list.
-  int _categoryEntryCount(String categoryId) =>
-      _entries.where((e) => e.categoryId == categoryId).length;
-
-  /// F1 + GAP-18: the id is allocated by the outbox AFTER its
-  /// disk load settles (see [LogEntryOutbox.allocateEntryId]) —
-  /// a client-generated random v4 UUID, so two devices logging
-  /// offline can never allocate the same id.
-  Future<String> _nextEntryId() {
-    return _outbox.allocateEntryIdForBackend(backend: _backend);
-  }
-
-  /// The moved circular-arrow button: native `repeatLastEntry()`
-  /// behavior, preserved exactly — duplicate the most recent entry.
-  Future<void> _repeatLastEntry() async {
-    if (_entries.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(duration: kAppSnackBarDuration, content: Text('No entries yet to repeat.')),
-      );
-      return;
+    final categoryCounts = <String, int>{};
+    final filtered = <QuickLogEntry>[];
+    final query = _searchQuery.trim().toLowerCase();
+    final categoryNames = <String, String>{};
+    if (query.isNotEmpty) {
+      for (final category in _categories) {
+        categoryNames.putIfAbsent(category.id, () => category.name.toLowerCase());
+      }
     }
-    final last = _entries.first; // server orders timestamp DESC
-    // C-01: the outbox allocator fails loudly when its disk load
-    // never succeeded — surface that as the try-again snackbar
-    // below instead of an uncaught throw.
-    final QuickLogEntry dupe;
+    var todayCount = 0;
+    for (final entry in _entries) {
+      final isToday = entry.timestamp >= midnight;
+      if (isToday) todayCount++;
+      categoryCounts.update(entry.categoryId, (n) => n + 1, ifAbsent: () => 1);
+      if ((_todayOnly && !isToday) ||
+          (_categoryFilter != null && entry.categoryId != _categoryFilter)) {
+        continue;
+      }
+      if (query.isEmpty ||
+          entry.body.toLowerCase().contains(query) ||
+          (categoryNames[entry.categoryId]?.contains(query) ?? false) ||
+          parseEntryChips(entry.chips)
+              .any((chip) => chip.toLowerCase().contains(query))) {
+        filtered.add(entry);
+      }
+    }
+    return (entries: filtered, todayCount: todayCount, categoryCounts: categoryCounts);
+  }
+
+  void _clearLogFilters() {
+    _searchController.clear();
+    setState(() {
+      _searchQuery = '';
+      _categoryFilter = null;
+      _todayOnly = false;
+    });
+  }
+
+  Future<({String owner, int generation})?> _captureRepeatSession() async {
     try {
-      dupe = QuickLogEntry(
-        id: await _nextEntryId(),
+      return await _backend.captureCoachActionSession();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _repeatFailed() {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        duration: kAppSnackBarDuration,
+        content: Text("Couldn't repeat that entry — try again."),
+      ),
+    );
+  }
+
+  Future<void> _repeatLastEntry() async {
+    if (_repeatBusy || _entries.isEmpty) return;
+    // Snapshot exactly what the dialog previews, even if a newer entry
+    // arrives from sync or the outbox while the dialog is open.
+    final last = _entries.first;
+    final category = _categories
+        .where((category) => category.id == last.categoryId)
+        .firstOrNull
+        ?.name;
+    setState(() => _repeatBusy = true);
+    try {
+      final session = await _repeatScreenSession;
+      if (!mounted) return;
+      if (session == null || await _captureRepeatSession() != session) {
+        _repeatFailed();
+        return;
+      }
+      if (!mounted) return;
+      final description =
+          last.body.trim().isNotEmpty ? last.body.trim() : last.manualText.trim();
+      final chips = parseEntryChips(last.chips);
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Repeat entry?'),
+          scrollable: true,
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('This creates a new log with the current time.'),
+              const SizedBox(height: 12),
+              if (category != null) Text(category),
+              Text('Originally logged: ${_formatDateTime(last.timestamp)}'),
+              if (description.isNotEmpty) Text(description),
+              if (chips.isNotEmpty) Text(chips.join(' · ')),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('Repeat entry'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+      if (await _captureRepeatSession() != session || !mounted) return;
+      final id = await _outbox.allocateEntryId(
+        ownerEmail: session.owner,
+        requireOwnerMatch: true,
+      );
+      if (await _captureRepeatSession() != session || !mounted) return;
+      final dupe = QuickLogEntry(
+        id: id,
         categoryId: last.categoryId,
         body: last.body,
         chips: last.chips,
         manualText: last.manualText,
         timestamp: DateTime.now().millisecondsSinceEpoch,
       );
+      final staged = await _outbox.stage(
+        dupe,
+        ownerEmail: session.owner,
+        serverKnown: false,
+        requireOwnerMatch: true,
+      );
+      if (!mounted || await _captureRepeatSession() != session || !mounted) {
+        return;
+      }
+      if (!staged) {
+        _repeatFailed();
+        return;
+      }
+      setState(() => _entries = _outbox.merge([dupe, ..._entries]));
+      final today = todayEntryCount(_entries);
+      _syncHomeEntryCount(today);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          duration: kAppSnackBarDuration,
+          content: Text('Entry repeated · $today today'),
+        ),
+      );
+      unawaited(TabsBackend.forSession(
+        session.generation,
+        _flushOutboxThenRevalidate,
+      ));
     } catch (_) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          duration: kAppSnackBarDuration,
-          content: Text("Couldn't repeat that entry — try again."),
-        ),
-      );
-      return;
+      _repeatFailed();
+    } finally {
+      if (mounted) setState(() => _repeatBusy = false);
     }
-    // Local-first: the duplicate is staged durably, appears at the
-    // top immediately (its timestamp is now, and the list is
-    // timestamp-DESC), and pushes in the background. A failed push
-    // keeps it visible with a Not synced badge — no rollback of a
-    // saved local entry.
-    final staged = await _outbox.stageForBackend(
-      dupe,
-      backend: _backend,
-      serverKnown: false,
-    );
-    if (!mounted) return;
-    if (!staged) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          duration: kAppSnackBarDuration,
-          content: Text("Couldn't repeat that entry — try again."),
-        ),
-      );
-      return;
-    }
-    setState(() => _entries = _outbox.merge([dupe, ..._entries]));
-    final today = todayEntryCount(_entries);
-    // Round 59: a repeated entry is an entry creation — mirror
-    // the new today count into the Home snapshot + widget, same
-    // as the Quick Log save path.
-    _syncHomeEntryCount(today);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(duration: kAppSnackBarDuration, content: Text('Last entry repeated · $today today')),
-    );
-    unawaited(_flushOutboxThenRevalidate());
   }
 
   /// Round 59 — entry creation/deletion here changes today's count,
@@ -1126,6 +1190,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final logs = _loading || _loadError != null ? null : _logView();
     return Scaffold(
       backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
@@ -1157,7 +1222,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
             ),
             Text(
               _offline
-                  ? (_lastSyncAt != null
+                  ? (_refreshing ? 'Showing saved logs · syncing…' : _lastSyncAt != null
                       ? 'Offline · last synced ${_formatSyncTime(_lastSyncAt!)}'
                       : 'Offline · saved on this phone')
                   : _lastSyncAt != null
@@ -1177,11 +1242,20 @@ class _HistoryScreenState extends State<HistoryScreen> {
           // (Founder addendum #4, Oct 12 2026: the manual sync button
           // that sat next to this was removed — sync runs automatically
           // in the background; only the button/wiring went away.)
-          LogRoundButton(
-            onPressed: _repeatLastEntry,
-            icon: Icons.replay,
-            tooltip: 'Repeat last entry',
-          ),
+          // Dec 2026: offline work put a Retry sync button back for the
+          // offline case only, and guards Repeat with _repeatBusy.
+          if (_offline && !_refreshing)
+            LogRoundButton(
+              onPressed: _load,
+              icon: Icons.refresh,
+              tooltip: 'Retry sync',
+            ),
+          if (_entries.isNotEmpty)
+            LogRoundButton(
+              onPressed: _repeatBusy ? null : _repeatLastEntry,
+              icon: Icons.replay,
+              tooltip: 'Repeat last entry',
+            ),
           const SizedBox(width: 12),
         ],
       ),
@@ -1192,9 +1266,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
               : Column(
                   children: [
                     _buildSearchBar(),
-                    _buildCategoryFilterRow(),
-                    _buildEntryCountLine(),
-                    Expanded(child: _buildLogsTab()),
+                    _buildCategoryFilterRow(logs!.todayCount, logs.categoryCounts),
+                    _buildEntryCountLine(logs.entries.length),
+                    Expanded(child: _buildLogsTab(logs.entries)),
                   ],
                 ),
     );
@@ -1349,7 +1423,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
     );
   }
 
-  Widget _buildCategoryFilterRow() {
+  Widget _buildCategoryFilterRow(int todayCount, Map<String, int> categoryCounts) {
     return SizedBox(
       height: 52,
       child: ListView.separated(
@@ -1369,7 +1443,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                 height: 48,
                 child: Center(
                   child: LogPill(
-                    label: 'Today · $_todayEntryCount',
+                    label: 'Today · $todayCount',
                     selected: on,
                   ),
                 ),
@@ -1405,7 +1479,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
               height: 48,
               child: Center(
                 child: LogPill(
-                  label: '${cat.name} · ${_categoryEntryCount(cat.id)}',
+                  label: '${cat.name} · ${categoryCounts[cat.id] ?? 0}',
                   dotColor: catColor,
                   selected: selected,
                   selectedColor: catColor,
@@ -1422,10 +1496,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
   /// UXPeak fix (Nov 29, 2026; Juno item 1a): the live set size,
   /// directly under the filter chip row. Renders in EVERY list
   /// state (including both empty states) and updates from
-  /// [_filtered] as search/filters change. Ruled format: `1 entry`
+  /// the visible log list as search/filters change. Ruled format: `1 entry`
   /// / `{N} entries` — no prefix, no suffix, no period.
-  Widget _buildEntryCountLine() {
-    final n = _filtered.length;
+  Widget _buildEntryCountLine(int n) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(18, 4, 18, 2),
       child: Align(
@@ -1438,13 +1511,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
     );
   }
 
-  Widget _buildLogsTab() {
-    final filtered = _filtered;
+  Widget _buildLogsTab(List<QuickLogEntry> filtered) {
     if (filtered.isEmpty) {
       // UXPeak fix (Nov 29, 2026; Juno items 1b/1c): the empty
       // state is split — genuinely no entries vs. entries exist
       // but none match the current search/filters. One ruled
-      // string per state, no helper lines.
+      // string per state, with recovery only when entries are filtered out.
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1457,6 +1529,11 @@ class _HistoryScreenState extends State<HistoryScreen> {
                   : 'No entries match your search or filters',
               style: TextStyle(color: NotelColors.textSecondary),
             ),
+            if (_entries.isNotEmpty)
+              TextButton(
+                onPressed: _clearLogFilters,
+                child: const Text('Clear filters'),
+              ),
           ],
         ),
       );
@@ -1648,6 +1725,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     ],
                   ),
                 ],
+                // Log polish (Dec 19) keeps a Row here; Flexible +
+                // ellipsis on the date already absorbs long stamps, so
+                // the Dec 20 Wrap (which cannot hold a Flexible) is not
+                // needed.
                 const SizedBox(height: 8),
                 Padding(
                   padding: const EdgeInsets.only(right: 12),

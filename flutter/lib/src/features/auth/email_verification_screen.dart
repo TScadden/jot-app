@@ -78,6 +78,7 @@ class EmailVerificationScreen extends StatefulWidget {
   /// lightweight logout-to-welcome path). Wired to the in-card
   /// button, the header back arrow, and Android system back.
   final VoidCallback? onEscape;
+  final VoidCallback? onChangeEmail;
 
   const EmailVerificationScreen({
     super.key,
@@ -87,6 +88,7 @@ class EmailVerificationScreen extends StatefulWidget {
     this.now,
     this.onVerified,
     this.onEscape,
+    this.onChangeEmail,
   });
 
   @override
@@ -676,6 +678,12 @@ class _EmailVerificationScreenState extends State<EmailVerificationScreen> {
               ),
             ),
           ),
+          if (widget.onChangeEmail != null)
+            TextButton(
+              key: const ValueKey('verify_change_email'),
+              onPressed: busy ? null : widget.onChangeEmail,
+              child: const Text('Use a different email'),
+            ),
           TextButton(
             key: const ValueKey('verify_escape'),
             onPressed: busy ? null : widget.onEscape,

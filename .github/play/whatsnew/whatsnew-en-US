@@ -1,1 +1,1 @@
-New streak celebration: the flame drops into today when your streak goes up. Chest pop-up redesign: the tier spins in on a reel, the chest hops and flips open, and your gems gather. Fixed the Calories ring counting the whole day at midnight.
+Home picks up your health data as it arrives, without switching tabs. This test build moves Android heart-rate processing off the UI thread, distinguishes missing spike data from zero, and gives the Daily Score circle more space.

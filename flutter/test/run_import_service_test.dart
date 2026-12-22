@@ -25,6 +25,7 @@ ParsedRun _run({
   int? calories = 612,
   int? avgHr = 152,
   int? maxHr = 178,
+  List<List<RunRoutePoint>> route = const [],
 }) =>
     ParsedRun(
       format: format,
@@ -41,6 +42,7 @@ ParsedRun _run({
       calories: calories,
       elevationGainM: 40,
       hrSeries: const [],
+      routeSegments: route,
       fileSha256: sha,
       fingerprint: fingerprint,
     );
@@ -257,7 +259,7 @@ void main() {
       expect((await h.freshStore()).runs, hasLength(1));
     });
 
-    test('tier 3: a Workout entry in the window is adopted, 0 created',
+    test('tier 3: matching sport, early start and duration are adopted',
         () async {
       final h = _Harness();
       await h.init();
@@ -265,10 +267,10 @@ void main() {
         QuickLogEntry(
           id: '900',
           categoryId: '7',
-          body: 'Legs workout',
+          body: 'Running · 47 min',
           chips: 'Workout',
           manualText: '',
-          timestamp: _startMs + 5 * 60000,
+          timestamp: _startMs + 60000,
         ),
       ];
       final outcome = await h.service().importParsed(_run());
@@ -283,7 +285,7 @@ void main() {
       expect(fresh.recordForEntry('900')!.id, record.id);
     });
 
-    test('tier 3: a candidate linked to an HC session is NOT adopted',
+    test('tier 3: an unrelated workout linked to Health Connect is not adopted',
         () async {
       final h = _Harness();
       await h.init();
@@ -301,6 +303,28 @@ void main() {
       final outcome = await h.service().importParsed(_run());
       expect(outcome, isA<RunImportCreated>());
       expect(h.staged, hasLength(1));
+    });
+
+    test('a matching Health Connect run shares History without owning it', () async {
+      final h = _Harness();
+      await h.init();
+      h.linkedElsewhere = {'900'};
+      h.pulled = [
+        QuickLogEntry(
+          id: '900', categoryId: '7', body: 'Running · 47 min',
+          chips: 'Workout, Health Connect', manualText: '', timestamp: _startMs,
+        ),
+      ];
+      final service = h.service();
+      final outcome = await service.importParsed(_run()) as RunImportAdopted;
+      expect(outcome.record.entryId, '900');
+      expect(h.staged, isEmpty);
+      final deleted = await service.deleteRun(outcome.record.id);
+      expect(deleted, isNotNull);
+      expect(h.serverDeleteCalls, 0);
+      expect(h.pulled.single.id, '900');
+      expect(await service.undoDelete(deleted!), isTrue);
+      expect(h.store.recordForEntry('900'), isNotNull);
     });
 
     test('tier 3: an entry outside the grace window does not adopt',
@@ -339,6 +363,78 @@ void main() {
   });
 
   group('streak boundary', () {
+    test('nearby unrelated workouts never adopt the run', () async {
+      final h = _Harness();
+      await h.init();
+      h.pulled = [
+        QuickLogEntry(
+          id: '901', categoryId: '7', body: 'Walking · 47 min',
+          chips: 'Workout', manualText: '', timestamp: _startMs,
+        ),
+        QuickLogEntry(
+          id: '902', categoryId: '7', body: 'Running · 8 min',
+          chips: 'Workout', manualText: '', timestamp: _startMs,
+        ),
+      ];
+      expect(await h.service().importParsed(_run()), isA<RunImportCreated>());
+    });
+
+    test('GPS requires explicit retention and never reaches History', () async {
+      final h = _Harness();
+      await h.init();
+      const route = [[RunRoutePoint(latitude: 45.12345, longitude: 10), RunRoutePoint(latitude: 45.1245, longitude: 10)]];
+      final service = h.service();
+      final defaultRun = (await service.importParsed(_run(route: route)))
+          as RunImportCreated;
+      expect(defaultRun.record.routeSegments, isEmpty);
+      expect(h.storeDisk.values.join(), isNot(contains('routeSegments')));
+      final optedIn = (await service.importParsed(
+        _run(sha: 'sha-b', fingerprint: 'fp-b', route: route),
+        keepRoute: true,
+      )) as RunImportCreated;
+      expect(optedIn.record.routeSegments, hasLength(1));
+      final reloaded = await h.freshStore();
+      expect(reloaded.runById(optedIn.record.id)!.routeSegments.single.first.latitude,
+          closeTo(45.12345, 0.00001));
+      expect(h.outboxDisk.values.join(), isNot(contains('45.12345')));
+      expect(h.outboxDisk.values.join(), isNot(contains('routeSegments')));
+      final unidentified = RunStore.testInstance();
+      unidentified.debugSetStore(read: (key) async => h.storeDisk[key],
+          write: (key, value) async => h.storeDisk[key] = value);
+      await unidentified.warmFromDisk();
+      expect(unidentified.runById(optedIn.record.id)!.routeSegments, isEmpty);
+      await unidentified.clearIfOwnerMismatch(_owner);
+      final authorized = unidentified.runById(optedIn.record.id)!;
+      expect(authorized.routeSegments, isNotEmpty);
+      await unidentified.clearIfOwnerMismatch('different@example.com');
+      expect(await unidentified.restoreRun(authorized), isFalse);
+      expect(unidentified.runById(optedIn.record.id), isNull);
+    });
+
+    test('removing a route retains workout and History and rolls back on failure',
+        () async {
+      final h = _Harness();
+      await h.init();
+      const route = [[
+        RunRoutePoint(latitude: 50.12345, longitude: 11),
+        RunRoutePoint(latitude: 50.1245, longitude: 11),
+      ]];
+      final outcome = await h.service().importParsed(_run(route: route), keepRoute: true);
+      final record = (outcome as RunImportCreated).record;
+      h.failStoreWrites = true;
+      expect(await h.store.removeRoute(record.id), isFalse);
+      expect(h.store.runById(record.id)!.routeSegments, isNotEmpty);
+      h.failStoreWrites = false;
+      expect(await h.store.removeRoute(record.id), isTrue);
+      expect(h.storeDisk.values.join(), isNot(contains('routeSegments')));
+      final reloaded = await h.freshStore();
+      final current = reloaded.runById(record.id)!;
+      expect(current.routeSegments, isEmpty);
+      expect(current.distanceMeters, record.distanceMeters);
+      expect(current.entryId, record.entryId);
+      expect(h.staged, hasLength(1));
+    });
+
     test('an import stages exactly one ordinary log entry, nothing else',
         () async {
       final h = _Harness();

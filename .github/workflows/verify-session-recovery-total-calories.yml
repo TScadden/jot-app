@@ -1,0 +1,24 @@
+name: Verify session recovery and total calories (no release)
+on:
+  push:
+    branches: [rusty/session-recovery-total-calories, rusty/reminder-orphan-cleanup]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze
+      - run: flutter test --reporter expanded test/session_rate_limit_slow_pull_test.dart test/session_restore_r31_test.dart test/session_refresh_email_hazard_h102_test.dart test/launch_perf_r60_test.dart test/logout_bounded_sync_test.dart test/patterns_late_refresh_wipe_test.dart test/patterns_session_inputs_test.dart test/patterns_teardown_interleavings_test.dart test/report_ai_reliability_phase3_test.dart
+      - run: flutter test --reporter expanded test/bandit_membership_fast_gate_test.dart test/tools_team_c_test.dart test/tools_r48c_test.dart test/tools_r55_test.dart test/tools_r57_coachsave_test.dart test/a11y_audit_closures_test.dart test/habits_cache_epoch_test.dart test/offline_profile_ack_test.dart
+      - run: flutter test --reporter expanded test/weekly_snapshot_total_calories_test.dart test/weekly_snapshot_test.dart test/health_data_test.dart test/wsnap_local_paint_test.dart test/ws2_migration_r70_test.dart test/home_rings_reload_test.dart test/home_mock_redesign_test.dart test/hc_grant_hardening_test.dart

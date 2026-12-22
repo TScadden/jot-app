@@ -16,6 +16,8 @@ import 'package:tabs_lab/src/data/health_history_sync.dart'
 import 'package:tabs_lab/src/data/heart_day_series_store.dart'
     show HeartDaySeriesStore;
 
+import 'package:tabs_lab/src/features/home/energy_battery_stack.dart';
+
 const _owner = 'owner@example.com';
 
 /// Health Connect fake shaped like the capture suite's harness, extended
@@ -313,6 +315,10 @@ void main() {
         ]);
         final historyStore = await _historyStoreWithRows(rows, now);
         final batteryStore = await _batteryStore();
+        final before = resolveTodayBattery(
+          store: batteryStore, today: today, expectedOwnerEmail: _owner,
+        );
+        expect(before.stackState.historyStatus, 'Waiting for history');
         // Only four of the last 7 days have full waking coverage.
         final hc = _FakeHc(
           minuteAggregatesByDate: {
@@ -335,6 +341,15 @@ void main() {
           4,
           reason: 'The four fresh valid days count; the wait is for 3 more',
         );
+        final rebuilt = resolveTodayBattery(
+          store: batteryStore, today: today, expectedOwnerEmail: _owner,
+        );
+        expect(rebuilt.stackState.validDays, 4);
+        expect(rebuilt.stackState.historyStatus, isNull);
+        final other = resolveTodayBattery(
+          store: batteryStore, today: today, expectedOwnerEmail: 'other@example.com',
+        );
+        expect(other.stackState.mode, BatteryStackMode.noData);
         expect(batteryStore.calibration, isNull);
       },
     );

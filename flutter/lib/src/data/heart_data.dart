@@ -380,11 +380,33 @@ List<SpikeEvent> detectSpikeEvents(List<HrSample> samples) {
 
 /// Context readings around a spike (native review expansion):
 /// samples within [start − 10 min, end + 10 min], time order.
-List<HrSample> spikeContextReadings(List<HrSample> samples, SpikeEvent spike) {
-  final valid = validHrSamples(samples);
-  final lo = spike.startTimeMs - 10 * 60 * 1000;
-  final hi = spike.endTimeMs + 10 * 60 * 1000;
-  return valid.where((s) => s.timeMs >= lo && s.timeMs <= hi).toList();
+List<HrSample> spikeContextReadings(List<HrSample> samples, SpikeEvent spike) =>
+    spikeContextReadingsFromSorted(validHrSamples(samples), spike);
+
+/// Same inclusive context window on an already validated, time-sorted day.
+List<HrSample> spikeContextReadingsFromSorted(
+  List<HrSample> valid,
+  SpikeEvent spike,
+) {
+  int firstAtOrAfter(int timeMs) {
+    var left = 0;
+    var right = valid.length;
+    while (left < right) {
+      final mid = (left + right) ~/ 2;
+      if (valid[mid].timeMs < timeMs) {
+        left = mid + 1;
+      } else {
+        right = mid;
+      }
+    }
+    return left;
+  }
+
+  const contextMs = 10 * 60 * 1000;
+  return valid.sublist(
+    firstAtOrAfter(spike.startTimeMs - contextMs),
+    firstAtOrAfter(spike.endTimeMs + contextMs + 1),
+  );
 }
 
 /// Perf package (Nov 2, 2026) — display-only downsampling of a raw

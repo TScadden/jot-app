@@ -271,26 +271,6 @@ class _MembershipOnboardingScreenState
                         ),
                       ),
                       const SizedBox(height: 32),
-                      // Dec 9, 2026 (founder): the included-features
-                      // tiles that stood here are replaced by the
-                      // shared Free vs Premium checkmark table —
-                      // the same TierCompareTable the Membership
-                      // screen carries, rows verified against the
-                      // features' own gates.
-                      const TierCompareTable(),
-                      const SizedBox(height: 24),
-                      Text(
-                        'Tabs Premium is for education and personal self '
-                        'tracking only. It does not provide medical advice, '
-                        'diagnosis, or treatment. Talk to a qualified health '
-                        'professional about any health decisions.',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          color: NotelColors.textSecondary,
-                          fontSize: 11,
-                        ),
-                      ),
-                      const SizedBox(height: 16),
                       BillingPanel(
                         state: _gateState,
                         onVerifyEmail: widget.onVerifyEmail,
@@ -308,6 +288,21 @@ class _MembershipOnboardingScreenState
                                   )
                                 : _fallbackPlans(),
                       ),
+                      const SizedBox(height: 16),
+                      Text(
+                        'Tabs Premium is for education and personal self '
+                        'tracking only. It does not provide medical advice, '
+                        'diagnosis, or treatment. Talk to a qualified health '
+                        'professional about any health decisions.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: NotelColors.textSecondary,
+                          fontSize: 11,
+                        ),
+                      ),
+                      const SizedBox(height: 24),
+                      // Plan options and their CTA precede the full comparison.
+                      const TierCompareTable(),
                       const SizedBox(height: 16),
                     ],
                   ),

@@ -123,7 +123,7 @@ class VitalsStrip extends StatelessWidget {
             // The log count is real even at 0 — CountUp handles 0→0 as
             // a static render.
             value: CountUp(
-              value: v?.logCountToday ?? 0,
+              value: v?.logCountKnown == false ? null : v?.logCountToday ?? 0,
               style: _effectiveValueStyle,
               animate: animateCountUps,
             ),

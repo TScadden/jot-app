@@ -1,0 +1,20 @@
+name: Verify Bandit support and keyboard (no upload)
+on:
+  push:
+    branches: [rusty/bandit-support-keyboard]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - working-directory: flutter
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test --reporter expanded test/coach_crisis_resources_test.dart test/coach_chat_design_test.dart test/coach_scroll_label_test.dart test/wave_d_bandit_empty_state_test.dart

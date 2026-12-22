@@ -392,6 +392,9 @@ class DailyHrSpikeSummary {
   final int minutesOver100;
   final int minutesOver120;
   final List<HrSpikeEvent> spikeEvents; // top 5 by peak desc
+  /// Every detected start from this computation only; deliberately not
+  /// serialized to the server. The capture can project local hour counts.
+  final List<int> allEventStarts;
 
   const DailyHrSpikeSummary({
     required this.spikeCount,
@@ -400,6 +403,7 @@ class DailyHrSpikeSummary {
     required this.minutesOver100,
     required this.minutesOver120,
     required this.spikeEvents,
+    this.allEventStarts = const [],
   });
 }
 
@@ -496,6 +500,7 @@ DailyHrSpikeSummary? computeDailyHrSpikeSummary(List<HrSample> samples) {
     minutesOver100: (over100Ms / 60000).round(),
     minutesOver120: (over120Ms / 60000).round(),
     spikeEvents: top,
+    allEventStarts: [for (final event in events) event.startMs],
   );
 }
 
@@ -579,9 +584,10 @@ WeeklySnapshotMetricData buildRestingHrMetric(
 WeeklySnapshotMetricData buildSpikesMetric(
   List<String> dateStrs,
   List<String> dayLabels,
-  Map<String, int>? countsByDate,
-) {
-  if (countsByDate == null) {
+  Map<String, int>? countsByDate, {
+  bool preserveUnknownDays = false,
+}) {
+  if (countsByDate == null || (preserveUnknownDays && countsByDate.isEmpty)) {
     return WeeklySnapshotMetricData(
       metric: SnapshotMetric.hrSpikes,
       points: [
@@ -598,7 +604,8 @@ WeeklySnapshotMetricData buildSpikesMetric(
     points.add(DailySnapshotPoint(
       dateStr: dateStrs[i],
       dayLabel: dayLabels[i],
-      value: (countsByDate[dateStrs[i]] ?? 0).toDouble(),
+      value: countsByDate[dateStrs[i]]?.toDouble() ??
+          (preserveUnknownDays ? null : 0),
     ));
   }
   final total =
@@ -606,7 +613,9 @@ WeeklySnapshotMetricData buildSpikesMetric(
   return WeeklySnapshotMetricData(
     metric: SnapshotMetric.hrSpikes,
     points: points,
-    averageOrTotalText: '7-Day Total: $total spikes',
+    averageOrTotalText: preserveUnknownDays && points.any((p) => p.value == null)
+        ? 'Recorded Total: $total spikes'
+        : '7-Day Total: $total spikes',
   );
 }
 
@@ -646,8 +655,9 @@ WeeklySnapshotMetricData buildCaloriesMetric(
 WeeklySnapshotMetricData buildLogsMetric(
   List<String> dateStrs,
   List<String> dayLabels,
-  List<int> entryTimestampsMs,
-) {
+  List<int> entryTimestampsMs, {
+  DateTime? lastSyncedAt,
+}) {
   final counts = <String, int>{};
   for (final t in entryTimestampsMs) {
     final key = _dateStr(DateTime.fromMillisecondsSinceEpoch(t));
@@ -666,6 +676,7 @@ WeeklySnapshotMetricData buildLogsMetric(
     metric: SnapshotMetric.logs,
     points: points,
     averageOrTotalText: '7-Day Total: $total logs',
+    lastSyncedAt: lastSyncedAt,
   );
 }
 

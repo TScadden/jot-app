@@ -208,6 +208,10 @@ extension _HomeLayout on _HomeScreenState {
   // Tools → Water). The scroll view stays only as a fallback
   // for short screens and the transient banners.
   Widget _buildHomeBody(BuildContext context) {
+    final cache = HomeDataCache.instance;
+    final owner = widget.email;
+    final generation = cache.ringGeneration;
+    final exactHealth = _healthRepo.hc.supportsExactHomeHealth;
     return SingleChildScrollView(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -216,12 +220,29 @@ extension _HomeLayout on _HomeScreenState {
           StaggeredEntrance(
             index: 0,
             child: HomeVitalsRings(
+              key: ValueKey(widget.email?.trim().toLowerCase()),
+              readTodayHealth: exactHealth
+                  ? (metric, date) => _healthRepo.hc.readHomeHealthValue(
+                        date,
+                        totalCalories: metric == SnapshotMetric.calories,
+                      )
+                  : null,
+              cachedRing: (metric, date) => cache.peekRing(metric, date, owner),
+              saveRing: (metric, date, reading) =>
+                  cache.applyRing(metric, date, owner, generation, reading),
+              readTodaySpikes: exactHealth
+                  ? (date) => _healthRepo.readTodayHomeSpikes(date, owner)
+                  : null,
+              peekTodaySpikes: exactHealth
+                  ? (date) => _healthRepo.peekTodayHeartSpikes(date, owner)
+                  : null,
               metrics: _ringMetrics,
               vitals: _vitals,
+              localHealthRevision: _localHealthRevision,
               onMetricChanged: _onRingMetricChanged,
               loadData: (metric) => _healthRepo.loadSnapshot(metric),
               localData: (metric) =>
-                  _healthRepo.peekLocalSnapshot(metric),
+                  _healthRepo.peekLocalSnapshot(metric, owner: widget.email),
             ),
           ),
           // Health Connect banner directly UNDER the band.
@@ -343,12 +364,13 @@ extension _HomeLayout on _HomeScreenState {
                           child: TodaySummaryCard(
                           margin: EdgeInsets.zero,
                           headerTrailingReserve: 44,
-                          headerTrailingTop: 38,
+                          headerTrailingTop: 44,
                           account: (email: widget.email),
                           backend: _backend,
                           onPlanActionLanded: _onTodayPlanActionLanded,
                           notificationService: _checkInNotifs,
                           migraineController: widget.migraineController,
+                          showIdleMigraineControl: widget.migraineController == null,
                           checkInBuilder: _buildCheckInSection,
                           headerTrailing: _buildDailyScoreCorner(),
                           checkInScoredLine: _checkInScoredLine,
@@ -373,11 +395,12 @@ extension _HomeLayout on _HomeScreenState {
                                     color: NotelColors.primaryText),
                                 tint: NotelColors.primary,
                                 label: 'LOGS',
-                                value: '${_vitals?.logCountToday ?? 0}',
+                                value: _vitals?.logCountKnown == true ? '${_vitals!.logCountToday}' : '—',
                                 detail: 'Entries today',
                                 semanticsLabel:
-                                    'Logs, ${_vitals?.logCountToday ?? 0} '
-                                    'entries today. Open log history',
+                                    _vitals?.logCountKnown == true
+                                    ? 'Logs, ${_vitals!.logCountToday} entries today. Open log history'
+                                    : 'Log count unavailable. Open log history',
                                 onTap: () => unawaited(_openLogHistory()),
                               ),
                             ),
@@ -415,14 +438,15 @@ extension _HomeLayout on _HomeScreenState {
             ),
           ),
           const SizedBox(height: 10),
-          StaggeredEntrance(
-            index: 2,
-            child: WeeklySnapshotCard(
-              loadData: (metric) => _healthRepo.loadSnapshot(metric),
-              // WSNAP: store-first paint (no HC wait on cold open).
-              localData: (metric) =>
-                  _healthRepo.peekLocalSnapshot(metric),
-            ),
+          // The chart is already ready when cached; don't hide it behind
+          // another entrance fade while the person starts scrolling.
+          WeeklySnapshotCard(
+            key: ValueKey(widget.email?.trim().toLowerCase()),
+            localHealthRevision: _localHealthRevision,
+            loadData: (metric) =>
+                _healthRepo.loadHomeSnapshot(metric, owner: widget.email),
+            localData: (metric) =>
+                _healthRepo.peekLocalSnapshot(metric, owner: widget.email),
           ),
           // Clearance so the last content never hides behind the
           // floating nav dock (dock ≈ 56dp + 12dp + nav inset).

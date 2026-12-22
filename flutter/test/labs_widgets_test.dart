@@ -18,6 +18,18 @@ import 'package:tabs_lab/src/features/tools/tools_screen.dart';
 import 'labs_fixtures.dart';
 
 class FakeLabsApi extends LabsApi {
+  // This fixture supplies live DTOs, not an authenticated device
+  // storage session. Explicitly model a cache miss; the separate Labs
+  // offline suite exercises the real owner-bound cache.
+  @override
+  Future<List<LabReportSummary>?> lastKnownReports() async => null;
+
+  @override
+  Future<LabReportDetail?> lastKnownReport(String id) async => null;
+
+  @override
+  Future<LabTrend?> lastKnownTrend(String id) async => null;
+
   int importCalls = 0;
   final List<String> deletedIds = [];
   final List<(String, bool)> toggleCalls = [];

@@ -12,6 +12,7 @@ import android.os.SystemClock
 import android.speech.RecognizerIntent
 import androidx.core.content.ContextCompat
 import androidx.activity.result.ActivityResultLauncher
+import androidx.health.connect.client.contracts.ExerciseRouteRequestContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.health.connect.client.PermissionController
 import com.notel.notel.playground.flutter.health_connect_bridge.HealthConnectBridgePlugin
@@ -87,6 +88,7 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     private lateinit var permissionLauncher: ActivityResultLauncher<Set<String>>
+    private lateinit var exerciseRouteLauncher: ActivityResultLauncher<String>
 
     // Round 19: voice-input launcher for the Quick Log mic button.
     // Registered in onCreate (same rule as the HC permission launcher —
@@ -200,6 +202,12 @@ class MainActivity : FlutterFragmentActivity() {
         // lesson: the fragment-transaction timing there can throw or
         // silently never fire).
         HealthConnectBridgePlugin.activityPermissionLauncher = permissionLauncher
+        exerciseRouteLauncher = activityResultRegistry.register(
+            "hc_exercise_route_launcher",
+            this,
+            ExerciseRouteRequestContract()
+        ) { route -> HealthConnectBridgePlugin.deliverRouteResult(this, route) }
+        HealthConnectBridgePlugin.activityRouteLauncher = exerciseRouteLauncher
         voiceLauncher = activityResultRegistry.register(
             "voice_input_launcher",
             ActivityResultContracts.StartActivityForResult()
@@ -684,6 +692,11 @@ class MainActivity : FlutterFragmentActivity() {
         if (HealthConnectBridgePlugin.activityPermissionLauncher === permissionLauncher) {
             HealthConnectBridgePlugin.activityPermissionLauncher = null
         }
+        if (::exerciseRouteLauncher.isInitialized &&
+            HealthConnectBridgePlugin.activityRouteLauncher === exerciseRouteLauncher
+        ) {
+            HealthConnectBridgePlugin.activityRouteLauncher = null
+        }
         super.onDestroy()
     }
 
@@ -702,6 +715,10 @@ class MainActivity : FlutterFragmentActivity() {
         // every engine — including the WorkManager background engine,
         // where this Activity's handlers never existed. The Activity
         // still owns the HC permission launcher (see onCreate).
+        installRunShareImageChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            applicationContext
+        )
         // Round 19: voice input for the Quick Log mic button.
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, VOICE_CHANNEL)
             .setMethodCallHandler { call, result ->

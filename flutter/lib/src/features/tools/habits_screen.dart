@@ -17,9 +17,10 @@ import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 /// Round 18 — Habits tool screen (display).
 /// Round 47 — WRITE actions, porting native `HabitsScreen.kt`:
 ///
-/// - Data: `TabsBackend.fetchHabitsOrNull()` (GET /api/habits), i.e. real data —
-///   nothing is invented. A failure or missing token yields the honest
-///   empty state (the backend never throws; it returns `[]`).
+/// - Data: `TabsBackend.fetchHabitsDisplayFresh()` (GET /api/habits), i.e. real
+///   data — nothing is invented. A failed read preserves an owner-bound saved
+///   roster, or displays a retry state when none exists; a failure never
+///   renders the empty state (Tyson's report, Dec 19 2026).
 /// - Renders: back + "Habits" title bar, the "N/M DONE" pill, the
 ///   overall-streak banner (only when the streak is > 0), the
 ///   progress bar, and the 2-per-row habit cards.
@@ -268,6 +269,8 @@ class _HabitsScreenState extends State<HabitsScreen> {
   final TextEditingController _addController = TextEditingController();
   bool _loading = true;
   bool _failed = false;
+  bool _savedRoster = false;
+  bool _refreshing = false;
   bool _adding = false;
   bool _writing = false; // any habit write in flight (fix round, Vera B3)
   List<HabitDto> _habits = const [];
@@ -393,69 +396,64 @@ class _HabitsScreenState extends State<HabitsScreen> {
   }
 
   Future<void> _load() async {
+    if (_refreshing || _writing) return;
+    _refreshing = true;
     setState(() {
-      _loading = true;
+      _loading = !_savedRoster && _habits.isEmpty;
       _failed = false;
     });
     try {
-      final habits = await _loadHabitsOrNull();
+      final guarded = OfflineSyncSnapshot.instance.isEnabled;
+      final session = guarded ? await _backend.captureCoachActionSession() : null;
+      Future<bool> current() async => !guarded ||
+          (session != null && await _backend.captureCoachActionSession() == session);
+      final saved = await _backend.readHabitsDisplaySnapshot();
+      if (!mounted || !await current()) {
+        if (mounted) setState(() { _habits = const []; _loading = false; _failed = true; });
+        return;
+      }
+      if (saved != null) {
+        setState(() {
+          _habits = saved;
+          _savedRoster = true;
+          _loading = false;
+        });
+      }
+      final fresh = await _backend.fetchHabitsDisplayFresh();
+      if (!mounted || _writing) return;
+      if (!await current()) {
+        if (mounted) setState(() { _habits = const []; _loading = false; _failed = true; });
+        return;
+      }
       if (!mounted) return;
-      if (habits == null) {
-        // Dec 19, 2026 (Tyson's report): a failed GET used to come
-        // back as [] through fetchHabits() and render "No habits yet"
-        // while Today Summary, which falls back to the offline
-        // snapshot, still listed his habits. A failure with nothing
-        // to fall back on is now the error state, never empty.
+      if (fresh == null) {
         setState(() {
           _loading = false;
-          _failed = true;
+          _failed = !_savedRoster && _habits.isEmpty;
+          _savedRoster = !_failed;
         });
         return;
       }
+      final habits = await _backend.overlayHabitDisplay(fresh);
+      if (!mounted || _writing || !await current() || !mounted) return;
       setState(() {
         _habits = habits;
         _loading = false;
+        _savedRoster = false;
       });
-      // VC 100137: a fresh list is a new projection input.
+      // Only a live, confirmed roster may change notification schedules.
       _syncHabitNotifications(habits);
     } catch (_) {
-      // TabsBackend is contractually non-throwing (null/empty on failure);
-      // this is a defensive last resort — never a crash.
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _failed = true;
+        _failed = !_savedRoster && _habits.isEmpty;
+        _savedRoster = !_failed;
       });
+    } finally {
+      _refreshing = false;
+      if (mounted) setState(() {});
     }
-  }
-
-  /// The habit list for a full load, or null when there is none to
-  /// show. Tries the live GET (nullable, so a failure is not read
-  /// as "no habits"), then the last reconciled list, then the
-  /// offline snapshot of the last answered pull — the same sources
-  /// Today Summary and the Home attestation use. Check-ins still in
-  /// the outbox read as made, matching Today Summary.
-  Future<List<HabitDto>?> _loadHabitsOrNull() async {
-    var habits = await _backend.fetchHabitsOrNull();
-    habits ??= await _backend.lastKnownHabits();
-    String? email;
-    try {
-      email = await _backend.readEmail();
-    } catch (_) {
-      email = null;
-    }
-    final snap = OfflineSyncSnapshot.instance;
-    if (habits == null && snap.isEnabled) {
-      try {
-        habits = await snap.habits(owner: email);
-      } catch (_) {}
-    }
-    if (habits != null && HabitLogOutbox.instance.hasPending) {
-      try {
-        habits = await HabitLogOutbox.instance.overlay(habits, owner: email);
-      } catch (_) {}
-    }
-    return habits;
   }
 
   /// Re-fetch without the full-screen spinner (after a write, native
@@ -473,14 +471,19 @@ class _HabitsScreenState extends State<HabitsScreen> {
   /// already on screen; only a successful fetch replaces it.
   Future<void> _refresh() async {
     try {
-      final habits = await _backend.fetchHabitsOrNull();
+      final habits = await _backend.fetchHabitsDisplayFresh();
       if (!mounted) return;
       if (habits == null) {
         _showError(
             'Saved, but the habit list could not be refreshed. Check your connection and try again.');
         return;
       }
-      setState(() => _habits = habits);
+      final display = await _backend.overlayHabitDisplay(habits);
+      if (!mounted) return;
+      setState(() {
+        _habits = display;
+        _savedRoster = false;
+      });
       // VC 100137: every successful refresh re-projects the
       // scheduled-time one-shots (add and time-change flow through
       // here; toggle and delete sync on their own paths).
@@ -529,7 +532,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
     VoidCallback? onPendingChanged,
   }) async {
     final title = _addController.text.trim();
-    if (title.isEmpty || _writing) return false;
+    if (title.isEmpty || _writing || _refreshing) return false;
     _writing = true;
     setState(() => _adding = true);
     onPendingChanged?.call();
@@ -588,7 +591,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
   /// Juno-signed error and preserves the old value (no optimistic
   /// update is ever applied).
   Future<void> _editHabitTime(HabitDto habit) async {
-    if (_writing) return;
+    if (_writing || _refreshing) return;
     final choice = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -641,7 +644,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
   /// On success the list refreshes (which also re-syncs the
   /// notification projection, [_refresh]).
   Future<void> _saveHabitTime(HabitDto habit, String targetTime) async {
-    if (_writing) return;
+    if (_writing || _refreshing) return;
     _writing = true;
     setState(() {});
     try {
@@ -687,7 +690,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
     String colorHex, {
     void Function(String message)? onError,
   }) async {
-    if (_writing) return false;
+    if (_writing || _refreshing) return false;
     _writing = true;
     setState(() {});
     try {
@@ -749,7 +752,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
   /// [_writing] BEFORE closing the sheet, so a tap during a write
   /// never closes the sheet on an action that will not run.
   Future<void> _showEditSheet(HabitDto habit) async {
-    if (_writing) return;
+    if (_writing || _refreshing) return;
     var selectedHex = habitColorHexFor(habit);
     // Fix round (Dex C9): swatch taps compare against the habit's
     // STORED canonical color, not the displayed selection — a
@@ -808,7 +811,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
                         // Fix round (Dex C9): a write in flight drops
                         // the tap WITHOUT closing the sheet — never
                         // close on an action that will not run.
-                        if (_writing) return;
+                        if (_writing || _refreshing) return;
                         Navigator.of(sheetContext).pop();
                         final picked = await showTimePicker(
                           context: context,
@@ -831,7 +834,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
                             color: NotelColors.textPrimary, fontSize: 14),
                       ),
                       onTap: () async {
-                        if (_writing) return;
+                        if (_writing || _refreshing) return;
                         Navigator.of(sheetContext).pop();
                         await _saveHabitTime(habit, kHabitAnytime);
                       },
@@ -895,7 +898,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
                             color: NotelColors.palette.error, fontSize: 14),
                       ),
                       onTap: () async {
-                        if (_writing) return;
+                        if (_writing || _refreshing) return;
                         Navigator.of(sheetContext).pop();
                         await _deleteHabit(habit);
                       },
@@ -919,7 +922,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
   /// closes only on success, so a rejected blank or a failed create
   /// keeps the user's input in front of them.
   Future<void> _showCreateSheet() async {
-    if (_writing) return;
+    if (_writing || _refreshing) return;
     String? createError;
     await showModalBottomSheet<void>(
       context: context,
@@ -1087,7 +1090,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
   /// Native delete: `DELETE /api/habits/{id}` → re-fetch on success.
   /// Serialized with every other habit write (Vera B3).
   Future<void> _deleteHabit(HabitDto habit) async {
-    if (_writing) return;
+    if (_writing || _refreshing) return;
     _writing = true;
     try {
       final ok = await _backend.deleteHabit(habit.id);
@@ -1097,6 +1100,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
             'Could not delete that habit. Check your connection and try again.');
         return;
       }
+      setState(() => _habits = _habits.where((h) => h.id != habit.id).toList());
       _backend.invalidateSyncPull();
       await _refresh();
       // VC 100137: the deleted habit is no longer in the refreshed
@@ -1127,7 +1131,13 @@ class _HabitsScreenState extends State<HabitsScreen> {
   Future<void> _toggleHabit(HabitDto habit) async {
     if (_writing) return;
     _writing = true;
+    // A pending GET must not replace the user's newer check-in.
+    if (_refreshing) _backend.invalidateHabits();
     try {
+      final action = HabitLogOutbox.instance.isEnabled
+          ? await _backend.captureCoachActionSession()
+          : null;
+      if (!mounted) return;
       final today = todayDateString();
       final wasChecked = habit.logs.contains(today);
       final previous = _habits;
@@ -1161,11 +1171,25 @@ class _HabitsScreenState extends State<HabitsScreen> {
       final reconciled = await _backend.lastKnownHabits();
       if (!mounted) return;
       if (logged != HabitWriteOutcome.success) {
+        if (logged == HabitWriteOutcome.noAnswer && action != null &&
+            await _backend.stageHabitDisplayCheckIn(PendingHabitLog(
+              habitId: habit.id, title: habit.title, date: today,
+              completed: !wasChecked, at: DateTime.now(),
+            ), action)) {
+          if (!mounted) return;
+          setState(() => _savedRoster = true);
+          return;
+        }
+        if (!mounted) return;
         setState(() => _habits = reconciled ?? previous);
         _showError(_toggleFailureMessage(logged));
         return;
       }
-      if (reconciled != null) setState(() => _habits = reconciled);
+      if (reconciled != null) {
+        final display = await _backend.overlayHabitDisplay(reconciled);
+        if (!mounted) return;
+        setState(() => _habits = display);
+      }
       // Mirror the accepted habit check-in into History. The habit
       // log already landed, so a failed mirror (flaky network) must
       // not revert the check-in or report the toggle as failed.
@@ -1316,6 +1340,18 @@ class _HabitsScreenState extends State<HabitsScreen> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 110),
       children: [
+        if (_savedRoster) ...[
+          Row(children: [
+            Expanded(child: Text(
+              _refreshing ? 'Showing saved habits · refreshing…'
+                  : 'Showing saved habits · waiting to sync',
+              style: TextStyle(color: NotelColors.textSecondary),
+            )),
+            if (!_refreshing)
+              TextButton(onPressed: _load, child: const Text('Retry')),
+          ]),
+          const SizedBox(height: 12),
+        ],
         if (overallStreak > 0) ...[
           _streakBanner(overallStreak),
           const SizedBox(height: 12),
@@ -1338,7 +1374,8 @@ class _HabitsScreenState extends State<HabitsScreen> {
           ),
         ),
         const SizedBox(height: 20),
-        if (_habits.isEmpty) _emptyState() else ..._habitGridRows(),
+        if (_habits.isEmpty && !_savedRoster) _emptyState()
+        else if (_habits.isNotEmpty) ..._habitGridRows(),
         const SizedBox(height: 16),
         _addHabitButton(),
       ],

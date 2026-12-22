@@ -1,0 +1,22 @@
+name: Verify Bandit independent membership and history loading (no release)
+on:
+  push:
+    branches: [rusty/bandit-membership-fast-gate]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze
+      - run: flutter test --reporter expanded test/bandit_membership_fast_gate_test.dart test/tools_team_c_test.dart test/tools_r48c_test.dart test/tools_r55_test.dart test/tools_r57_coachsave_test.dart test/a11y_audit_closures_test.dart test/habits_cache_epoch_test.dart test/offline_profile_ack_test.dart

@@ -259,17 +259,20 @@ class CorrelationInsightStore {
   /// read/decode failure, so a caller can tell load-failed apart
   /// from loaded-empty. A successful warm — including a missing
   /// or empty blob — returns the records exactly as [readAll].
-  Future<Map<String, InsightRecord>> readAllOrThrow() async {
-    if (_foreground) return _readForSession(throwOnFailure: true);
+  Future<Map<String, InsightRecord>> readAllOrThrow({bool reload = false}) async {
+    if (_foreground) return _readForSession(throwOnFailure: true, reload: reload);
     await _ensureWarmed();
     return _checkedRecords(throwOnFailure: true);
   }
 
   Future<Map<String, InsightRecord>> _readForSession({
     required bool throwOnFailure,
+    bool reload = false,
   }) async {
     return await PatternsCacheSession.read((epoch) async {
-      if (_epoch != epoch) forgetSession();
+      // The computation writes through a different store instance/isolate.
+      // Re-entry/retry must see its latest committed owner-fenced result.
+      if (reload || _epoch != epoch) forgetSession();
       _epoch = epoch;
       if (!_warmed) await warmFromDisk(currentEmail: epoch.owner);
       return _checkedRecords(throwOnFailure: throwOnFailure);

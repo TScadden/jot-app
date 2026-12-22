@@ -35,6 +35,118 @@ String _ds(DateTime d) =>
     '${d.day.toString().padLeft(2, '0')}';
 
 void main() {
+
+  const owner = 'watch-test@example.com';
+  const date = '2026-12-19';
+  const samples = [1797670800000, 1797674400000];
+  const refused = (ok: false, code: 'http_413', reason: null);
+  const sent = (ok: true, code: 'sent', reason: null);
+
+  Future<HealthHistoryStore> seed() async {
+    final store = _memStore();
+    await store.warmFromDisk(currentEmail: owner);
+    await store.mergeRefresh(const [
+      DailyBiometrics(date: date, sleepMinutes: 420, hrvRmssdMs: 40, spikeCount: 2),
+    ]);
+    return store;
+  }
+
+  test('413 salvages fresh aggregates without claiming or clearing samples',
+      () async {
+    final store = await seed();
+    final requests = <List<Map<String, dynamic>>>[];
+    var fetched = false;
+    final sync = DailyBiometricsSync.withDeps(
+      store: store,
+      ownerProvider: () async => owner,
+      fetcher: () async {
+        fetched = true;
+        return const [];
+      },
+      outcomePoster: (rows) async {
+        requests.add(rows);
+        return rows.single.containsKey('spikeHighMs') ? refused : sent;
+      },
+    );
+    sync.spikeInputs.record(date, samples, atMs: samples.last, count: 2,
+        owner: store.ownerStamp);
+    expect(await sync.syncAfterCapture(), isFalse);
+    expect(requests, hasLength(2));
+    expect(requests.first.single['spikeHighMs'], samples);
+    expect(requests.last.single, {
+      'date': date, 'sleepMinutes': 420, 'hrvRmssdMs': 40,
+    });
+    expect(sync.spikeInputs.highMsFor(date), samples);
+    expect(fetched, isFalse);
+  });
+
+  test('owner movement after 413 prevents compact fallback', () async {
+    final store = await seed();
+    var sessionOwner = owner;
+    var postCount = 0;
+    final sync = DailyBiometricsSync.withDeps(
+      store: store,
+      ownerProvider: () async => sessionOwner,
+      fetcher: () async => const [],
+      outcomePoster: (rows) async {
+        postCount++;
+        sessionOwner = 'other@example.com';
+        return refused;
+      },
+    );
+    sync.spikeInputs.record(date, samples, atMs: samples.last, count: 2,
+        owner: store.ownerStamp);
+    expect(await sync.syncAfterCapture(), isFalse);
+    expect(postCount, 1);
+    expect(sync.spikeInputs.highMsFor(date), samples);
+  });
+
+  test('a fresher local capture after 413 prevents stale compact fallback',
+      () async {
+    final store = await seed();
+    var postCount = 0;
+    final sync = DailyBiometricsSync.withDeps(
+      store: store,
+      ownerProvider: () async => owner,
+      fetcher: () async => const [],
+      outcomePoster: (rows) async {
+        postCount++;
+        await store.mergeRefresh(const [
+          DailyBiometrics(date: date, sleepMinutes: 480, hrvRmssdMs: 45),
+        ]);
+        return refused;
+      },
+    );
+    sync.spikeInputs.record(date, samples, atMs: samples.last, count: 2,
+        owner: store.ownerStamp);
+    expect(await sync.syncAfterCapture(), isFalse);
+    expect(postCount, 1);
+    expect(store.peekDay(date)?.sleepMinutes, 480);
+  });
+
+  test('an over-budget whole series is never transmitted partially', () async {
+    final store = await seed();
+    final high = List<int>.generate(70000, (i) => samples.first + i * 1000);
+    final requests = <List<Map<String, dynamic>>>[];
+    final sync = DailyBiometricsSync.withDeps(
+      store: store,
+      ownerProvider: () async => owner,
+      fetcher: () async => const [],
+      outcomePoster: (rows) async {
+        requests.add(rows);
+        expect(DailyBiometricsSync.payloadBytes(rows),
+            lessThanOrEqualTo(DailyBiometricsSync.maxPostBytes));
+        return sent;
+      },
+    );
+    sync.spikeInputs.record(date, high, atMs: high.last, count: 2,
+        owner: store.ownerStamp);
+    expect(await sync.syncAfterCapture(), isFalse);
+    expect(requests, hasLength(1));
+    expect(requests.single.single.containsKey('spikeHighMs'), isFalse);
+    expect(sync.spikeInputs.highMsFor(date), hasLength(high.length));
+  });
+
   group('Packet E — newest day cannot be starved by a bulk failure', () {
     test('a poster that fails every multi-row batch still receives '
         'today as a single-row batch', () async {

@@ -1,0 +1,27 @@
+name: Verify Wrapped closing card layout and capture (no upload)
+on:
+  push:
+    branches: [rusty/wrapped-closing-fit]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - working-directory: flutter
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test --reporter expanded test/wrapped_card_view_test.dart test/wrapped_viewer_test.dart test/wrapped_r4_test.dart test/wrapped_share_reward_test.dart
+          WRAPPED_CAPTURE_OUT="$RUNNER_TEMP/wrapped-closing" flutter test --reporter expanded test/wrapped_closing_capture_test.dart
+          test -s "$RUNNER_TEMP/wrapped-closing/closing-fixed.png"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tabs-wrapped-closing-fixed
+          path: ${{ runner.temp }}/wrapped-closing/closing-fixed.png
+          if-no-files-found: error

@@ -7,7 +7,7 @@ import 'package:tabs_lab/src/features/shell/main_shell.dart';
 import 'test_helpers.dart';
 
 /// Opening sound setting (Dec 2, 2026): the SettingsStore side of
-/// the Customize "Opening sound" toggle. Default ON (the shipped
+/// the Customize "Opening haptic" toggle. Default ON (the shipped
 /// behavior); the splash reads the same key at the next cold
 /// start. The splash-side gate is covered in
 /// opening_splash_test.dart (group A5). The UI group below uses
@@ -63,7 +63,7 @@ void main() {
     });
   });
 
-  group('Settings → Customize "Opening sound" toggle', () {
+  group('Settings → Customize "Opening haptic" toggle', () {
     const secureStorageChannel =
         MethodChannel('plugins.it_nomads.com/flutter_secure_storage');
 
@@ -120,12 +120,37 @@ void main() {
         (tester) async {
       final map = <String, String>{};
       await openCustomize(tester, map);
-      expect(find.text('Opening sound'), findsOneWidget);
+      expect(find.text('Opening haptic'), findsOneWidget);
+      expect(find.text('Opening sound'), findsNothing);
       expect(tester.widget<Switch>(toggleSwitch()).value, isTrue);
       await tester.tap(toggleSwitch());
       await tester.pump();
       expect(map[SettingsStore.openingSoundKey], 'false');
       expect(tester.widget<Switch>(toggleSwitch()).value, isFalse);
+      await drainRealWork(tester);
+    });
+
+    testWidgets('preview requests the opening tap only while enabled',
+        (tester) async {
+      var taps = 0;
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'HapticFeedback.vibrate') taps++;
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      await openCustomize(tester, <String, String>{});
+      final preview = find.byKey(const ValueKey('opening_haptic_preview'));
+      await tester.ensureVisible(preview);
+      await tester.pump();
+      expect(taps, 0);
+      await tester.tap(preview);
+      await tester.pump();
+      expect(taps, 1);
+      await tester.ensureVisible(toggleSwitch());
+      await tester.tap(toggleSwitch());
+      await tester.pump();
+      expect(tester.widget<TextButton>(preview).onPressed, isNull);
       await drainRealWork(tester);
     });
 

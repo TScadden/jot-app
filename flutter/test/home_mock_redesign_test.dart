@@ -59,6 +59,13 @@ class _FakeHc extends HealthConnectService {
   Future<int?> readActiveCalories(String dateStr) async => 159;
 
   @override
+  bool get supportsExactHomeHealth => true;
+
+  @override
+  Future<int?> readHomeHealthValue(String dateStr, {required bool totalCalories}) async =>
+      totalCalories ? 275 : 58;
+
+  @override
   Future<int?> readSleepMinutes(String dateStr) async => 510;
 
   @override
@@ -360,10 +367,12 @@ void main() {
       expect(find.byType(VitalsStrip), findsNothing);
       // Rings: the three defaults, with today's live vitals.
       expect(find.byType(HomeVitalsRings), findsOneWidget);
-      expect(find.text('CALORIES'), findsOneWidget);
+      expect(find.text('TOTAL CAL'), findsOneWidget);
       expect(find.text('SLEEP'), findsOneWidget);
       expect(find.text('RHR'), findsOneWidget);
-      expect(find.text('159'), findsOneWidget);
+      expect(find.text('275'), findsOneWidget);
+      expect(find.text('58'), findsOneWidget);
+      expect(find.text('159'), findsNothing, reason: 'the Home ring uses total, not active calories');
       expect(find.text('8h 30'), findsOneWidget);
       // The Daily Score ring sits in the Today Summary card.
       final face = find.byType(DailyScoreFace);

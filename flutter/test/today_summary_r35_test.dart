@@ -13,6 +13,7 @@ import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/uuid_v4.dart';
 import 'package:tabs_lab/src/data/onboarding_store.dart';
+import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
@@ -120,6 +121,16 @@ QuickLogEntry entry(String id, String categoryId, String body, DateTime at) =>
     );
 
 void main() {
+  setUp(() {
+    final disk = <String, String>{};
+    LogEntryOutbox.instance
+      ..debugReset()
+      ..debugSetStore(
+        read: (key) async => disk[key],
+        write: (key, value) async { disk[key] = value; },
+        delete: (key) async { disk.remove(key); },
+      );
+  });
   // Intraday gate harness (Dec 4, 2026): fail the HC channel fast so
   // the background capture's sequential walk leaves no timers pending.
   setUp(mockHealthConnectUnavailable);

@@ -138,6 +138,13 @@ class ProbeFakeHc extends HealthConnectService {
   @override
   Future<int?> readActiveCalories(String dateStr) async => null;
 
+  // Home now reads the total-energy history instead of active calories.
+  // Keep this status fixture honestly empty without invoking a native channel.
+  @override
+  Future<HcReadOutcome<List<({String date, int kcal})>>>
+      readTotalCaloriesHistoryWithOutcome(int days) async =>
+          HcReadOutcome(value: const []);
+
   @override
   Future<int?> readSleepMinutes(String dateStr) async => null;
 }

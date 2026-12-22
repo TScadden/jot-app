@@ -11,6 +11,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tabs_lab/src/data/clinician_report_pdf.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
@@ -1104,6 +1105,12 @@ void main() {
       required bool devAccess,
       _LabsOutcomePipeline? pipeline,
     }) async {
+      if (pipeline != null) {
+        // Warm the real renderer before running with the fake widget clock.
+        // The test asset bundle can be missing; the PDF renderer's built-in
+        // fonts are valid for these report-outcome and retry assertions.
+        await tester.runAsync(loadClinicianPdfFonts);
+      }
       final mem = <String, String>{};
       final store = SettingsStore.withStorage(
         read: (k) async => mem[k],
@@ -1116,7 +1123,7 @@ void main() {
       await tester.pumpWidget(MaterialApp(
         home: Scaffold(
           body: ProgressReportsPage(
-            profileData: SettingsProfileData(devAccess: devAccess),
+            profileData: SettingsProfileData(isUnlimited: true, devAccess: devAccess),
             backend: _PageBackend(),
             store: store,
             pipeline: pipeline,
@@ -1234,6 +1241,18 @@ void main() {
 /// A detail-screen API: fetchReport is canned; the integration
 /// calls ride the fake backend through the real LabsApi.
 class _DetailApi extends LabsApi {
+  // This fixture supplies live DTOs, not an authenticated device
+  // storage session. Explicitly model a cache miss; the separate Labs
+  // offline suite exercises the real owner-bound cache.
+  @override
+  Future<List<LabReportSummary>?> lastKnownReports() async => null;
+
+  @override
+  Future<LabReportDetail?> lastKnownReport(String id) async => null;
+
+  @override
+  Future<LabTrend?> lastKnownTrend(String id) async => null;
+
   final LabReportDetail canned;
   _DetailApi(this.canned, {required super.backend});
 

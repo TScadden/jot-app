@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_repository.dart';
+import 'package:tabs_lab/src/data/home_data_cache.dart';
 import 'package:tabs_lab/src/data/weekly_snapshot.dart';
 import 'package:tabs_lab/src/features/home/energy_battery_stack.dart';
 import 'package:tabs_lab/src/features/tools/coach_mascot.dart';
@@ -189,15 +191,22 @@ String homeRingText(SnapshotMetric m, HomeRingValue v) {
 }
 
 /// The three rings under the header. Calories, Sleep and Logs read
-/// Home's live [vitals]; every other metric reads today's point from
-/// the same Weekly Snapshot loaders the snapshot card uses (local
-/// store first, then the Health Connect load). Tapping a ring opens a
-/// picker to swap that ring's metric.
+/// Home's live [TodayVitals] unless Android supplies exact Health
+/// Connect reads for Calories and RHR. Other metrics use today's
+/// Weekly Snapshot point. Tapping a ring opens the metric picker.
 class HomeVitalsRings extends StatefulWidget {
   final List<SnapshotMetric> metrics;
   final TodayVitals? vitals;
+  final int localHealthRevision;
   final Future<WeeklySnapshotMetricData> Function(SnapshotMetric)? loadData;
   final WeeklySnapshotMetricData? Function(SnapshotMetric)? localData;
+  // Android's exact per-day Health Connect records, not chart estimates.
+  final Future<int?> Function(SnapshotMetric, String)? readTodayHealth;
+  final Future<HomeRingReading> Function(String date)? readTodaySpikes;
+  final int? Function(String date)? peekTodaySpikes;
+  final HomeRingReading? Function(SnapshotMetric metric, String date)? cachedRing;
+  final void Function(SnapshotMetric metric, String date, HomeRingReading reading)?
+      saveRing;
   final void Function(int index, SnapshotMetric metric) onMetricChanged;
 
   const HomeVitalsRings({
@@ -207,14 +216,44 @@ class HomeVitalsRings extends StatefulWidget {
     required this.onMetricChanged,
     this.loadData,
     this.localData,
+    this.readTodayHealth,
+    this.readTodaySpikes,
+    this.peekTodaySpikes,
+    this.cachedRing,
+    this.saveRing,
+    this.localHealthRevision = 0,
   });
 
   @override
   State<HomeVitalsRings> createState() => _HomeVitalsRingsState();
 }
 
-class _HomeVitalsRingsState extends State<HomeVitalsRings> {
-  final Map<SnapshotMetric, HomeRingValue> _snapshotToday = {};
+class _HomeVitalsRingsState extends State<HomeVitalsRings>
+    with WidgetsBindingObserver {
+  final Map<SnapshotMetric, ({String date, HomeRingValue value})>
+      _snapshotToday = {};
+  final Map<SnapshotMetric, ({String date, HomeRingReading reading})>
+      _exactToday = {};
+  final Set<SnapshotMetric> _reloadAfterFlight = {};
+  final _exactReads = <SnapshotMetric, ({Timer deadline, Completer<HomeRingReading> result})>{};
+
+  bool _usesExactHealth(SnapshotMetric m) => widget.readTodayHealth != null &&
+      (m == SnapshotMetric.calories || m == SnapshotMetric.restingHeartRate);
+
+  bool _usesDirectSpikes(SnapshotMetric m) =>
+      m == SnapshotMetric.hrSpikes && widget.readTodaySpikes != null;
+
+  HomeRingReading? _readingFor(SnapshotMetric m, String date) {
+    final local = _exactToday[m];
+    return local != null && local.date == date
+        ? local.reading
+        : widget.cachedRing?.call(m, date);
+  }
+
+  String get _todayDate => DateUtils.dateOnly(DateTime.now())
+      .toIso8601String()
+      .split('T')
+      .first;
   /// Metrics with a load in flight. A metric is re-read whenever it
   /// joins the rings and whenever Home hands over a new [TodayVitals]
   /// (Home replaces it on every refresh: Health Connect reconnect,
@@ -230,20 +269,57 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _reload(widget.metrics);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      // At midnight the old date stops painting immediately.
+      setState(() {});
+      _reload(widget.metrics.where((m) =>
+          _usesExactHealth(m) || _usesDirectSpikes(m)));
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    for (final request in _exactReads.values) {
+      request.deadline.cancel();
+      if (!request.result.isCompleted) request.result.complete((value: null, canonical: false));
+    }
+    _exactReads.clear();
+    super.dispose();
   }
 
   @override
   void didUpdateWidget(covariant HomeVitalsRings oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.localHealthRevision != widget.localHealthRevision &&
+        widget.metrics.contains(SnapshotMetric.sleepHours) &&
+        _vitalsValue(SnapshotMetric.sleepHours) == null &&
+        _snapshotToday[SnapshotMetric.sleepHours]?.value.value == null) {
+      try {
+        final value = _todayOf(widget.localData?.call(SnapshotMetric.sleepHours));
+        if (value?.value != null) {
+          _snapshotToday[SnapshotMetric.sleepHours] =
+              (date: _todayDate, value: value!);
+        }
+      } catch (_) {
+        // A late store read must not break rendering or trigger another query.
+      }
+    }
     // Not loadData: Home passes a fresh closure on every build.
     if (!identical(oldWidget.vitals, widget.vitals)) {
       _reload(widget.metrics);
     } else {
-      final added = widget.metrics
-          .where((m) => !oldWidget.metrics.contains(m))
-          .toList();
-      if (added.isNotEmpty) _reload(added);
+      final historyChanged =
+          oldWidget.localHealthRevision != widget.localHealthRevision;
+      _reload(widget.metrics.where((m) =>
+          !oldWidget.metrics.contains(m) ||
+          (historyChanged && _usesDirectSpikes(m))));
     }
   }
 
@@ -251,34 +327,100 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings> {
     for (final m in metrics.toSet()) {
       // Home's live vitals already cover this ring: no snapshot read.
       if (_vitalsValue(m) != null) continue;
-      if (_inFlight.contains(m)) continue;
-      _inFlight.add(m);
-      unawaited(_load(m).whenComplete(() => _inFlight.remove(m)));
+      if (!_inFlight.add(m)) {
+        if (_usesExactHealth(m) || _usesDirectSpikes(m)) {
+          _reloadAfterFlight.add(m);
+        }
+        continue;
+      }
+      final load = _usesExactHealth(m) || _usesDirectSpikes(m)
+          ? _loadDirect(m)
+          : _load(m);
+      unawaited(load.whenComplete(() {
+        _inFlight.remove(m);
+        if (_reloadAfterFlight.remove(m) && mounted &&
+            widget.metrics.contains(m)) {
+          _reload([m]);
+        }
+      }));
+    }
+  }
+
+  Future<void> _loadDirect(SnapshotMetric m) async {
+    final date = _todayDate;
+    final reader = widget.readTodayHealth;
+    final spikes = widget.readTodaySpikes;
+    final save = widget.saveRing;
+    final directSpikes = _usesDirectSpikes(m);
+    final result = Completer<HomeRingReading>();
+    final deadline = Timer(HealthConnectService.readTimeout, () {
+      result.completeError(TimeoutException('Home health read expired'));
+    });
+    _exactReads[m] = (deadline: deadline, result: result);
+    unawaited(Future<HomeRingReading>.sync(() async {
+      if (directSpikes) return spikes!(date);
+      final value = await reader!(m, date);
+      return (value: value != null && value > 0 ? value : null, canonical: true);
+    }).then<void>((value) {
+      if (!result.isCompleted) result.complete(value);
+    }, onError: (Object error, StackTrace stack) {
+      if (!result.isCompleted) result.completeError(error, stack);
+    }));
+    try {
+      var reading = await result.future;
+      if (!mounted || date != _todayDate || !widget.metrics.contains(m)) return;
+      if (directSpikes && !(reading.canonical && reading.value == null)) {
+        final heart = widget.peekTodaySpikes?.call(date);
+        if (heart != null) reading = (value: heart, canonical: true);
+      }
+      final previous = _readingFor(m, date);
+      if (!reading.canonical &&
+          (reading.value == null ||
+              (previous?.canonical == true && previous?.value != null))) {
+        return;
+      }
+      setState(() => _exactToday[m] = (date: date, reading: reading));
+      save?.call(m, date, reading);
+    } catch (_) {
+      // A transient failure doesn't erase a last-confirmed same-day value.
+    } finally {
+      deadline.cancel();
+      _exactReads.remove(m);
     }
   }
 
   HomeRingValue? _todayOf(WeeklySnapshotMetricData? d) {
     if (d == null || !d.isAvailable || d.points.isEmpty) return null;
     final p = d.points.last; // points run oldest → today
+    if (p.dateStr != _todayDate) return null;
     return HomeRingValue(p.value, p.secondaryValue);
   }
 
   Future<void> _load(SnapshotMetric m) async {
+    final date = _todayDate;
     WeeklySnapshotMetricData? local;
     try {
       local = widget.localData?.call(m);
     } catch (_) {}
     final fromLocal = _todayOf(local);
-    if (fromLocal != null && mounted) {
-      setState(() => _snapshotToday[m] = fromLocal);
+    if (fromLocal?.value != null && mounted &&
+        _snapshotToday[m]?.date != date) {
+      setState(() => _snapshotToday[m] = (date: date, value: fromLocal!));
     }
     final loader = widget.loadData;
     if (loader == null) return;
+    final revision = widget.localHealthRevision;
     try {
       final fresh = _todayOf(await loader(m));
-      if (!mounted) return;
+      if (!mounted || date != _todayDate) return;
+      // An older empty read must not clear sleep filled by the newer capture.
+      if (m == SnapshotMetric.sleepHours &&
+          widget.localHealthRevision != revision &&
+          (fresh == null || fresh.value == null)) {
+        return;
+      }
       if (fresh != null && fresh.value != null) {
-        setState(() => _snapshotToday[m] = fresh);
+        setState(() => _snapshotToday[m] = (date: date, value: fresh));
       } else if (_snapshotToday.containsKey(m)) {
         // A load that succeeded with nothing for today (permission
         // revoked, data deleted) clears the ring back to '--'.
@@ -293,7 +435,7 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings> {
   /// vitals don't cover it (then the snapshot loaders do).
   HomeRingValue? _vitalsValue(SnapshotMetric m) {
     final v = widget.vitals;
-    if (!_fromVitals(m) || v == null) return null;
+    if (_usesExactHealth(m) || !_fromVitals(m) || v == null) return null;
     switch (m) {
       case SnapshotMetric.calories:
         final c = v.activeCalories;
@@ -302,14 +444,35 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings> {
         final s = v.sleepMinutes;
         return s == null ? null : HomeRingValue(s / 60.0);
       case SnapshotMetric.logs:
-        return HomeRingValue(v.logCountToday.toDouble());
+        return v.logCountKnown ? HomeRingValue(v.logCountToday.toDouble()) : null;
       default:
         return null;
     }
   }
 
-  HomeRingValue _valueFor(SnapshotMetric m) =>
-      _vitalsValue(m) ?? _snapshotToday[m] ?? const HomeRingValue(null);
+  HomeRingValue _valueFor(SnapshotMetric m) {
+    final date = _todayDate;
+    if (_usesExactHealth(m) || _usesDirectSpikes(m)) {
+      final reading = _readingFor(m, date);
+      if (_usesDirectSpikes(m) &&
+          !(reading?.canonical == true && reading?.value == null)) {
+        final heart = widget.peekTodaySpikes?.call(date);
+        if (heart != null) return HomeRingValue(heart.toDouble());
+      }
+      return HomeRingValue(reading?.value?.toDouble());
+    }
+    final snapshot = _snapshotToday[m];
+    return _vitalsValue(m) ??
+        (snapshot?.date == date ? snapshot!.value : const HomeRingValue(null));
+  }
+
+  String _metricName(SnapshotMetric m) {
+    if (m != SnapshotMetric.calories) return m.displayName;
+    if (_usesExactHealth(m)) return 'Total Calories Burned';
+    // Legacy test/demo rings may still hold the explicitly active
+    // TodayVitals field. Never relabel that number as a total.
+    return _vitalsValue(m) != null ? 'Active Calories' : m.displayName;
+  }
 
   Future<void> _pick(int index) async {
     final current = widget.metrics[index];
@@ -338,7 +501,7 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings> {
                 ListTile(
                   key: ValueKey('home_ring_option_${m.stableKey}'),
                   leading: Icon(Icons.circle, size: 12, color: homeRingColor(m)),
-                  title: Text(m.displayName,
+                  title: Text(_metricName(m),
                       style: TextStyle(color: NotelColors.textPrimary)),
                   trailing: m == current
                       ? Icon(Icons.check, color: NotelColors.primaryText)
@@ -366,6 +529,9 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings> {
               child: _Ring(
                 key: ValueKey('home_ring_$i'),
                 metric: widget.metrics[i],
+                metricName: _metricName(widget.metrics[i]),
+                totalEnergy: widget.metrics[i] == SnapshotMetric.calories &&
+                    _usesExactHealth(widget.metrics[i]),
                 value: _valueFor(widget.metrics[i]),
                 onTap: () => unawaited(_pick(i)),
               ),
@@ -378,12 +544,16 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings> {
 
 class _Ring extends StatelessWidget {
   final SnapshotMetric metric;
+  final String metricName;
+  final bool totalEnergy;
   final HomeRingValue value;
   final VoidCallback onTap;
 
   const _Ring({
     super.key,
     required this.metric,
+    required this.metricName,
+    required this.totalEnergy,
     required this.value,
     required this.onTap,
   });
@@ -391,13 +561,17 @@ class _Ring extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final text = homeRingText(metric, value);
-    final label = homeRingLabel(metric);
+    final label = totalEnergy ? 'TOTAL CAL' : homeRingLabel(metric);
     final x = value.value;
-    final fraction =
-        x == null ? 0.0 : (x / homeRingReference(metric)).clamp(0.0, 1.0);
+    final semanticsValue = totalEnergy
+        ? x == null
+            ? 'No total available today'
+            : '$text kilocalories today'
+        : text;
     return Semantics(
       button: true,
-      label: '${metric.displayName}, $text. Tap to change',
+      label: '$metricName, $semanticsValue. Tap to change',
+      onTap: onTap,
       excludeSemantics: true,
       child: InkWell(
         onTap: onTap,
@@ -410,36 +584,54 @@ class _Ring extends StatelessWidget {
               LayoutBuilder(
                 builder: (context, c) {
                   final size = math.min(c.maxWidth * 0.82, 124.0);
-                  return SizedBox(
-                    width: size,
-                    height: size,
-                    child: CustomPaint(
-                      painter: _RingPainter(
-                        fraction: fraction,
-                        color: homeRingColor(metric),
-                        stroke: size * 0.085,
-                      ),
-                      child: Center(
-                        child: Padding(
-                          padding: EdgeInsets.all(size * 0.16),
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text(
-                              text,
-                              maxLines: 1,
-                              style: TextStyle(
-                                fontSize: 30,
-                                fontWeight: FontWeight.w800,
-                                fontFeatures: const [
-                                  FontFeature.tabularFigures()
-                                ],
-                                color: NotelColors.textPrimary,
-                              ),
-                            ),
+                  final reading = Center(
+                    child: Padding(
+                      padding: EdgeInsets.all(size * 0.16),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          text,
+                          maxLines: 1,
+                          style: TextStyle(
+                            fontSize: 30,
+                            fontWeight: FontWeight.w800,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                            color: NotelColors.textPrimary,
                           ),
                         ),
                       ),
                     ),
+                  );
+                  return SizedBox(
+                    width: size,
+                    height: size,
+                    // Health Connect supplies the total but not the user's
+                    // Google Health goal. This outline isn't a progress track.
+                    child: totalEnergy
+                        ? DecoratedBox(
+                            key: const ValueKey('home_total_calorie_outline'),
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                width: 1.5,
+                                color: NotelColors.textSecondary.withValues(
+                                  alpha: x == null ? 0.25 : 0.45,
+                                ),
+                              ),
+                            ),
+                            child: reading,
+                          )
+                        : CustomPaint(
+                            painter: _RingPainter(
+                              fraction: x == null
+                                  ? 0.0
+                                  : (x / homeRingReference(metric))
+                                      .clamp(0.0, 1.0),
+                              color: homeRingColor(metric),
+                              stroke: size * 0.085,
+                            ),
+                            child: reading,
+                          ),
                   );
                 },
               ),
@@ -628,7 +820,7 @@ String homeBatteryDetail(BatteryStackState? s) {
     BatteryStackMode.active when s.isOver => 'Over budget',
     BatteryStackMode.active => '${s.remainingPercent!.round()}% battery',
     BatteryStackMode.learning =>
-      'Learning · Day ${(s.validDays ?? 0) + 1}',
+      s.historyStatus ?? 'Learning · Day ${(s.validDays ?? 0) + 1}',
     BatteryStackMode.preStart => 'Starts with your day',
     BatteryStackMode.noData => 'No data yet',
   };

@@ -1,9 +1,53 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/features/tools/habits_screen.dart';
 import 'package:tabs_lab/src/features/tools/tool_placeholder_screen.dart';
 import 'package:tabs_lab/src/features/tools/tools_live.dart';
 import 'package:tabs_lab/src/features/tools/tools_screen.dart';
+import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/theme/notel_glass.dart';
+
+import 'package:tabs_lab/src/features/wrapped/wrapped_models.dart';
+import 'package:tabs_lab/src/features/wrapped/wrapped_service.dart';
+import 'package:tabs_lab/src/features/wrapped/wrapped_viewer.dart';
+
+class _FixtureWrapped extends WrappedService {
+  _FixtureWrapped(this.payload);
+  final WrappedPayload? payload;
+  int reads = 0;
+
+  @override
+  Future<WrappedPayload?> fetchAvailable() async {
+    reads++;
+    return payload;
+  }
+}
+
+
+const _readyWrapped = WrappedPayload(
+      userId: 'u1',
+      year: 2026,
+      tier: 2,
+      generatedAtMs: 1798761600000,
+      partial: false,
+      windowStart: '2026-01-01',
+      windowEnd: '2026-12-31',
+      cards: [
+        WrappedCard(
+          cardId: 'framing',
+          streamId: 'framing',
+          fieldId: 'g1',
+          kicker: 'TABS PRESENTS',
+          heroValue: '2026',
+          heroLabel: 'your year in review',
+          body: 'It happened.',
+          shareable: true,
+        ),
+      ],
+    );
 
 ToolOrderStore _memoryStore([Map<String, String>? backing]) {
   final store = ToolOrderStore();
@@ -16,10 +60,16 @@ ToolOrderStore _memoryStore([Map<String, String>? backing]) {
 }
 
 Future<void> _pumpTools(WidgetTester tester, ToolOrderStore store,
-    {Map<String, ToolLive> live = const {}}) async {
+    {Map<String, ToolLive> live = const {}, WrappedService? wrapped,
+    Future<Map<String, dynamic>?> Function()? membershipReader}) async {
   await tester.pumpWidget(
     MaterialApp(
-      home: ToolsScreen(orderStore: store, liveLoader: () async => live),
+      home: ToolsScreen(
+        orderStore: store,
+        liveLoader: () async => live,
+        wrappedService: wrapped,
+        membershipReader: membershipReader ?? (() async => null),
+      ),
     ),
   );
   await tester.pumpAndSettle();
@@ -226,6 +276,137 @@ void main() {
   });
 
   group('ToolsScreen widget', () {
+    test('only core Premium AI tools are eligible for golden outlines', () {
+      expect(defaultToolTiles.where((t) => t.hasPremiumActions).map((t) => t.id),
+          ['project_focus', 'tips_and_tricks', 'health_coach', 'food']);
+      expect(labsToolTile.hasPremiumActions, isFalse);
+    });
+
+    testWidgets('Premium outline follows the tile in featured, grid and search',
+        (tester) async {
+      final store = _memoryStore();
+      await store.saveOrder(['tips_and_tricks', 'habits']);
+      await _pumpTools(tester, store, membershipReader: () async => {'isUnlimited':false});
+      bool hasGold(String title) {
+        final boxes = tester.widgetList<Container>(find.ancestor(
+            of: find.text(title), matching: find.byType(Container)));
+        return boxes.any((box) {
+          final d = box.decoration;
+          return d is BoxDecoration && d.border is Border &&
+              (d.border as Border).top.color == premiumToolBorderColor &&
+              (d.border as Border).top.width == 1;
+        });
+      }
+      expect(hasGold('Tips and Tricks'), isTrue);
+      expect(hasGold('Habits'), isFalse);
+      await tester.scrollUntilVisible(find.text('Project Focus'), 300,
+          scrollable: _toolsScroll);
+      expect(hasGold('Project Focus'), isTrue);
+      await tester.scrollUntilVisible(find.text('Notes'), -200, scrollable: _toolsScroll);
+      expect(hasGold('Notes'), isFalse);
+      await tester.scrollUntilVisible(find.byKey(const ValueKey('tools_search')),
+          -400, scrollable: _toolsScroll);
+      await tester.enterText(find.byKey(const ValueKey('tools_search')), 'tips');
+      await tester.pumpAndSettle();
+      expect(hasGold('Tips and Tricks'), isTrue);
+    });
+
+    test('membership requires an explicit free verdict and no admin flag', () {
+      expect(isConfirmedFreeToolsMembership({'isUnlimited': false}), isTrue);
+      expect(isConfirmedFreeToolsMembership({'isUnlimited': false, 'isAdmin': false}), isTrue);
+      for (final response in <Map<String,dynamic>?>[
+        null, {}, {'isUnlimited': 'false'}, {'isUnlimited': true},
+        {'isUnlimited': false, 'isAdmin': true},
+        {'isUnlimited': false, 'isAdmin': 'true'},
+      ]) {
+        expect(isConfirmedFreeToolsMembership(response), isFalse);
+      }
+    });
+
+    testWidgets('no gold while checking, after upgrade, or on offline error', (tester) async {
+      final store = _memoryStore();
+      await store.saveOrder(['tips_and_tricks', 'habits']);
+      final pending = Completer<Map<String,dynamic>?>();
+      var reads = 0;
+      await _pumpTools(tester, store, membershipReader: () {
+        reads++;
+        if (reads == 1) return pending.future;
+        if (reads == 2) return Future.value({'isUnlimited': true});
+        return Future.error(StateError('offline'));
+      });
+      bool hasGold() => tester.widgetList<Container>(find.ancestor(
+        of: find.text('Tips and Tricks'), matching: find.byType(Container),
+      )).any((box) {
+        final decoration = box.decoration;
+        return decoration is BoxDecoration && decoration.border is Border &&
+            (decoration.border as Border).top.color == premiumToolBorderColor;
+      });
+      expect(hasGold(), isFalse);
+      pending.complete({'isUnlimited': false});
+      await tester.pumpAndSettle();
+      expect(hasGold(), isTrue);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(hasGold(), isFalse);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(hasGold(), isFalse);
+      expect(reads, 3);
+    });
+
+    for (final response in <Map<String,dynamic>?>[
+      {'isUnlimited': true}, {'isUnlimited': false, 'isAdmin': true}, null
+    ]) {
+      testWidgets('no gold in featured, grid or search for $response', (tester) async {
+        final store = _memoryStore();
+        await store.saveOrder(['tips_and_tricks', 'habits']);
+        await _pumpTools(tester, store, membershipReader: () async => response);
+        bool hasGold(String title) => tester.widgetList<Container>(find.ancestor(
+          of: find.text(title), matching: find.byType(Container),
+        )).any((box) {
+          final d = box.decoration;
+          return d is BoxDecoration && d.border is Border &&
+              (d.border as Border).top.color == premiumToolBorderColor;
+        });
+        expect(hasGold('Tips and Tricks'), isFalse);
+        await tester.scrollUntilVisible(find.text('Project Focus'), 300, scrollable: _toolsScroll);
+        expect(hasGold('Project Focus'), isFalse);
+        await tester.scrollUntilVisible(find.byKey(const ValueKey('tools_search')),
+            -400, scrollable: _toolsScroll);
+        await tester.enterText(find.byKey(const ValueKey('tools_search')), 'tips');
+        await tester.pumpAndSettle();
+        expect(hasGold('Tips and Tricks'), isFalse);
+      });
+    }
+
+    testWidgets('dark Tools buttons keep glass decoration without top rim', (tester) async {
+      final old = NotelColors.brightness;
+      NotelColors.setBrightness(Brightness.dark);
+      addTearDown(() => NotelColors.setBrightness(old));
+      await _pumpTools(tester, _memoryStore());
+      final tools = find.byType(ToolsScreen);
+      void noRim() {
+        final paints = tester.widgetList<CustomPaint>(find.descendant(
+          of: tools, matching: find.byType(CustomPaint),
+        ));
+        expect(paints.where((p) =>
+          p.foregroundPainter?.runtimeType.toString().contains('GlassRimPainter') ?? false,
+        ), isEmpty);
+      }
+      noRim();
+      final decorated = tester.widgetList<DecoratedBox>(find.descendant(
+        of: tools, matching: find.byType(DecoratedBox),
+      ));
+      expect(decorated.any((d) => d.decoration is BoxDecoration &&
+          (d.decoration as BoxDecoration).gradient is LinearGradient &&
+          ((d.decoration as BoxDecoration).gradient! as LinearGradient).colors.first ==
+            NotelGlass.fillTop), isTrue);
+      await tester.scrollUntilVisible(find.text('Notes'), 200, scrollable: _toolsScroll);
+      noRim();
+    });
+
     testWidgets('renders header, search, and all tiles', (tester) async {
       await _pumpTools(tester, _memoryStore());
       expect(find.text('Tools'), findsOneWidget);
@@ -292,16 +473,30 @@ void main() {
       }
     });
 
-    testWidgets('tapping Wrapped says it is coming soon and opens nothing',
+    testWidgets('Tools Wrapped checks readiness only when tapped',
         (tester) async {
-      await _pumpTools(tester, _memoryStore());
+      final wrapped = _FixtureWrapped(null);
+      await _pumpTools(tester, _memoryStore(), wrapped: wrapped);
+      expect(wrapped.reads, 0);
       await tester.tap(find.byKey(const ValueKey('tools_wrapped_entry')));
-      await tester.pump();
-      expect(find.text('Wrapped, your year in review, is coming soon.'),
-          findsOneWidget);
-      expect(find.byType(ToolsScreen), findsOneWidget);
-      await tester.pump(const Duration(seconds: 4));
       await tester.pumpAndSettle();
+      expect(wrapped.reads, 1);
+      expect(find.byKey(const ValueKey('wrappedNotReady')), findsOneWidget);
+      expect(find.byType(WrappedViewerScreen), findsNothing);
+    });
+
+    testWidgets('Tools Wrapped opens the saved deck when available',
+        (tester) async {
+      FlutterSecureStorage.setMockInitialValues(const {});
+      final wrapped = _FixtureWrapped(_readyWrapped);
+      await _pumpTools(tester, _memoryStore(), wrapped: wrapped);
+      await tester.tap(find.byKey(const ValueKey('tools_wrapped_entry')));
+      for (var frame = 0; frame < 20; frame++) {
+        await tester.pump(const Duration(milliseconds: 100));
+        if (find.byType(WrappedViewerScreen).evaluate().isNotEmpty) break;
+      }
+      expect(wrapped.reads, 1);
+      expect(find.byType(WrappedViewerScreen), findsOneWidget);
     });
 
     testWidgets('search filters the tools', (tester) async {

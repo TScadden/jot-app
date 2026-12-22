@@ -14,6 +14,8 @@ import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/data/health_history_queries.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/health_history_sync.dart';
+import 'package:tabs_lab/src/data/offline_sync.dart';
+import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/weekly_snapshot.dart';
 
@@ -40,6 +42,8 @@ class TodayVitals {
 
   /// Raw log count for today — 0 is real (native shows the raw count).
   final int logCountToday;
+  /// A failed fetch is not 0; consumers preserve a confirmed same-day count.
+  final bool logCountKnown;
 
   /// HC Grant Hardening §3.2 — wedge evidence from THIS load's own
   /// reads: a core read failed with a SecurityException while its
@@ -58,6 +62,7 @@ class TodayVitals {
     this.activeCalories,
     this.sleepMinutes,
     this.logCountToday = 0,
+    this.logCountKnown = true,
     this.coreReadWedged = false,
   });
 }
@@ -170,6 +175,80 @@ class HealthRepository {
     return out;
   }
 
+  final _homeDayReads = <
+      ({String date, String? owner, int generation}),
+      ({DateTime started, Future<HcReadOutcome<List<HrSample>>> result})>{};
+
+  ({DateTime started, Future<HcReadOutcome<List<HrSample>>> result}) _readHomeDay(
+      String date, String? owner, int generation) {
+    final key = (
+      date: date,
+      owner: owner?.trim().toLowerCase(),
+      generation: generation,
+    );
+    return _homeDayReads.putIfAbsent(key, () {
+      final started = DateTime.now();
+      final result = _hrOutcomeOrEmpty(date).whenComplete(() {
+        _homeDayReads.remove(key);
+      });
+      return (started: started, result: result);
+    });
+  }
+
+  int? peekTodayHeartSpikes(String date, String? owner) {
+    final email = owner?.trim().toLowerCase();
+    final heart = HeartDataCache.instance;
+    if (email == null || email.isEmpty || heart.ownerEmail != email) return null;
+    final day = heart.snapshot(date);
+    return day != null && day.samples.isNotEmpty ? day.spikesCard.spikeCount : null;
+  }
+
+  /// Only the ring's day, using the same series Heart actually paints.
+  /// A confirmed loss of access clears; incomplete reads do not erase a
+  /// displayed canonical value.
+  Future<({int? value, bool canonical})> readTodayHomeSpikes(
+      String date, String? owner) async {
+    final grants = await hc.probeGrantState();
+    if (grants.bridgeErrorCode != null && !grants.grantKnown) {
+      return (value: null, canonical: false);
+    }
+    if (!hcShouldAttemptRead(heartPermissions, _missingForGates(grants))) {
+      return (value: null, canonical: true);
+    }
+    final email = owner?.trim().toLowerCase();
+    final heartCache = HeartDataCache.instance;
+    if (email != null &&
+        heartCache.ownerEmail == email &&
+        !heartCache.isFresh(date)) {
+      final generation = heartCache.homeReadGeneration;
+      final ticket = _readHomeDay(date, email, generation);
+      final fresh = await ticket.result;
+      if (fresh.failedWithSecurityException) return (value: null, canonical: true);
+      if (fresh.errorCode == null && fresh.partialCode == null) {
+        heartCache.applyHomeRead(date, fresh.value, ticket.started,
+            owner: email, generation: generation);
+      }
+    }
+    final heart = peekTodayHeartSpikes(date, owner);
+    if (heart != null) return (value: heart, canonical: true);
+    if (email != null && email == _spikeOwner()?.trim().toLowerCase()) {
+      final fromStore = (await _heartSpikeCounts([date]))[date];
+      final latest = peekTodayHeartSpikes(date, owner) ?? fromStore;
+      if (latest != null) return (value: latest, canonical: true);
+    }
+    final outcome = await hc.readSpikeCountsWithOutcome(1);
+    if (outcome.failedWithSecurityException) return (value: null, canonical: true);
+    final latest = peekTodayHeartSpikes(date, owner);
+    if (latest != null) return (value: latest, canonical: true);
+    if (outcome.errorCode != null || outcome.partialCode != null) {
+      return (value: null, canonical: false);
+    }
+    return (
+      value: outcome.value.where((row) => row.date == date).firstOrNull?.count,
+      canonical: false,
+    );
+  }
+
   /// Fire-and-forget history capture after a successful connected
   /// load. Behind the sync's 6h throttle, unawaited, and never
   /// throws — home load latency and behavior are unchanged.
@@ -230,7 +309,8 @@ class HealthRepository {
         anySufficient: true);
     final sleepAttempt = hcShouldAttemptRead(sleepPermissions, missing);
     if (!hrAttempt && !calAttempt && !sleepAttempt) {
-      return TodayVitals(logCountToday: await logCountFuture);
+      final count = await logCountFuture;
+      return TodayVitals(logCountToday: count ?? 0, logCountKnown: count != null);
     }
 
     int? heartRate;
@@ -270,9 +350,12 @@ class HealthRepository {
       // two are single aggregate queries, so the overlap given up
       // is the two fast reads only; their own parallelism is
       // unchanged.
-      final hrOutcome = hrAttempt
-          ? await _hrOutcomeOrEmpty(today)
-          : HcReadOutcome<List<HrSample>>(value: const <HrSample>[]);
+      final heartGeneration = HeartDataCache.instance.homeReadGeneration;
+      final hrTicket =
+          hrAttempt ? _readHomeDay(today, sessionEmail, heartGeneration) : null;
+      final hrOutcome = hrTicket == null
+          ? HcReadOutcome<List<HrSample>>(value: const <HrSample>[])
+          : await hrTicket.result;
       final reads = await Future.wait<Object?>([
         calAttempt ? _caloriesOrNull(today) : Future<Object?>.value(null),
         sleepAttempt ? _sleepOrNull(today) : Future<Object?>.value(null),
@@ -303,11 +386,12 @@ class HealthRepository {
       // from the samples it held — Home showed HR 64 the same
       // morning the Heart cache stayed empty. The outcome travels
       // with its own read and cannot be dirtied by a sibling.
-      if (hrAttempt &&
+      if (hrTicket != null &&
           hrOutcome.errorCode == null &&
           hrOutcome.partialCode == null) {
         try {
-          HeartDataCache.instance.apply(today, hrSamples);
+          HeartDataCache.instance.applyHomeRead(today, hrSamples, hrTicket.started,
+              owner: sessionEmail, generation: heartGeneration);
         } catch (_) {
           // Cache write-through is an optimization; never fail vitals.
         }
@@ -363,11 +447,13 @@ class HealthRepository {
     } catch (_) {
       // Nulls stand — the UI shows "--".
     }
+    final count = await logCountFuture;
     final vitals = TodayVitals(
       heartRate: heartRate,
       activeCalories: activeCalories,
       sleepMinutes: sleepMinutes,
-      logCountToday: await logCountFuture,
+      logCountToday: count ?? 0,
+      logCountKnown: count != null,
       coreReadWedged: coreReadWedged,
     );
     // R70 WS1b — values are computed; capture history behind the
@@ -417,18 +503,38 @@ class HealthRepository {
     }
   }
 
-  /// Today's log count from the backend pull (0 on any failure —
-  /// the honest fallback the pre-Round-60 sequential code used).
-  Future<int> _todayLogCount() async {
+  /// Count only confirmed logs (or the last confirmed same-account list)
+  /// with the local durable outbox overlay. Null means the count is unknown.
+  Future<int?> _todayLogCount() async {
     try {
       final today = _dateStr(DateTime.now());
-      final entries = await backend.fetchLogEntries();
-      return entries
-          .where((t) =>
-              _dateStr(DateTime.fromMillisecondsSinceEpoch(t)) == today)
-          .length;
+      // A signed-out device has no authenticated log count. Do not start
+      // the credentials lock or touch account storage when no token exists.
+      if ((await backend.readToken())?.trim().isNotEmpty != true) return null;
+      final session = await backend.captureCoachActionSession();
+      if (session == null) return null;
+      final owner = session.owner;
+      final pull = await backend.fetchSyncPull();
+      if (await backend.captureCoachActionSession() != session) return null;
+      final raw = pull?['entries'];
+      final outbox = LogEntryOutbox.instance;
+      final canMerge = outbox.ownerEmail == owner.trim().toLowerCase() &&
+          outbox.isLoaded && outbox.hasPending;
+      if (raw is List && !canMerge) {
+        return OfflineSyncSnapshot.logTimestamps(raw)
+            .where((t) => _dateStr(DateTime.fromMillisecondsSinceEpoch(t)) == today).length;
+      }
+      final entries = raw is List
+          ? OfflineSyncSnapshot.decodeMorningScoreSources(raw, const []).entries
+          : await OfflineSyncSnapshot.instance.entries(owner: owner);
+      if (entries == null || await backend.captureCoachActionSession() != session) return null;
+      final merged = canMerge ? outbox.merge(entries) : entries;
+      final count = merged.where((e) => _dateStr(DateTime.fromMillisecondsSinceEpoch(e.timestamp)) == today).length;
+      final savedAt = OfflineSyncSnapshot.instance.savedAt;
+      if (raw is! List && count == 0 && (savedAt == null || _dateStr(savedAt) != today)) return null;
+      return count;
     } catch (_) {
-      return 0;
+      return null;
     }
   }
 
@@ -442,11 +548,42 @@ class HealthRepository {
   /// layer attempts (the union fails closed per metric). Logs/
   /// habits/manual-BP and the Morning Score (Daily Ranking
   /// entries) come from the backend when a session token exists.
-  /// Never throws.
+  /// Logs reports a failed pull to the card so it can keep its saved week.
   Future<WeeklySnapshotMetricData> loadSnapshot(SnapshotMetric metric) async {
     final window = sevenDayWindow();
     final dateStrs = [for (final w in window) w.dateStr];
     final labels = [for (final w in window) w.dayLabel];
+    // Logs is server data and never depends on Health Connect.
+    if (metric == SnapshotMetric.logs) {
+      final pull = await backend.fetchSyncPull();
+      final entries = pull?['entries'];
+      if (entries is! List) throw StateError('Logs sync unavailable');
+      return buildLogsMetric(
+          dateStrs, labels, OfflineSyncSnapshot.logTimestamps(entries));
+    }
+    if (metric == SnapshotMetric.habitCompletion) {
+      final habits = await backend.fetchHabitsOrNull();
+      if (habits == null) throw StateError('Habit sync unavailable');
+      return buildHabitsMetric(dateStrs, labels, habits, true);
+    }
+    if (metric == SnapshotMetric.morningScore) {
+      if (!await _loggedIn()) {
+        return buildMorningScoreMetric(dateStrs, labels, const {});
+      }
+      final pull = await backend.fetchSyncPull();
+      final entries = pull?['entries'];
+      final categories = pull?['categories'];
+      if (entries is! List || categories is! List) {
+        throw StateError('Morning Score sync unavailable');
+      }
+      final sources = OfflineSyncSnapshot.decodeMorningScoreSources(entries, categories);
+      return buildMorningScoreMetric(dateStrs, labels,
+          deriveFeelingByDay(sources.entries, sources.categories));
+    }
+    if (metric == SnapshotMetric.bloodPressure ||
+        metric == SnapshotMetric.calories) {
+      return loadHomeSnapshot(metric);
+    }
     final snapshot = await hc.probeAvailability();
     final missing = _missingForGates(snapshot);
     // The HC attempt verdict for THIS metric's load (BP decides
@@ -458,16 +595,10 @@ class HealthRepository {
           reportMetricPermissions[HistoryMetric.restingHr]!, missing),
       SnapshotMetric.hrSpikes =>
         hcShouldAttemptRead(heartPermissions, missing),
-      SnapshotMetric.calories => hcShouldAttemptRead(
-          vitalsCaloriesPermissions, missing,
-          anySufficient: true),
+      SnapshotMetric.calories => false, // handled above by exact total read
       _ => false,
     };
-    final hcOnly = metric != SnapshotMetric.logs &&
-        metric != SnapshotMetric.habitCompletion &&
-        metric != SnapshotMetric.bloodPressure &&
-        metric != SnapshotMetric.morningScore;
-    if (!hcAttempt && hcOnly) return emptyMetricData(metric);
+    if (!hcAttempt) return emptyMetricData(metric);
     // R70 WS1b — a snapshot load that attempts an HC metric also
     // feeds the history store (throttled, fire-and-forget; the
     // load below is fail-soft and never throws past its honest
@@ -491,10 +622,8 @@ class HealthRepository {
         case SnapshotMetric.hrSpikes:
           // R70 WS2 — spike counts come from the union (the store's
           // counts are the readSpikeCounts bridge rule, the same
-          // computation WS1's capture stores). A day with no count
-          // in the map renders 0 via the builder, exactly as the
-          // old per-day sample computation rendered a sampled day
-          // with no spikes.
+          // computation WS1's capture stores). Only an examined
+          // day can supply a zero; missing dates stay unknown.
           final union =
               await _snapshotUnion(HistoryMetric.spikes, dateStrs);
           // Founder, Dec 18 2026: Home's spikes must be the spikes
@@ -504,44 +633,98 @@ class HealthRepository {
             ...union.spikes,
             ...await _heartSpikeCounts(dateStrs),
           };
-          return buildSpikesMetric(dateStrs, labels, spikes);
+          return buildSpikesMetric(dateStrs, labels, spikes,
+              preserveUnknownDays: true);
         case SnapshotMetric.calories:
-          final union =
-              await _snapshotUnion(HistoryMetric.calories, dateStrs);
-          return buildCaloriesMetric(dateStrs, labels, union.calories);
         case SnapshotMetric.logs:
-          final entries =
-              await _loggedIn() ? await backend.fetchLogEntries() : <int>[];
-          return buildLogsMetric(dateStrs, labels, entries);
         case SnapshotMetric.habitCompletion:
-          final habits =
-              await _loggedIn() ? await backend.fetchHabits() : <HabitDto>[];
-          return buildHabitsMetric(dateStrs, labels, habits, true);
         case SnapshotMetric.bloodPressure:
-          final records = <BpRecord>[];
-          if (hcShouldAttemptRead(bloodPressurePermissions, missing)) {
-            records.addAll(await hc.readBloodPressure(7));
-          }
-          if (await _loggedIn()) records.addAll(await backend.fetchManualBpLogs());
-          return buildBpMetric(dateStrs, labels, records);
         case SnapshotMetric.morningScore:
-          // The Daily Ranking lives in the sync pull (a Quick Log
-          // entry), not Health Connect — logged out means the honest
-          // empty week, exactly like Logs with no session.
-          if (!await _loggedIn()) {
-            return buildMorningScoreMetric(dateStrs, labels, const {});
-          }
-          final entries = await backend.fetchLogEntryDtos();
-          final categories = await backend.fetchLogCategories();
-          return buildMorningScoreMetric(
-            dateStrs,
-            labels,
-            deriveFeelingByDay(entries, categories),
-          );
+          throw StateError('Metric is handled before the shared Health Connect probe');
       }
     } catch (_) {
       return emptyMetricData(metric);
     }
+  }
+
+  /// Home's explicit owner binds its persisted total-calorie and BP weeks.
+  Future<WeeklySnapshotMetricData> loadHomeSnapshot(
+      SnapshotMetric metric, {String? owner}) async {
+    if (metric == SnapshotMetric.calories) {
+      final window = sevenDayWindow();
+      final dates = [for (final day in window) day.dateStr];
+      final labels = [for (final day in window) day.dayLabel];
+      final store = OfflineSyncSnapshot.instance;
+      final ticket = store.beginSnapshotTotalCalories(owner);
+      Map<String, int>? cached() => store.peekSnapshotTotalCalories(owner, dates);
+      try {
+        final snapshot = await hc.probeAvailability();
+        if (!hcShouldAttemptRead(const {
+          'android.permission.health.READ_TOTAL_CALORIES_BURNED'
+        }, _missingForGates(snapshot))) {
+          return emptyMetricData(metric);
+        }
+        // Same total-energy aggregate as the exact Home ring.
+        // Today is capped at now by the native bridge, rather than
+        // including future BMR. Do not fall back to active calories.
+        final result = await hc.readTotalCaloriesHistoryWithOutcome(7)
+            .timeout(HealthConnectService.readTimeout);
+        if (result.errorCode != null || result.partialCode != null) {
+          final saved = cached();
+          return saved == null ? emptyMetricData(metric) :
+              buildCaloriesMetric(dates, labels, saved);
+        }
+        final values = <String, int>{
+          for (final row in result.value)
+            if (dates.contains(row.date) && row.kcal > 0) row.date: row.kcal,
+        };
+        if (ticket != null && !store.isSnapshotTotalCaloriesCurrent(owner, ticket)) {
+          return emptyMetricData(metric);
+        }
+        unawaited(store.saveSnapshotTotalCalories(owner, ticket, values, dates));
+        return buildCaloriesMetric(dates, labels, values);
+      } catch (_) {
+        final saved = cached();
+        return saved == null ? emptyMetricData(metric) :
+            buildCaloriesMetric(dates, labels, saved);
+      }
+    }
+    if (metric != SnapshotMetric.bloodPressure) return loadSnapshot(metric);
+    final store = OfflineSyncSnapshot.instance;
+    final ticket = store.beginSnapshotBloodPressure(owner);
+    final now = DateTime.now();
+    final window = sevenDayWindow();
+    Future<List<BpRecord>?> phone() async {
+      final snapshot = await hc.probeAvailability();
+      if (!hcShouldAttemptRead(bloodPressurePermissions, _missingForGates(snapshot))) {
+        return const [];
+      }
+      return hc.readConfirmedBloodPressure(7);
+    }
+    Future<List<BpRecord>?> manual() async {
+      if (!await _loggedIn()) return null;
+      return backend.fetchConfirmedManualBpLogs();
+    }
+    Future<List<BpRecord>?> safely(Future<List<BpRecord>?> Function() work) async {
+      try {
+        return await work().timeout(HealthConnectService.readTimeout);
+      } catch (_) {
+        return null;
+      }
+    }
+    final (hcRecords, manualRecords) = await (safely(phone), safely(manual)).wait;
+    final records = [...?hcRecords, ...?manualRecords];
+    if (hcRecords == null || manualRecords == null) {
+      // Keep an existing complete chart if one source briefly fails.
+      if (store.peekSnapshotBloodPressure(owner, now) != null || records.isEmpty) {
+        throw StateError('Full blood pressure refresh unavailable');
+      }
+      // Real partial readings may paint, but never overwrite the saved week.
+    } else {
+      unawaited(store.saveSnapshotBloodPressure(owner, ticket, records, now));
+    }
+    return buildBpMetric([for (final day in window) day.dateStr],
+        [for (final day in window) day.dayLabel], records);
   }
 
   /// PACKAGE WSNAP (Dec 9, 2026) — the coverage type each
@@ -561,7 +744,6 @@ class HealthRepository {
         SnapshotMetric.sleepHours => HistoryMetric.sleep,
         SnapshotMetric.restingHeartRate => HistoryMetric.restingHr,
         SnapshotMetric.hrSpikes => HistoryMetric.spikes,
-        SnapshotMetric.calories => HistoryMetric.calories,
         _ => null,
       };
 
@@ -645,11 +827,55 @@ class HealthRepository {
   /// metric is backend-sourced, the store is not warmed yet, or the
   /// store holds no value for this metric on any of the 7 days (so
   /// nothing here ever paints a fabricated week).
-  WeeklySnapshotMetricData? peekLocalSnapshot(SnapshotMetric metric) {
+  WeeklySnapshotMetricData? peekLocalSnapshot(SnapshotMetric metric,
+      {String? owner}) {
+    if (metric == SnapshotMetric.calories) {
+      final window = sevenDayWindow();
+      final dates = [for (final day in window) day.dateStr];
+      final labels = [for (final day in window) day.dayLabel];
+      final totals = OfflineSyncSnapshot.instance.peekSnapshotTotalCalories(owner, dates);
+      return totals == null ? null : buildCaloriesMetric(dates, labels, totals);
+    }
+    if (metric == SnapshotMetric.logs) {
+      final local = OfflineSyncSnapshot.instance.peekLogWeek(owner);
+      if (local == null) return null;
+      final window = sevenDayWindow();
+      return buildLogsMetric(
+        [for (final day in window) day.dateStr],
+        [for (final day in window) day.dayLabel],
+        local.timestamps,
+        lastSyncedAt: local.syncedAt,
+      );
+    }
+    if (metric == SnapshotMetric.habitCompletion ||
+        metric == SnapshotMetric.morningScore ||
+        metric == SnapshotMetric.bloodPressure) {
+      final local = OfflineSyncSnapshot.instance;
+      final window = sevenDayWindow();
+      final dates = [for (final day in window) day.dateStr];
+      final labels = [for (final day in window) day.dayLabel];
+      if (metric == SnapshotMetric.habitCompletion) {
+        final habits = local.peekSnapshotHabits(owner);
+        return habits == null ? null : buildHabitsMetric(dates, labels, habits, true);
+      }
+      if (metric == SnapshotMetric.bloodPressure) {
+        final records = local.peekSnapshotBloodPressure(owner, DateTime.now());
+        return records == null ? null : buildBpMetric(dates, labels, records);
+      }
+      final sources = local.peekSnapshotMorningScore(owner);
+      if (sources == null) return null;
+      return buildMorningScoreMetric(dates, labels,
+          deriveFeelingByDay(sources.entries, sources.categories));
+    }
     final hm = _historyMetricFor(metric);
     if (hm == null) return null;
     final store = historyQueries.store;
-    if (!store.isWarmed) return null;
+    final requestedOwner = owner?.trim().toLowerCase();
+    if (!store.isWarmed ||
+        (requestedOwner != null && requestedOwner.isNotEmpty &&
+            store.ownerStamp.email != requestedOwner)) {
+      return null;
+    }
     try {
       final window = sevenDayWindow();
       final dateStrs = [for (final w in window) w.dateStr];
@@ -676,7 +902,8 @@ class HealthRepository {
         HistoryMetric.sleep => buildSleepMetric(dateStrs, labels, values),
         HistoryMetric.restingHr =>
           buildRestingHrMetric(dateStrs, labels, values),
-        HistoryMetric.spikes => buildSpikesMetric(dateStrs, labels, values),
+        HistoryMetric.spikes => buildSpikesMetric(dateStrs, labels, values,
+            preserveUnknownDays: true),
         HistoryMetric.calories =>
           buildCaloriesMetric(dateStrs, labels, values),
         HistoryMetric.hrv => null,

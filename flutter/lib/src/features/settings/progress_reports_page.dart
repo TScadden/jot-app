@@ -63,6 +63,10 @@ import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 /// between the hourly card and New report if he keeps it).
 class ProgressReportsPage extends StatefulWidget {
   final SettingsProfileData profileData;
+
+  /// RevenueCat can grant iOS Premium before the next profile pull.
+  final bool revenueCatPremium;
+  final VoidCallback? onViewPremiumPlans;
   final TabsBackend backend;
   final SettingsStore store;
   final HealthConnectService? healthConnectService;
@@ -170,6 +174,8 @@ class ProgressReportsPage extends StatefulWidget {
     required this.profileData,
     required this.backend,
     required this.store,
+    this.revenueCatPremium = false,
+    this.onViewPremiumPlans,
     this.healthConnectService,
     this.notificationService,
     this.knowledgeStore,
@@ -203,6 +209,10 @@ const appointmentReminderId = 770002;
 
 class _ProgressReportsPageState extends State<ProgressReportsPage>
     with WidgetsBindingObserver {
+  // Display only; the API independently enforces the current entitlement.
+  bool get _canGenerateReports => widget.profileData.isUnlimited ||
+      widget.profileData.isAdmin || widget.revenueCatPremium;
+
   /// Unified range choice for "New report" (founder order):
   /// 7 days / 30 days / All Time / Custom. All Time is the
   /// DEFAULT selection.
@@ -530,7 +540,8 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
     // auto-start cannot proceed, the interrupted surface below
     // (R5-1–R5-3) is what renders instead.
     final interrupted = _service.interruptedEntry;
-    if (interrupted != null && !_service.autoRestoreAttempted) {
+    if (_canGenerateReports && interrupted != null &&
+        !_service.autoRestoreAttempted) {
       unawaited(
           _service.autoRestoreInterrupted(_buildRun(interrupted.request)));
     }
@@ -735,7 +746,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
   /// returns to OFF when the generation completes — the
   /// authorization is per-generation and never sticky.
   Future<void> _generate({bool? labsOverride}) async {
-    if (_service.isGenerating) return;
+    if (!_canGenerateReports || _service.isGenerating) return;
     final includeLabs = labsOverride ?? _includeLabs;
     setState(() => _labsOutcomeStatus = null);
     DateTime? rangeStart;
@@ -1648,6 +1659,30 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
   }
 
   Widget _newReportCard(bool generating) {
+    if (!_canGenerateReports && !generating) {
+      return _card([
+        _sectionLabel('New report'),
+        const SizedBox(height: 8),
+        Text('Progress reports require Tabs Premium',
+            key: const Key('progress_premium_gate'),
+            style: TextStyle(color: NotelColors.textPrimary,
+                fontSize: 16, fontWeight: FontWeight.w700)),
+        const SizedBox(height: 6),
+        Text('Generate AI insights from your health data with Premium. '
+            'Your saved reports are still available.',
+            style: TextStyle(color: NotelColors.textSecondary, fontSize: 13)),
+        if (widget.onViewPremiumPlans != null) ...[
+          const SizedBox(height: 12),
+          SizedBox(width: double.infinity, height: 48,
+            child: FilledButton(
+              key: const Key('progress_premium_plans'),
+              onPressed: widget.onViewPremiumPlans,
+              child: const Text('View Premium plans'),
+            ),
+          ),
+        ],
+      ]);
+    }
     final hasAnyLogs = _entries.isNotEmpty;
     final customReady =
         _rangeChoice != _RangeChoice.custom || _customStart != null;

@@ -23,9 +23,14 @@ import androidx.health.connect.client.records.HeightRecord
 import androidx.health.connect.client.records.OxygenSaturationRecord
 import androidx.health.connect.client.records.PowerRecord
 import androidx.health.connect.client.records.Record
+import androidx.health.connect.client.records.metadata.DataOrigin
+import kotlin.reflect.KClass
 import androidx.health.connect.client.records.RespiratoryRateRecord
 import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.DistanceRecord
+import androidx.health.connect.client.records.ExerciseRoute
+import androidx.health.connect.client.records.ExerciseRouteResult
+import androidx.health.connect.client.records.ElevationGainedRecord
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
@@ -51,6 +56,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -152,12 +158,24 @@ fun computeEnrichmentFromRecords(
     endMs: Long,
     hrSamples: List<HrSamplePoint>,
     totalCalories: List<CalorieRecordSpan>,
-    activeCalories: List<CalorieRecordSpan>
+    activeCalories: List<CalorieRecordSpan>,
+    hrSamplesSorted: Boolean = false
 ): EnrichmentResult {
     var hrSum = 0L
     var hrCount = 0
     var hrMax: Int? = null
-    for (sample in hrSamples) {
+    var index = 0
+    if (hrSamplesSorted) {
+        var upper = hrSamples.size
+        while (index < upper) {
+            val middle = (index + upper) ushr 1
+            if (hrSamples[middle].timeMs < startMs) index = middle + 1
+            else upper = middle
+        }
+    }
+    while (index < hrSamples.size) {
+        val sample = hrSamples[index++]
+        if (hrSamplesSorted && sample.timeMs >= endMs) break
         if (sample.timeMs >= startMs && sample.timeMs < endMs) {
             hrSum += sample.bpm
             hrCount++
@@ -200,6 +218,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
 
     companion object {
         private val captureClaims = HealthCaptureClaims()
+        private val workoutRefreshClaims = HealthCaptureClaims()
         const val HC_CHANNEL = "com.notel.notel.playground.flutter/health_connect"
         const val HC_PROVIDER_PACKAGE = "com.google.android.apps.healthdata"
         // Must stay in sync with DailyScoreBackgroundScheduler.uniqueName
@@ -242,6 +261,14 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         /// semantics of the old `pendingResult == null` early return.
         fun deliverPermissionResult(granted: Set<String>) {
             pendingPermissionPlugin?.onPermissionResult(granted)
+        }
+
+        @Volatile
+        var activityRouteLauncher: ActivityResultLauncher<String>? = null
+        private var pendingRoutePlugin: HealthConnectBridgePlugin? = null
+
+        fun deliverRouteResult(owner: Activity, route: ExerciseRoute?) {
+            pendingRoutePlugin?.onExerciseRouteResult(owner, route)
         }
 
         // ── Refresh keep-alive tap bridge (Oct 20, 2026) ─────────
@@ -323,7 +350,9 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         // engine scope is cancelled and every in-flight read with it.
         engineScope.cancel()
         captureClaims.detach(this)
+        workoutRefreshClaims.detach(this)
         releasePendingPermissionResult()
+        clearRouteRequest()
     }
 
     override fun onAttachedToActivity(binding: ActivityPluginBinding) {
@@ -331,6 +360,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     }
 
     override fun onDetachedFromActivityForConfigChanges() {
+        clearRouteRequest()
         activity = null
     }
 
@@ -339,6 +369,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     }
 
     override fun onDetachedFromActivity() {
+        clearRouteRequest()
         activity = null
     }
 
@@ -369,6 +400,11 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
+            "acquireWorkoutRefreshClaim" -> workoutRefreshClaims.acquire(this) { result.success(it) }
+            "releaseWorkoutRefreshClaim" -> {
+                (call.arguments as? Number)?.let { workoutRefreshClaims.release(this, it.toLong()) }
+                result.success(null)
+            }
             "acquireHealthCaptureClaim" -> captureClaims.acquire(this) { result.success(it) }
             "releaseHealthCaptureClaim" -> {
                 (call.arguments as? Number)?.let { captureClaims.release(this, it.toLong()) }
@@ -387,13 +423,27 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
             "getDailyScoreWorkState" -> getDailyScoreWorkState(result)
             "isAvailable" -> checkAvailability(result)
             "requestPermissions" -> requestHcPermissions(result)
+            "requestWorkoutPermissions" -> {
+                if (activity == null) {
+                    result.error("NO_ACTIVITY", "Open Tabs to connect workouts.", null)
+                } else {
+                    requestHcPermissions(result, setOf(
+                        HealthPermission.getReadPermission(ExerciseSessionRecord::class),
+                        HealthPermission.getReadPermission(DistanceRecord::class),
+                        HealthPermission.getReadPermission(ElevationGainedRecord::class),
+                    ))
+                }
+            }
+            "readExerciseRoute" -> readExerciseRoute(call.argument<String>("recordId"), result)
             "cancelRequest" -> cancelPendingRequest(result)
             "getGrantedPermissions" -> getGrantedPermissions(result)
             "probeReadAccess" -> probeReadAccess(result)
+            "readRecentTrackerEvidence" -> readRecentTrackerEvidence(call.argument<String>("source"), result)
             "openHealthConnectSettings" -> openSettings(result)
             // Round 13: typed Health Connect reads.
             "readHeartRateSamples" -> readHeartRateSamples(call.argument<String>("dateStr"), result)
             "readActiveCalories" -> readActiveCalories(call.argument<String>("dateStr"), result)
+            "readTotalCalories" -> readTotalCalories(call.argument<String>("dateStr"), result)
             "readSleepMinutes" -> readSleepMinutes(call.argument<String>("dateStr"), result)
             "readSleepStages" -> readSleepStages(call.argument<String>("dateStr"), result)
             "readRestingHeartRate" -> readRestingHeartRate(call.argument<String>("dateStr"), result)
@@ -566,7 +616,10 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         }
     }
 
-    private fun requestHcPermissions(result: MethodChannel.Result) {
+    private fun requestHcPermissions(
+        result: MethodChannel.Result,
+        permissions: Set<String> = hcPermissions
+    ) {
         val now = SystemClock.elapsedRealtime()
         val pending = pendingResult
         if (pending != null) {
@@ -597,7 +650,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         // Round 12b: never launch with an empty set — Health Connect closes
         // immediately with an empty result, which is indistinguishable from a
         // user deny. Fail visibly instead.
-        if (hcPermissions.isEmpty()) {
+        if (permissions.isEmpty()) {
             result.error(
                 "EMPTY_PERMISSION_SET",
                 "No Health Connect permissions configured to request.",
@@ -623,11 +676,99 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         pendingSince = now
         claimPendingPermissionResult()
         try {
-            launcher.launch(hcPermissions)
+            launcher.launch(permissions)
         } catch (e: Exception) {
             pendingResult = null
             releasePendingPermissionResult()
             result.error("LAUNCH_FAILED", e.message, null)
+        }
+    }
+
+    private data class PendingRoute(val owner: Activity, val result: MethodChannel.Result)
+    private var pendingRoute: PendingRoute? = null
+
+    private fun clearRouteRequest() {
+        val pending = pendingRoute
+        pendingRoute = null
+        if (pendingRoutePlugin === this) pendingRoutePlugin = null
+        pending?.result?.success(null)
+    }
+
+    private fun onExerciseRouteResult(owner: Activity, route: ExerciseRoute?) {
+        val pending = pendingRoute ?: return
+        if (owner !== pending.owner) return
+        pendingRoute = null
+        if (pendingRoutePlugin === this) pendingRoutePlugin = null
+        finishRoute(owner, route, pending.result)
+    }
+
+    private fun finishRoute(
+        owner: Activity,
+        route: ExerciseRoute?,
+        result: MethodChannel.Result
+    ) {
+        engineScope.launch {
+            val points = withContext(Dispatchers.Default) {
+                val locations = route?.route.orEmpty()
+                    .asSequence()
+                    .filter { it.latitude in -90.0..90.0 && it.longitude in -180.0..180.0 }
+                    .sortedBy { it.time }
+                    .toList()
+                val count = minOf(512, locations.size)
+                if (count < 2) null else (0 until count).map { index ->
+                    val location = locations[index.toLong().times(locations.lastIndex)
+                        .div(count - 1).toInt()]
+                    listOf(location.latitude, location.longitude)
+                }
+            }
+            result.success(if (activity === owner) points else null)
+        }
+    }
+
+    /// Invoked only by an explicit tap on the selected activity's detail.
+    /// Third-party routes needing consent use the OS one-time contract, not
+    /// a persistent grant or a background location read.
+    private fun readExerciseRoute(recordId: String?, result: MethodChannel.Result) {
+        val owner = activity
+        if (recordId.isNullOrBlank() || owner == null || !owner.hasWindowFocus() ||
+            pendingRoutePlugin != null
+        ) {
+            result.success(null)
+            return
+        }
+        val client = hcClientOrError(result) ?: return
+        engineScope.launch {
+            try {
+                val granted = client.permissionController.getGrantedPermissions()
+                if (!granted.contains(HealthPermission.getReadPermission(ExerciseSessionRecord::class))) {
+                    result.success(null)
+                    return@launch
+                }
+                val session = client.readRecord(ExerciseSessionRecord::class, recordId).record
+                if (activity !== owner || !owner.hasWindowFocus()) {
+                    result.success(null)
+                    return@launch
+                }
+                when (val route = session.exerciseRouteResult) {
+                    is ExerciseRouteResult.Data -> finishRoute(owner, route.exerciseRoute, result)
+                    is ExerciseRouteResult.ConsentRequired -> {
+                        val launcher = activityRouteLauncher
+                        if (launcher == null || pendingRoutePlugin != null) {
+                            result.success(null)
+                            return@launch
+                        }
+                        pendingRoute = PendingRoute(owner, result)
+                        pendingRoutePlugin = this@HealthConnectBridgePlugin
+                        launcher.launch(recordId)
+                    }
+                    else -> result.success(null)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (pendingRoute?.result === result) clearRouteRequest()
+                else result.success(null)
+            }
         }
     }
 
@@ -816,7 +957,9 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     ///   aggregate values never substitute for samples.
     private fun readHeartRateSamples(dateStr: String?, result: MethodChannel.Result) {
         val client = hcClientOrError(result) ?: return
-        engineScope.launch {
+        // Pagination, grouping and channel encoding can process many samples.
+        // Keep it off the Android UI thread; MethodChannel.Result is thread-safe.
+        engineScope.launch(Dispatchers.Default) {
             val (dayStart, dayEnd) = dayRange(dateStr)
             val records = mutableListOf<HeartRateRecord>()
             val chunkErrors = mutableListOf<String>()
@@ -866,6 +1009,8 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                         pageToken = response.pageToken
                         pages++
                     } while (pageToken != null)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (e: Exception) {
                     chunkErrors.add(hcErrorDetails(e))
                 }
@@ -882,6 +1027,8 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                         )
                     )
                     "aggregate probe: OK"
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (e2: Exception) {
                     "aggregate probe: failed (${hcErrorDetails(e2)})"
                 }
@@ -921,6 +1068,68 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                         "partialError" to chunkErrors.first()
                     )
                 )
+            }
+        }
+    }
+
+    // A real, recent, readable record from this writer is evidence of
+    // data availability, not of complete import or all permissions.
+    // Only a small status string leaves native; no values or identifiers.
+    private fun readRecentTrackerEvidence(source: String?, result: MethodChannel.Result) {
+        val origins = when (source) {
+            "phone" -> emptySet()
+            "oura" -> setOf(DataOrigin("com.ouraring.oura"))
+            "googleHealth" -> setOf(DataOrigin("com.fitbit.FitbitMobile"))
+            "garmin" -> setOf(DataOrigin("com.garmin.android.apps.connectmobile"))
+            "galaxy" -> setOf(DataOrigin("com.sec.android.app.shealth"))
+            else -> {
+                result.success("unverified")
+                return
+            }
+        }
+        val client = hcClientOrError(result) ?: return
+        engineScope.launch {
+            try {
+                val granted = client.permissionController.getGrantedPermissions()
+                val end = Instant.now()
+                val window = TimeRangeFilter.between(end.minusSeconds(7 * 86_400L), end)
+                var attempted = false
+                var failed = false
+                suspend fun <T : Record> found(type: KClass<T>): Boolean {
+                    if (HealthPermission.getReadPermission(type) !in granted) return false
+                    attempted = true
+                    return try {
+                        client.readRecords(
+                            ReadRecordsRequest(
+                                recordType = type,
+                                timeRangeFilter = window,
+                                dataOriginFilter = origins,
+                                pageSize = 1
+                            )
+                        ).records.isNotEmpty()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        failed = true
+                        false
+                    }
+                }
+                val detected = found(StepsRecord::class) ||
+                    found(SleepSessionRecord::class) ||
+                    found(HeartRateRecord::class) ||
+                    found(RestingHeartRateRecord::class) ||
+                    found(ActiveCaloriesBurnedRecord::class) ||
+                    found(HeartRateVariabilityRmssdRecord::class) ||
+                    found(BloodPressureRecord::class)
+                result.success(when {
+                    detected -> "detected"
+                    attempted && !failed -> "noData"
+                    else -> "unverified"
+                })
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                result.success("unverified")
             }
         }
     }
@@ -981,6 +1190,32 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                 result.success(active ?: total)
             } catch (e: Exception) {
                 result.error("CALORIES_READ_FAILED", "Could not read active calories.", hcErrorDetails(e))
+            }
+        }
+    }
+
+    // Home's calorie ring shows total energy burned, not active energy.
+    // Aggregate only this metric, with only its own read permission.
+    private fun readTotalCalories(dateStr: String?, result: MethodChannel.Result) {
+        val client = hcClientOrError(result) ?: return
+        engineScope.launch {
+            try {
+                val (dayStart, dayEnd) = dayRange(dateStr)
+                val (start, end) = LiveDayWindow.capAtNow(dayStart, dayEnd, Instant.now())
+                if (!end.isAfter(start)) {
+                    result.success(null)
+                    return@launch
+                }
+                val metric = TotalCaloriesBurnedRecord.ENERGY_TOTAL
+                val response = client.aggregate(
+                    AggregateRequest(
+                        metrics = setOf(metric),
+                        timeRangeFilter = TimeRangeFilter.between(start, end)
+                    )
+                )
+                result.success(response[metric]?.inKilocalories?.toInt())
+            } catch (e: Exception) {
+                result.error("TOTAL_CALORIES_READ_FAILED", "Could not read total calories.", hcErrorDetails(e))
             }
         }
     }
@@ -1439,6 +1674,26 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         }
     }
 
+    private data class RunMetrics(val distanceMeters: Double?, val elevationGainM: Double?)
+
+    /// Exercise laps are explicitly part of the session. Use their distance
+    /// only when they span the session without overlaps or substantial gaps.
+    private fun completeLapDistance(session: ExerciseSessionRecord): Double? {
+        val laps = session.laps.sortedBy { it.startTime }
+        if (laps.isEmpty()) return null
+        var cursor = session.startTime
+        var total = 0.0
+        for (lap in laps) {
+            val distance = lap.length?.inMeters ?: return null
+            if (!distance.isFinite() || distance <= 0 ||
+                lap.startTime != cursor || !lap.endTime.isAfter(lap.startTime)
+            ) return null
+            total += distance
+            cursor = lap.endTime
+        }
+        return total.takeIf { cursor == session.endTime && it.isFinite() && it > 0 }
+    }
+
     /// Rich exercise sessions over [tomorrowStart - days,
     /// tomorrowStart) — the workout-sync sibling of
     /// [readExerciseSessions] (WORKOUT SYNC package, NATIVE.md §5).
@@ -1507,20 +1762,24 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     /// Dart shape (success): [{startMs, endMs, exerciseType, title,
     /// notes, hcId, clientRecordId, clientRecordVersion, dataOrigin,
     /// lastModifiedMs, recordingMethod, startZoneOffsetSec,
-    /// endZoneOffsetSec, kcalActive, kcalTotal, hrAvg, hrMax}]
+    /// endZoneOffsetSec, kcalActive, kcalTotal, hrAvg, hrMax,
+    /// distanceMeters, elevationGainM}]
     /// sorted ascending by startMs, ALL keys always present
     /// (null = data absent). Partial: {items: [...same maps...],
     /// partialError}.
     private fun readExerciseSessionsRich(days: Int?, result: MethodChannel.Result) {
         val client = hcClientOrError(result) ?: return
         val n = (days ?: 30).coerceIn(1, 400)
-        engineScope.launch {
+        // Binder reads, geometry and channel response encoding stay off Android's main thread.
+        engineScope.launch(Dispatchers.IO) {
             try {
                 val zone = ZoneId.systemDefault()
                 val (start, end) = trailingCalendarWindow(LocalDate.now(zone), n, zone)
                 val records = mutableListOf<ExerciseSessionRecord>()
                 var chunkEnd = end
-                while (chunkEnd.isAfter(start)) {
+                var pages = 0
+                val complete = withTimeoutOrNull(if (n <= 28) 15_000L else 40_000L) {
+                    while (chunkEnd.isAfter(start)) {
                     val chunkStart = maxOf(start, chunkEnd.minus(31, ChronoUnit.DAYS))
                     var pageToken: String? = null
                     do {
@@ -1531,14 +1790,24 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                                 pageToken = pageToken
                             )
                         )
+                        if (++pages > 120) return@withTimeoutOrNull false
                         records.addAll(response.records)
                         pageToken = response.pageToken
                     } while (pageToken != null)
                     chunkEnd = chunkStart
+                    }
+                    true
+                }
+                if (complete != true) {
+                    result.error("EXERCISE_SESSIONS_RICH_DEADLINE",
+                        "Could not finish reading exercise sessions.", null)
+                    return@launch
                 }
                 // nonMock BEFORE enrichment: never spend record
                 // reads on mock sessions.
-                val sessions = nonMock(records).sortedBy { it.startTime }
+                val sessions = withContext(Dispatchers.Default) {
+                    nonMock(records).sortedBy { it.startTime }
+                }
                 if (sessions.isEmpty()) {
                     result.success(emptyList<Map<String, Any?>>())
                     return@launch
@@ -1549,7 +1818,8 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                 // from nothing else.
                 var partialError: String? = null
                 val granted: Set<String> = try {
-                    client.permissionController.getGrantedPermissions()
+                    withTimeoutOrNull(4_000L) { client.permissionController.getGrantedPermissions() }
+                        ?: throw IllegalStateException("WORKOUT_GRANT_DEADLINE")
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -1559,6 +1829,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                     partialError = hcErrorDetails(e)
                     emptySet()
                 }
+                val workoutGrantsKnown = partialError == null
                 val includeHr = granted.contains(
                     HealthPermission.getReadPermission(HeartRateRecord::class)
                 )
@@ -1574,7 +1845,8 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                 // computeEnrichmentFromRecords (see header). Each
                 // type is gated by its own snapshot grant, read in
                 // its own try/catch, and fails independently.
-                val deadlineMs = SystemClock.elapsedRealtime() + 240_000L
+                val deadlineMs = SystemClock.elapsedRealtime() +
+                    (if (n <= 28) 8_000L else 30_000L)
                 var deadlineBreached = false
                 suspend fun deadlineHit(): Boolean {
                     if (deadlineBreached) return true
@@ -1595,18 +1867,42 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                 }
 
                 val spanStart = sessions.first().startTime
-                val spanEnd = sessions.last().endTime
+                val spanEnd = sessions.maxOf { it.endTime }
                 val spanValid = spanEnd.isAfter(spanStart)
 
                 // Heart-rate samples ONCE over the span, flattened
-                // to (timeMs, bpm) and sorted by time. A deadline
-                // breach keeps the samples read so far; a read
-                // failure discards the type entirely (nulls for
-                // every window) and sets the partial envelope.
+                // to (timeMs, bpm) and sorted by time. A deadline or failed
+                // type read discards only that type; partial spans must not
+                // look like complete per-workout metrics.
+                // Keep only samples in the union of real workout windows.
+                // This bounds working memory by exercise time, not by 400
+                // days of all-day wear, without changing per-window mean/max.
+                val workoutWindows = mutableListOf<Pair<Long, Long>>()
+                for (session in sessions) {
+                    val lo = session.startTime.toEpochMilli()
+                    val hi = session.endTime.toEpochMilli()
+                    val tail = workoutWindows.lastOrNull()
+                    if (tail != null && lo <= tail.second) {
+                        workoutWindows[workoutWindows.lastIndex] = tail.first to maxOf(hi, tail.second)
+                    } else if (hi > lo) {
+                        workoutWindows.add(lo to hi)
+                    }
+                }
+                fun duringWorkout(ms: Long): Boolean {
+                    var lo = 0
+                    var hi = workoutWindows.size
+                    while (lo < hi) {
+                        val mid = (lo + hi) ushr 1
+                        if (workoutWindows[mid].second <= ms) lo = mid + 1
+                        else hi = mid
+                    }
+                    return lo < workoutWindows.size && workoutWindows[lo].first <= ms
+                }
+
                 val hrSamples: List<HrSamplePoint> =
                     if (includeHr && spanValid) {
                         try {
-                            val recs = mutableListOf<HeartRateRecord>()
+                            val samples = mutableListOf<HrSamplePoint>()
                             var chunkStart = spanStart
                             while (chunkStart.isBefore(spanEnd) &&
                                 !deadlineHit()
@@ -1617,7 +1913,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                                 )
                                 var pageToken: String? = null
                                 do {
-                                    val response = client.readRecords(
+                                    val response = withTimeoutOrNull(5_000L) { client.readRecords(
                                         ReadRecordsRequest(
                                             recordType =
                                                 HeartRateRecord::class,
@@ -1627,22 +1923,22 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                                                 ),
                                             pageToken = pageToken
                                         )
-                                    )
-                                    recs.addAll(response.records)
+                                    ) } ?: throw IllegalStateException("WORKOUT_METRICS_READ_DEADLINE")
+                                    for (record in nonMock(response.records)) {
+                                        for (sample in record.samples) {
+                                            val ms = sample.time.toEpochMilli()
+                                            if (duringWorkout(ms)) {
+                                                samples.add(HrSamplePoint(ms, sample.beatsPerMinute.toInt()))
+                                            }
+                                        }
+                                    }
                                     pageToken = response.pageToken
                                 } while (pageToken != null && !deadlineHit())
                                 chunkStart = chunkEnd
                             }
-                            nonMock(recs)
-                                .flatMap { record ->
-                                    record.samples.map { sample ->
-                                        HrSamplePoint(
-                                            sample.time.toEpochMilli(),
-                                            sample.beatsPerMinute.toInt()
-                                        )
-                                    }
-                                }
-                                .sortedBy { it.timeMs }
+                            if (deadlineHit()) throw IllegalStateException("WORKOUT_METRICS_DEADLINE")
+                            samples.sortBy { it.timeMs }
+                            samples
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -1673,7 +1969,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                                 )
                                 var pageToken: String? = null
                                 do {
-                                    val response = client.readRecords(
+                                    val response = withTimeoutOrNull(5_000L) { client.readRecords(
                                         ReadRecordsRequest(
                                             recordType =
                                                 TotalCaloriesBurnedRecord::class,
@@ -1683,12 +1979,13 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                                                 ),
                                             pageToken = pageToken
                                         )
-                                    )
+                                    ) } ?: throw IllegalStateException("WORKOUT_METRICS_READ_DEADLINE")
                                     recs.addAll(response.records)
                                     pageToken = response.pageToken
                                 } while (pageToken != null && !deadlineHit())
                                 chunkStart = chunkEnd
                             }
+                            if (deadlineHit()) throw IllegalStateException("WORKOUT_METRICS_DEADLINE")
                             nonMock(recs).map { record ->
                                 CalorieRecordSpan(
                                     record.startTime.toEpochMilli(),
@@ -1726,7 +2023,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                                 )
                                 var pageToken: String? = null
                                 do {
-                                    val response = client.readRecords(
+                                    val response = withTimeoutOrNull(5_000L) { client.readRecords(
                                         ReadRecordsRequest(
                                             recordType =
                                                 ActiveCaloriesBurnedRecord::class,
@@ -1736,12 +2033,13 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                                                 ),
                                             pageToken = pageToken
                                         )
-                                    )
+                                    ) } ?: throw IllegalStateException("WORKOUT_METRICS_READ_DEADLINE")
                                     recs.addAll(response.records)
                                     pageToken = response.pageToken
                                 } while (pageToken != null && !deadlineHit())
                                 chunkStart = chunkEnd
                             }
+                            if (deadlineHit()) throw IllegalStateException("WORKOUT_METRICS_DEADLINE")
                             nonMock(recs).map { record ->
                                 CalorieRecordSpan(
                                     record.startTime.toEpochMilli(),
@@ -1765,22 +2063,95 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                 // calls inside it); identical windows share one
                 // computed result.
                 val noEnrichment = EnrichmentResult(null, null, null, null)
-                val enrichmentByWindow =
-                    mutableMapOf<Pair<Instant, Instant>, EnrichmentResult>()
-                for (session in sessions) {
-                    val window = session.startTime to session.endTime
-                    if (enrichmentByWindow.containsKey(window)) continue
-                    enrichmentByWindow[window] =
-                        computeEnrichmentFromRecords(
+                val enrichmentByWindow = withContext(Dispatchers.Default) {
+                    val computed = mutableMapOf<Pair<Instant, Instant>, EnrichmentResult>()
+                    for (session in sessions) {
+                        val window = session.startTime to session.endTime
+                        if (computed.containsKey(window)) continue
+                        computed[window] = computeEnrichmentFromRecords(
                             startMs = session.startTime.toEpochMilli(),
                             endMs = session.endTime.toEpochMilli(),
                             hrSamples = hrSamples,
                             totalCalories = totalCalorieSpans,
-                            activeCalories = activeCalorieSpans
+                            activeCalories = activeCalorieSpans,
+                            hrSamplesSorted = true
                         )
+                    }
+                    computed
                 }
 
+                // Only Runs-supported types. Same-source time-window reads
+                // avoid adding a different device's workouts on top of this
+                // session. No route is read here, even when route access exists.
+                val runTypes = setOf(56, 57, 79)
+                val recentRunSessions = sessions.asReversed().asSequence()
+                    .filter { it.exerciseType in runTypes }
+                    .take(if (n <= 28) 45 else 120).toList()
+                val distanceGranted = granted.contains(
+                    HealthPermission.getReadPermission(DistanceRecord::class)
+                )
+                val elevationGranted = granted.contains(
+                    HealthPermission.getReadPermission(ElevationGainedRecord::class)
+                )
+                val runMetrics = mutableMapOf<String, RunMetrics>()
+                val distanceStatus = mutableMapOf<String, String>()
+                for (session in sessions) {
+                    if (session.exerciseType !in runTypes) continue
+                    val lapDistance = completeLapDistance(session)
+                    if (lapDistance != null) {
+                        runMetrics[session.metadata.id] = RunMetrics(lapDistance, null)
+                    } else {
+                        distanceStatus[session.metadata.id] = when {
+                            !workoutGrantsKnown -> "readFailed"
+                            !distanceGranted -> "notShared"
+                            else -> "pending"
+                        }
+                    }
+                }
+                val completedRunMetrics = withTimeoutOrNull(if (n <= 28) 6_000L else 12_000L) {
+                    for (session in recentRunSessions) {
+                        val lapDistance = runMetrics[session.metadata.id]?.distanceMeters
+                        val aggregateMetrics = buildSet<AggregateMetric<*>> {
+                            if (distanceGranted && lapDistance == null) add(DistanceRecord.DISTANCE_TOTAL)
+                            if (elevationGranted) add(ElevationGainedRecord.ELEVATION_GAINED_TOTAL)
+                        }
+                        if (aggregateMetrics.isEmpty() || !session.endTime.isAfter(session.startTime)) {
+                            continue
+                        }
+                        try {
+                            val rows = client.aggregate(AggregateRequest(
+                                metrics = aggregateMetrics,
+                                timeRangeFilter = TimeRangeFilter.between(
+                                    session.startTime, session.endTime
+                                ),
+                                dataOriginFilter = setOf(session.metadata.dataOrigin)
+                            ))
+                            val distance = rows[DistanceRecord.DISTANCE_TOTAL]?.inMeters
+                                ?.takeIf { it.isFinite() && it > 0 }
+                            val elevation = rows[ElevationGainedRecord.ELEVATION_GAINED_TOTAL]?.inMeters
+                                ?.takeIf { it.isFinite() && it >= 0 }
+                            runMetrics[session.metadata.id] = RunMetrics(lapDistance ?: distance, elevation)
+                            if (distanceGranted && lapDistance == null) {
+                                if (distance == null) distanceStatus[session.metadata.id] = "notRecorded"
+                                else distanceStatus.remove(session.metadata.id)
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // No provider diagnostics or workout identifiers here.
+                            partialError = partialError ?: "RUN_METRICS_UNAVAILABLE"
+                            if (distanceGranted && lapDistance == null) {
+                                distanceStatus[session.metadata.id] = "readFailed"
+                            }
+                        }
+                    }
+                    true
+                }
+                if (completedRunMetrics == null) {
+                    partialError = partialError ?: "RUN_METRICS_DEADLINE"
+                }
                 val items = sessions.map { session ->
+                    val run = runMetrics[session.metadata.id]
                     val enrichment = enrichmentByWindow[
                         session.startTime to session.endTime
                     ] ?: noEnrichment
@@ -1801,7 +2172,10 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                         "kcalActive" to enrichment.kcalActive,
                         "kcalTotal" to enrichment.kcalTotal,
                         "hrAvg" to enrichment.hrAvg,
-                        "hrMax" to enrichment.hrMax
+                        "hrMax" to enrichment.hrMax,
+                        "distanceMeters" to run?.distanceMeters,
+                        "distanceStatus" to distanceStatus[session.metadata.id],
+                        "elevationGainM" to run?.elevationGainM
                     )
                 }
                 val partial = partialError
@@ -2167,13 +2541,8 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     ///   because HC exposes no stage aggregate; no intraday
     ///   samples are read anywhere in this method (the R1 rule).
     /// - exerciseSessions: ExerciseSessionRecord spans only
-    ///   ({startMs, endMs}); distanceMeters is ONE aggregate()
-    ///   over DistanceRecord.DISTANCE_TOTAL for the window, in
-    ///   its own try/catch — READ_DISTANCE is not in the app's
-    ///   declared permission set today, so on current builds this
-    ///   leg fails its permission check and ships null (absent,
-    ///   never fabricated) until a future permission-batched
-    ///   release declares it.
+    ///   ({startMs, endMs}). Separate on-device Runs distance grants do not
+    ///   enable distance collection for the Wrapped upload.
     /// - hourlyHr: aggregateGroupByDuration on
     ///   HeartRateRecord.BPM_MAX with a 1-hour slicer, chunked
     ///   monthly — AGGREGATE buckets only, never raw HR samples.
@@ -2291,7 +2660,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                 sleepOut.clear()
             }
 
-            // ── Exercise sessions + distance ────────────────────
+            // ── Exercise session spans ──────────────────────────
             val exerciseOut = mutableListOf<Map<String, Any?>>()
             try {
                 val records = mutableListOf<ExerciseSessionRecord>()
@@ -2327,26 +2696,8 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                 if (partialError == null) partialError = hcErrorDetails(e)
                 exerciseOut.clear()
             }
-            var distanceMeters: Long? = null
-            if (!deadlineHit()) {
-                try {
-                    val agg = client.aggregate(
-                        AggregateRequest(
-                            metrics = setOf(DistanceRecord.DISTANCE_TOTAL),
-                            timeRangeFilter = TimeRangeFilter.between(start, end)
-                        )
-                    )
-                    val total = agg[DistanceRecord.DISTANCE_TOTAL]
-                    if (total != null && total.inMeters > 0) {
-                        distanceMeters = total.inMeters.roundToInt().toLong()
-                    }
-                } catch (e: Exception) {
-                    // No READ_DISTANCE grant (not yet declared) or no
-                    // distance data: absent, never an error.
-                    if (partialError == null) partialError = hcErrorDetails(e)
-                }
-            }
-
+            // Runs' optional distance grant is for on-device workout details.
+            // Do not make it enable the separate Wrapped distance upload.
             // ── Hourly heart-rate maxima (aggregate only) ───────
             val hourlyOut = mutableListOf<Map<String, Any?>>()
             try {
@@ -2385,7 +2736,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                 mapOf(
                     "sleepSessions" to sleepOut,
                     "exerciseSessions" to exerciseOut,
-                    "distanceMeters" to distanceMeters,
+                    "distanceMeters" to null,
                     "hourlyHr" to hourlyOut,
                     "partialError" to partialError
                 )
@@ -2516,7 +2867,9 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     private fun readSpikeCounts(days: Int?, result: MethodChannel.Result) {
         val client = hcClientOrError(result) ?: return
         val n = (days ?: 30).coerceIn(1, 365)
-        engineScope.launch {
+        // Pagination, grouping and channel encoding can process many samples.
+        // Keep it off the Android UI thread; MethodChannel.Result is thread-safe.
+        engineScope.launch(Dispatchers.Default) {
             val zone = ZoneId.systemDefault()
             val (start, end) = trailingCalendarWindow(LocalDate.now(zone), n, zone)
             val counts = mutableMapOf<String, Int>()
@@ -2568,6 +2921,8 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                         }
                         counts[date] = count
                     }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (e: Exception) {
                     chunkErrors.add(hcErrorDetails(e))
                 }
@@ -2594,6 +2949,8 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                         )
                     )
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 result.error("SPIKE_COUNTS_READ_FAILED", "Could not read heart rate spikes.", hcErrorDetails(e))
             }
@@ -2616,7 +2973,9 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     private fun readHrSamples(days: Int?, result: MethodChannel.Result) {
         val client = hcClientOrError(result) ?: return
         val n = (days ?: 30).coerceIn(1, 365)
-        engineScope.launch {
+        // Pagination, grouping and channel encoding can process many samples.
+        // Keep it off the Android UI thread; MethodChannel.Result is thread-safe.
+        engineScope.launch(Dispatchers.Default) {
             val zone = ZoneId.systemDefault()
             val (start, end) = trailingCalendarWindow(LocalDate.now(zone), n, zone)
             val samples = mutableListOf<Pair<Long, Int>>()
@@ -2646,6 +3005,8 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                         }
                         pageToken = response.pageToken
                     } while (pageToken != null)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (e: Exception) {
                     chunkErrors.add(hcErrorDetails(e))
                 }
@@ -2672,6 +3033,8 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                         )
                     )
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 result.error("HR_SAMPLES_READ_FAILED", "Could not read heart rate samples.", hcErrorDetails(e))
             }
@@ -2695,7 +3058,9 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
             result.error("HR_SAMPLES_READ_FAILED", "Could not read heart rate samples.", "invalid range")
             return
         }
-        engineScope.launch {
+        // Pagination, grouping and channel encoding can process many samples.
+        // Keep it off the Android UI thread; MethodChannel.Result is thread-safe.
+        engineScope.launch(Dispatchers.Default) {
             try {
                 val start = Instant.ofEpochMilli(startMs)
                 val end = Instant.ofEpochMilli(endMs)
@@ -2740,6 +3105,8 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                     samples.sortedBy { it.first }
                         .map { (t, bpm) -> mapOf("t" to t, "bpm" to bpm) }
                 )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 result.error("HR_SAMPLES_READ_FAILED", "Could not read heart rate samples.", hcErrorDetails(e))
             }

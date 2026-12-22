@@ -142,6 +142,58 @@ class HeartSpikeReviewScreen extends StatefulWidget {
 class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
   int? _expandedIndex;
   bool _exporting = false;
+  late List<HrSample> _valid;
+  late List<SpikeEvent> _spikes;
+  List<HrSample> _expandedReadings = const [];
+  List<HrSample> _expandedPlot = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    _prepareReview();
+  }
+
+  @override
+  void didUpdateWidget(covariant HeartSpikeReviewScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.samples, widget.samples) ||
+        !identical(oldWidget.heartData, widget.heartData) ||
+        oldWidget.dateStr != widget.dateStr) {
+      _prepareReview();
+    }
+  }
+
+  void _prepareReview() {
+    final day = widget.heartData;
+    if (day != null && identical(day.samples, widget.samples)) {
+      // Heart already sorted and examined this exact day's sample list.
+      _valid = day.samples;
+      _spikes = day.spikeEvents;
+    } else {
+      _valid = validHrSamples(widget.samples);
+      _spikes = detectSpikeEvents(_valid);
+    }
+    _expandedIndex = null;
+    _expandedReadings = const [];
+    _expandedPlot = const [];
+  }
+
+  void _toggleSpike(int index, SpikeEvent spike) {
+    final open = _expandedIndex != index;
+    final readings = open
+        ? spikeContextReadingsFromSorted(_valid, spike)
+        : const <HrSample>[];
+    // Only the tiny sparkline is reduced. The reading count, displayed
+    // raw rows, event detection, and PDF still use original samples.
+    final plot = readings.length > 160
+        ? downsampleHrForChart(readings, 160)
+        : readings;
+    setState(() {
+      _expandedIndex = open ? index : null;
+      _expandedReadings = readings;
+      _expandedPlot = plot;
+    });
+  }
 
   String get _exportDateStr {
     if (widget.dateStr != null) return widget.dateStr!;
@@ -217,15 +269,14 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final valid = validHrSamples(widget.samples);
-    final spikes = detectSpikeEvents(valid);
+    final spikes = _spikes;
     // Juno §4 BINDING all-clear gate: an empty valid series is an
     // UNEXAMINED day. The header's zero-spike claims and the
     // all-clear empty state may render ONLY when the series is
     // non-empty AND detection on it found 0 events. An unexamined
     // day renders the detail-unavailable state instead, with the
     // "0 Significant Spikes Detected" header suppressed entirely.
-    final examined = valid.isNotEmpty;
+    final examined = _valid.isNotEmpty;
     // Juno F5 ruling: an unexamined day whose handed-in day data
     // is a stored summary carrying saved spike events renders the
     // saved-events state instead of the §4 state. A series-derived
@@ -272,39 +323,52 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
           ),
         ],
       ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (!examined && savedEvents.isNotEmpty)
-              _savedEventsState(savedEvents)
-            else if (!examined)
-              _detailUnavailableState()
-            else ...[
-              _headerCard(spikes.length),
-              const SizedBox(height: 16),
-              if (spikes.isEmpty)
-                _emptyState()
-              else ...[
-              Text(
-                'Detected Events',
-                style: TextStyle(
-                  color: NotelColors.textSecondary,
-                  fontSize: 13,
-                  fontWeight: FontWeight.bold,
-                ),
+      body: examined && spikes.isNotEmpty
+          ? ListView.builder(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+              itemCount: spikes.length + 1,
+              itemBuilder: (_, index) {
+                if (index == 0) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _headerCard(spikes.length),
+                      const SizedBox(height: 16),
+                      Text(
+                        'Detected Events',
+                        style: TextStyle(
+                          color: NotelColors.textSecondary,
+                          fontSize: 13,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                    ],
+                  );
+                }
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 16),
+                  child: _spikeCard(index - 1, spikes[index - 1]),
+                );
+              },
+            )
+          : SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (!examined && savedEvents.isNotEmpty)
+                    _savedEventsState(savedEvents)
+                  else if (!examined)
+                    _detailUnavailableState()
+                  else ...[
+                    _headerCard(0),
+                    const SizedBox(height: 16),
+                    _emptyState(),
+                  ],
+                ],
               ),
-              const SizedBox(height: 16),
-              for (var i = 0; i < spikes.length; i++) ...[
-                _spikeCard(i, spikes[i], valid),
-                if (i < spikes.length - 1) const SizedBox(height: 16),
-              ],
-              ],
-            ],
-          ],
-        ),
-      ),
+            ),
     );
   }
 
@@ -602,13 +666,13 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
     );
   }
 
-  Widget _spikeCard(int index, SpikeEvent spike, List<HrSample> valid) {
+  Widget _spikeCard(int index, SpikeEvent spike) {
     final expanded = _expandedIndex == index;
     final startStr = formatHrTime(spike.startTimeMs);
     final endStr = formatHrTime(spike.endTimeMs);
     final timeLabel =
         spike.startTimeMs == spike.endTimeMs ? startStr : '$startStr - $endStr';
-    final contextReadings = spikeContextReadings(valid, spike);
+    final contextReadings = expanded ? _expandedReadings : const <HrSample>[];
 
     return Container(
       decoration: BoxDecoration(
@@ -621,8 +685,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
         borderRadius: BorderRadius.circular(16),
         child: InkWell(
           borderRadius: BorderRadius.circular(16),
-          onTap: () =>
-              setState(() => _expandedIndex = expanded ? null : index),
+          onTap: () => _toggleSpike(index, spike),
           child: Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
@@ -721,7 +784,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
                       child: CustomPaint(
                         size: Size.infinite,
                         painter: SpikeContextSparkPainter(
-                          readings: contextReadings,
+                          readings: _expandedPlot,
                           line: NotelColors.error,
                           guide: NotelColors.divider,
                         ),

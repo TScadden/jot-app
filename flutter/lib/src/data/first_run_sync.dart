@@ -131,6 +131,7 @@ Future<void> performReminderResync({
   required SettingsStore settingsStore,
   required ReminderNotificationService notifications,
 }) async {
+  final owner = await backend.captureCoachActionSession().catchError((_) => null);
   final pull = await backend.fetchSyncPull();
   if (pull == null) {
     throw const FirstRunSyncException('PULL_FAILED');
@@ -165,6 +166,12 @@ Future<void> performReminderResync({
   }
   final rows = TabsBackend.decodeProfileList(profile['reminders']);
   final models = parseReminderModels(rows);
+  final confirmed = confirmedReminderModels(profile);
+  if (confirmed != null && owner != null) {
+    await pruneConfirmedOrphanedReminderAlarms(notifications, confirmed,
+        isStillCurrent: () async =>
+            await backend.captureCoachActionSession() == owner);
+  }
   // Verify-and-heal (Reminders train, item 2 fix spec (d) — the
   // open-loop arming fix). The pre-fix resync IGNORED the
   // reconcile's result: a fully failed reminder reconcile still

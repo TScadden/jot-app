@@ -829,7 +829,7 @@ void main() {
         home: Scaffold(
           body: ListView(children: [
             ProgressReportsPage(
-              profileData: const SettingsProfileData(),
+              profileData: const SettingsProfileData(isUnlimited: true),
               backend: backend,
               store: store,
               generationService: service,

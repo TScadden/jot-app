@@ -1882,11 +1882,11 @@ class HealthHistoryStore {
   Future<bool> _persistSnapshot() async {
     if (!_warmed) return false;
     try {
-      final dates = _days.keys.toList()..sort();
-      // The payload is encoded NOW (submission-time memory);
-      // the write itself joins the disk chain so it can
-      // never land after a later clear's delete.
-      final payload = jsonEncode({
+      // Capture exactly the submission-time rows and scalar metadata.
+      // Large JSON assembly happens on a worker inside the same ordered
+      // disk op: a later logout/delete still runs after this write.
+      final snapshot = (
+        metadata: <String, Object?>{
           'ownerEmail': _ownerEmail,
           'lastCaptureMs': _lastCaptureMs,
           'sleepTotalsRuleVersion': _sleepTotalsRuleVersion,
@@ -1906,15 +1906,22 @@ class HealthHistoryStore {
               'date': _wearPushSentDate,
               'spikes': _wearPushSentSpikes,
             },
-          'days': {for (final d in dates) d: _days[d]!.toJson()},
-          if (_scoreMeta.isNotEmpty)
-            'scoreMeta': {
-              for (final d in (_scoreMeta.keys.toList()..sort()))
-                if (_days.containsKey(d)) d: _scoreMeta[d]!.toJson(),
-            },
-      });
+        },
+        days: <String, DailyBiometrics>{
+          for (final entry in _days.entries)
+            entry.key: entry.value.spikeEvents == null
+                ? entry.value
+                : entry.value.copyWith(
+                    spikeEvents: List<HrSpikeEvent>.of(entry.value.spikeEvents!)),
+        },
+        scoreMeta: Map<String, DailyScoreMeta>.of(_scoreMeta),
+      );
       var written = false;
       await _chainDisk(() async {
+        final payload = snapshot.days.length < 90
+            ? _encodeHistorySnapshot(snapshot)
+            : await compute(_encodeHistorySnapshot, snapshot,
+                debugLabel: 'encode-health-history');
         await _write(storageKey, payload);
         written = true;
       });
@@ -1923,6 +1930,25 @@ class HealthHistoryStore {
       return false;
     }
   }
+
+  static String _encodeHistorySnapshot(({
+    Map<String, Object?> metadata,
+    Map<String, DailyBiometrics> days,
+    Map<String, DailyScoreMeta> scoreMeta,
+  }) snapshot) =>
+      jsonEncode({
+        ...snapshot.metadata,
+        'days': {
+          for (final date in (snapshot.days.keys.toList()..sort()))
+            date: snapshot.days[date]!.toJson(),
+        },
+        if (snapshot.scoreMeta.isNotEmpty)
+          'scoreMeta': {
+            for (final date in (snapshot.scoreMeta.keys.toList()..sort()))
+              if (snapshot.days.containsKey(date))
+                date: snapshot.scoreMeta[date]!.toJson(),
+          },
+      });
 
   /// Stamps the last-successful-capture time and persists it. A production
   /// pass also records its intended day for the next capture claimant.

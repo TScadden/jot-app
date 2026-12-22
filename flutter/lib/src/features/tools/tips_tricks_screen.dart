@@ -1,18 +1,21 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:tabs_lab/src/data/billing_service.dart';
+import 'package:tabs_lab/src/data/revenuecat_service.dart';
+import 'package:tabs_lab/src/features/settings/settings_screen.dart';
+import 'package:tabs_lab/src/theme/animations.dart';
+import 'package:tabs_lab/src/theme/slide_page_route.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
-import 'package:tabs_lab/src/theme/skeleton.dart';
 
 /// Round 18 (Team C) — Tips & Tricks, Flutter port of the native
 /// `TipsAndTricksScreen.kt` + `TipsAndTricksViewModel.kt`.
 ///
-/// Membership-gated like native: when [TabsBackend.fetchIsUnlimited] is
-/// false (or the check fails), an honest locked state is shown — no
-/// paywall is built, just the lock. When unlocked, topic generation and
+/// The landing screen is open to everyone. Personalized suggestions
+/// and cached insights require verified membership. Topic generation and
 /// per-topic tips go through `POST api/ai/advice` with the same
 /// `AiRequest`-shaped body the native `GeminiService.getAdvice` sends.
 ///
@@ -26,11 +29,14 @@ import 'package:tabs_lab/src/theme/skeleton.dart';
 /// [TipsCacheStore] (secure storage; injectable for tests).
 class TipsTricksScreen extends StatefulWidget {
   final TabsBackend? backend;
+  final BillingService? billingService;
+  final RevenueCatService? revenueCatService;
 
   /// Injectable for tests (Round 48 cache persistence).
   final TipsCacheStore? cacheStore;
 
-  const TipsTricksScreen({super.key, this.backend, this.cacheStore});
+  const TipsTricksScreen({super.key, this.backend, this.cacheStore,
+      this.billingService, this.revenueCatService});
 
   @override
   State<TipsTricksScreen> createState() => _TipsTricksScreenState();
@@ -186,13 +192,15 @@ Map<String, List<String>> decodeCachedAnswers(String raw) {
 }
 
 class _TipsTricksScreenState extends State<TipsTricksScreen> {
-  TabsBackend get _backend => widget.backend ?? TabsBackend();
+  late final TabsBackend _backend = widget.backend ?? TabsBackend();
   late final TipsCacheStore _cacheStore =
       widget.cacheStore ?? TipsCacheStore();
 
   /// null = gate check still running; true = unlocked; false = locked.
   bool? _unlocked;
   String? _gateError;
+  bool _checkingMembership = false;
+  bool _openingMembership = false;
 
   List<String> _topics = const [];
   final Map<String, List<String>> _tips = {};
@@ -206,24 +214,89 @@ class _TipsTricksScreenState extends State<TipsTricksScreen> {
     _checkGate();
   }
 
-  Future<void> _checkGate() async {
+  /// Only a positively answered server membership flag can decide the gate.
+  /// An absent or malformed field, including a failed sync, is not Free.
+  bool? _membershipFromPull(Map<String, dynamic>? pull) {
+    if (pull?['isAdmin'] == true || pull?['isUnlimited'] == true) return true;
+    if (pull?['isUnlimited'] == false) return false;
+    return null;
+  }
+
+  Future<bool?> _readMembership() async {
     try {
-      final unlimited = await _backend.fetchIsUnlimited();
-      if (!mounted) return;
-      setState(() {
-        _unlocked = unlimited;
-        if (!unlimited) {
-          _gateError = null;
-        }
-      });
-      if (unlimited) await _loadCache();
+      return _membershipFromPull(await _backend.fetchSyncPull());
     } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _unlocked = false;
-        _gateError = 'Could not verify membership. Check your connection and try again.';
-      });
+      return null;
     }
+  }
+
+  void _applyMembership(bool? membership) {
+    if (!mounted) return;
+    setState(() {
+      _unlocked = membership;
+      _gateError = membership == null
+          ? 'Could not verify membership. Check your connection and try again.'
+          : null;
+      if (membership != true) {
+        _topics = const [];
+        _tips.clear();
+      }
+    });
+  }
+
+  Future<void> _checkGate({bool refresh = false}) async {
+    if (!mounted || _checkingMembership) return;
+    setState(() {
+      _checkingMembership = true;
+      _gateError = null;
+    });
+    if (refresh) _backend.invalidateSyncPull();
+    try {
+      var unlimited = await _readMembership();
+      if (!mounted) return;
+      if (unlimited == null && !refresh) {
+        _backend.invalidateSyncPull();
+        unlimited = await _readMembership();
+      }
+      if (!mounted) return;
+      _applyMembership(unlimited);
+      if (unlimited == true) unawaited(_loadCache());
+    } finally {
+      if (mounted) setState(() => _checkingMembership = false);
+    }
+  }
+
+  Future<void> _openMembership() async {
+    if (_openingMembership || !mounted) return;
+    setState(() => _openingMembership = true);
+    try {
+      final email = await _backend.readEmail();
+      if (!mounted) return;
+      await Navigator.of(context).push<void>(SlidePageRoute(
+        reducedMotion: animationsDisabled(context),
+        builder: (_) => SettingsScreen(
+          email: email,
+          backend: _backend,
+          billingService: widget.billingService,
+          revenueCatService: widget.revenueCatService,
+          openMembership: true,
+        ),
+      ));
+      if (mounted) await _checkGate(refresh: true);
+    } finally {
+      if (mounted) setState(() => _openingMembership = false);
+    }
+  }
+
+  Future<void> _onGeneratePressed() async {
+    if (_checkingMembership || _openingMembership || _loadingTopics) return;
+    if (_unlocked == null) await _checkGate(refresh: true);
+    if (!mounted) return;
+    if (_unlocked == false) {
+      await _openMembership();
+      return;
+    }
+    if (_unlocked == true) await _generateTopics();
   }
 
   /// Loads the persisted topics/answers (native shows cached topics
@@ -233,39 +306,56 @@ class _TipsTricksScreenState extends State<TipsTricksScreen> {
   /// cached topics/answers can never render for this account.
   Future<void> _loadCache() async {
     try {
-      final email = await SessionStore().readEmail();
+      final email = await _backend.readEmail();
+      if (email == null || email.trim().isEmpty) return;
       await _cacheStore.clearIfOwnerMismatch(email);
-    } catch (_) {}
+    } catch (_) {
+      return;
+    }
     final topics = await _cacheStore.loadTopics();
     final answers = await _cacheStore.loadAnswers();
-    if (!mounted) return;
+    if (!mounted || _unlocked != true || _loadingTopics ||
+        _topics.isNotEmpty) {
+      return;
+    }
     setState(() {
-      if (topics.isNotEmpty && _topics.isEmpty) _topics = topics;
+      _topics = topics;
       _tips.addAll(answers);
     });
   }
 
   Future<void> _generateTopics() async {
+    if (_unlocked != true || _loadingTopics || !mounted) return;
     setState(() {
       _loadingTopics = true;
       _error = null;
     });
     try {
       final pull = await _backend.fetchSyncPull();
-      if (pull == null) {
-        _fail('Could not load your data. Check your connection and try again.');
+      if (!mounted) return;
+      final membership = _membershipFromPull(pull);
+      if (membership != true) {
+        _applyMembership(membership);
         return;
       }
-      final prompt = _topicsPrompt(pull);
-      final body = _adviceBody(pull, prompt);
-      final res = await _backend.postAi('/api/ai/advice', body);
-      final raw = res?['result'];
+      final verifiedPull = pull!;
+      final prompt = _topicsPrompt(verifiedPull);
+      final body = _adviceBody(verifiedPull, prompt);
+      final res = await _backend.postAiDetailed('/api/ai/advice', body);
+      if (!mounted) return;
+      if (res.statusCode == 403 &&
+          res.serverError == 'Premium membership required for this feature.') {
+        _backend.invalidateSyncPull();
+        _applyMembership(false);
+        return;
+      }
+      final raw = res.body?['result'];
       final topics = raw is String ? parseTopics(raw) : const <String>[];
       if (topics.isEmpty) {
         _fail('The AI did not return any topics. Try again.');
         return;
       }
-      if (!mounted) return;
+      if (!mounted || _unlocked != true) return;
       setState(() {
         _topics = topics;
         _tips.clear();
@@ -287,6 +377,7 @@ class _TipsTricksScreenState extends State<TipsTricksScreen> {
   }
 
   Future<void> _openTopic(String topic) async {
+    if (_unlocked != true || !mounted || _loadingTipsTopic != null) return;
     // Kick off the fetch (skipped when already cached), then show the sheet.
     final future = _fetchTipsForTopic(topic);
     if (!mounted) return;
@@ -309,27 +400,38 @@ class _TipsTricksScreenState extends State<TipsTricksScreen> {
   /// or freshly fetched list (empty on failure — the sheet shows the
   /// error state; nothing is invented).
   Future<List<String>> _fetchTipsForTopic(String topic, {bool force = false}) async {
-    if (!force && _tips.containsKey(topic)) return _tips[topic]!;
-    if (!mounted) return const [];
+    if (!mounted || _unlocked != true) return const [];
     setState(() {
       _loadingTipsTopic = topic;
       _error = null;
     });
     try {
       final pull = await _backend.fetchSyncPull();
-      if (pull == null) {
-        _fail('Could not load your data. Check your connection and try again.');
+      if (!mounted) return const [];
+      final membership = _membershipFromPull(pull);
+      if (membership != true) {
+        _applyMembership(membership);
         return const [];
       }
-      final prompt = _tipsPrompt(pull, topic);
-      final body = _adviceBody(pull, prompt);
-      final res = await _backend.postAi('/api/ai/advice', body);
-      final raw = res?['result'];
+      if (!force && _tips.containsKey(topic)) return _tips[topic]!;
+      final verifiedPull = pull!;
+      final prompt = _tipsPrompt(verifiedPull, topic);
+      final body = _adviceBody(verifiedPull, prompt);
+      final res = await _backend.postAiDetailed('/api/ai/advice', body);
+      if (!mounted) return const [];
+      if (res.statusCode == 403 &&
+          res.serverError == 'Premium membership required for this feature.') {
+        _backend.invalidateSyncPull();
+        _applyMembership(false);
+        return const [];
+      }
+      final raw = res.body?['result'];
       final tips = raw is String ? parseTips(raw) : const <String>[];
       if (tips.isEmpty) {
         _fail('Could not load tips for this topic. Check your connection and try again.');
         return const [];
       }
+      if (!mounted || _unlocked != true) return const [];
       _tips[topic] = tips;
       // Native persists each fetched answer into the cached map.
       await _cacheStore.saveAnswers(_tips);
@@ -498,29 +600,15 @@ Example format:
   }
 
   Widget _buildBody() {
-    if (_unlocked == null) {
-      return const SkeletonGroup(
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(16, 16, 16, 110),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SkeletonBox(height: 96, radius: 16),
-              SizedBox(height: 16),
-              SkeletonBox(height: 96, radius: 16),
-              SizedBox(height: 16),
-              SkeletonBox(height: 96, radius: 16),
-            ],
-          ),
-        ),
-      );
-    }
-    if (_unlocked == false) {
-      return _LockedView(
-        title: 'Tips & Insights',
-        message: _gateError ??
-            'Tips & Insights requires a Tabs membership. '
-                'Upgrade in the native app to unlock personalized AI tips.',
+    if (_unlocked != true) {
+      return _OnboardingView(
+        onGenerate: _checkingMembership || _openingMembership
+            ? null
+            : _onGeneratePressed,
+        checkingMembership: _checkingMembership,
+        premiumLocked: _unlocked == false,
+        membershipError: _gateError,
+        onRetry: _checkingMembership ? null : () => _checkGate(refresh: true),
       );
     }
     if (_error != null && _topics.isEmpty && !_loadingTopics) {
@@ -530,7 +618,7 @@ Example format:
       return const _LoadingView();
     }
     if (_topics.isEmpty) {
-      return _OnboardingView(onGenerate: _generateTopics);
+      return _OnboardingView(onGenerate: _onGeneratePressed);
     }
     return Column(
       children: [
@@ -556,56 +644,6 @@ Example format:
           ),
         ),
       ],
-    );
-  }
-}
-
-/// Honest locked state for membership-gated tools. No paywall is built —
-/// just the lock, matching the task's instruction.
-class _LockedView extends StatelessWidget {
-  final String title;
-  final String message;
-
-  const _LockedView({required this.title, required this.message});
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 32),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Container(
-              width: 96,
-              height: 96,
-              decoration: BoxDecoration(
-                color: NotelColors.surface,
-                borderRadius: BorderRadius.circular(28),
-                border: Border.all(color: NotelColors.cardBorder),
-              ),
-              child: Icon(Icons.lock_outline,
-                  size: 44, color: NotelColors.textSecondary),
-            ),
-            const SizedBox(height: 24),
-            Text(
-              '$title is locked',
-              style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold,
-                  color: NotelColors.textPrimary),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 12),
-            Text(
-              message,
-              style: TextStyle(
-                  fontSize: 14, height: 1.5, color: NotelColors.textSecondary),
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
-      ),
     );
   }
 }
@@ -728,16 +766,22 @@ class _LoadingView extends StatelessWidget {
 }
 
 class _OnboardingView extends StatelessWidget {
-  final VoidCallback onGenerate;
+  final VoidCallback? onGenerate;
+  final bool checkingMembership;
+  final bool premiumLocked;
+  final String? membershipError;
+  final VoidCallback? onRetry;
 
-  const _OnboardingView({required this.onGenerate});
+  const _OnboardingView({required this.onGenerate, this.checkingMembership = false,
+      this.premiumLocked = false, this.membershipError, this.onRetry});
 
   @override
   Widget build(BuildContext context) {
     return Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 32),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
         child: Column(
+          mainAxisSize: MainAxisSize.min,
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Container(
@@ -749,7 +793,7 @@ class _OnboardingView extends StatelessWidget {
                 border: Border.all(color: NotelColors.cardBorder),
               ),
               alignment: Alignment.center,
-              child: const Text('💡', style: TextStyle(fontSize: 42)),
+              child: const Icon(Icons.lightbulb_outline, size: 42, color: NotelColors.primary),
             ),
             const SizedBox(height: 32),
             Text(
@@ -762,21 +806,43 @@ class _OnboardingView extends StatelessWidget {
             ),
             const SizedBox(height: 12),
             Text(
-              'Let AI safely scan your local logs, lists, and document summaries to generate tailored topics and tips for your specific routine.',
+              'Discover AI-generated topics and practical insights based on your logs and routine.',
               style: TextStyle(
                   fontSize: 14, height: 1.6, color: NotelColors.textSecondary),
               textAlign: TextAlign.center,
             ),
-            const SizedBox(height: 40),
+            const SizedBox(height: 20),
+            if (premiumLocked) ...[
+              Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                const Icon(Icons.lock_outline, size: 15, color: NotelColors.primary),
+                const SizedBox(width: 6),
+                Flexible(child: Text('Personalized tips require Tabs Premium',
+                    style: TextStyle(color: NotelColors.textSecondary, fontSize: 12))),
+              ]),
+              const SizedBox(height: 12),
+            ],
+            if (checkingMembership) ...[
+              Text('Checking membership…', style: TextStyle(
+                  color: NotelColors.textSecondary, fontSize: 12)),
+              const SizedBox(height: 12),
+            ],
+            if (membershipError != null) ...[
+              Text('Could not check membership', style: TextStyle(
+                  color: NotelColors.textPrimary, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 6),
+              Text(membershipError!, textAlign: TextAlign.center, style: TextStyle(
+                  color: NotelColors.textSecondary, fontSize: 12)),
+              const SizedBox(height: 12),
+            ],
             SizedBox(
               width: double.infinity,
               height: 56,
               child: ElevatedButton.icon(
                 onPressed: onGenerate,
-                icon: const Icon(Icons.auto_awesome,
+                icon: Icon(premiumLocked ? Icons.lock_outline : Icons.auto_awesome,
                     color: Colors.white, size: 20),
-                label: const Text('Generate Custom Tips',
-                    style: TextStyle(
+                label: Text(premiumLocked ? 'View Premium plans' : 'Generate Custom Tips',
+                    style: const TextStyle(
                         color: Colors.white,
                         fontWeight: FontWeight.bold,
                         fontSize: 16)),
@@ -787,6 +853,9 @@ class _OnboardingView extends StatelessWidget {
                 ),
               ),
             ),
+            if (premiumLocked || membershipError != null)
+              TextButton(onPressed: onRetry,
+                  child: Text(premiumLocked ? 'Check again' : 'Try again')),
           ],
         ),
       ),

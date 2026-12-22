@@ -23,18 +23,18 @@ import 'test_helpers.dart';
 
 TabsBackend _backendWithProfile(Map<String, dynamic> profile,
     {int status = 200}) {
-  final store = FakeSessionStore()..token = 'tok';
+  final store = FakeSessionStore()..token = 'tok'..email = 'fixture@example.invalid';
   return TabsBackend(
     client: MockClient(
       (_) async =>
-          http.Response(jsonEncode({'profile': profile}), status),
+          http.Response(jsonEncode({'profile': profile, 'entries': <dynamic>[]}), status),
     ),
     sessionStore: store,
   );
 }
 
 TabsBackend _backendUnauthorized() {
-  final store = FakeSessionStore()..token = 'tok';
+  final store = FakeSessionStore()..token = 'tok'..email = 'fixture@example.invalid';
   return TabsBackend(
     client: MockClient(
       (_) async => http.Response('{"error":"bad token"}', 401),
@@ -156,34 +156,37 @@ void main() {
       expect(find.text('Magnesium for sleep'), findsNothing);
     });
 
-    testWidgets('auth failure (401) → honest empty, no crash',
+    testWidgets('auth failure (401) → retryable error, no crash',
         (tester) async {
       await _pump(
         tester,
         ProjectFocusScreen(backend: _backendUnauthorized()),
       );
-      expect(find.text('What are you trying to work towards?'),
-          findsOneWidget);
+      expect(find.text('Could not load Project Focus'), findsOneWidget);
+      expect(find.text('Try again'), findsOneWidget);
+      expect(find.text('Find my focus'), findsNothing);
     });
 
-    testWidgets('no token → honest empty, no crash', (tester) async {
+    testWidgets('no token → retryable error, no crash', (tester) async {
       await _pump(
         tester,
         ProjectFocusScreen(backend: _backendNoToken()),
       );
-      expect(find.text('What are you trying to work towards?'),
-          findsOneWidget);
+      expect(find.text('Could not load Project Focus'), findsOneWidget);
+      expect(find.text('Try again'), findsOneWidget);
+      expect(find.text('Find my focus'), findsNothing);
     });
 
-    testWidgets('malformed focusState → honest empty, no crash',
+    testWidgets('malformed focusState → retryable error, no crash',
         (tester) async {
       await _pump(
         tester,
         ProjectFocusScreen(
             backend: _backendWithProfile({'focusState': 'not-json{{'})),
       );
-      expect(find.text('What are you trying to work towards?'),
-          findsOneWidget);
+      expect(find.text('Could not load Project Focus'), findsOneWidget);
+      expect(find.text('Try again'), findsOneWidget);
+      expect(find.text('Find my focus'), findsNothing);
     });
 
     test('FocusTest.fromJson tolerates malformed test maps', () {
@@ -356,25 +359,27 @@ void main() {
       expect(find.text('All Body Zones Normal'), findsOneWidget);
     });
 
-    testWidgets('auth failure → honest empty, no crash', (tester) async {
+    testWidgets('auth failure → unavailable, not normal', (tester) async {
       await _pump(
         tester,
         BodyInfoScreen(backend: _backendUnauthorized()),
       );
+      expect(find.text('Body records unavailable'), findsOneWidget);
+      expect(find.text('All body zones normal'), findsNothing);
       await tester.drag(find.byType(ListView), const Offset(0, -600));
       await tester.pumpAndSettle();
-      expect(find.text('All Body Zones Normal'), findsOneWidget);
+      expect(find.text('Could not load body records'), findsOneWidget);
+      expect(find.text('All Body Zones Normal'), findsNothing);
     });
 
-    testWidgets('malformed blob → honest empty, no crash', (tester) async {
+    testWidgets('malformed blob → unavailable, not normal', (tester) async {
       await _pump(
         tester,
         BodyInfoScreen(
             backend: _backendWithProfile({'conditions': '{{bad'})),
       );
-      await tester.drag(find.byType(ListView), const Offset(0, -600));
-      await tester.pumpAndSettle();
-      expect(find.text('All Body Zones Normal'), findsOneWidget);
+      expect(find.text('Body records unavailable'), findsOneWidget);
+      expect(find.text('All body zones normal'), findsNothing);
     });
 
     test('collectConditions dedupes and skips blank names', () {
@@ -453,21 +458,23 @@ void main() {
       expect(find.text('No Active Medications'), findsOneWidget);
     });
 
-    testWidgets('auth failure → honest empty, no crash', (tester) async {
+    testWidgets('auth failure → unavailable, not empty', (tester) async {
       await _pump(
         tester,
         MedicationsScreen(backend: _backendUnauthorized()),
       );
-      expect(find.text('No Active Medications'), findsOneWidget);
+      expect(find.text('Could not load medications'), findsOneWidget);
+      expect(find.text('No Active Medications'), findsNothing);
     });
 
-    testWidgets('malformed blob → honest empty, no crash', (tester) async {
+    testWidgets('malformed blob → unavailable, not empty', (tester) async {
       await _pump(
         tester,
         MedicationsScreen(
             backend: _backendWithProfile({'medications': 'nope['})),
       );
-      expect(find.text('No Active Medications'), findsOneWidget);
+      expect(find.text('Could not load medications'), findsOneWidget);
+      expect(find.text('No Active Medications'), findsNothing);
     });
 
     test('MedicationEntry parsing honors isPresent/isArchived', () {

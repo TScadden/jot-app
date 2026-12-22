@@ -13,6 +13,7 @@ import 'package:tabs_lab/src/data/bootstrap_batch.dart';
 import 'package:tabs_lab/src/data/billing_play_store.dart';
 import 'package:tabs_lab/src/data/revenuecat_purchases_store.dart';
 import 'package:tabs_lab/src/data/revenuecat_service.dart';
+import 'package:tabs_lab/src/data/bandit_preference_store.dart';
 import 'package:tabs_lab/src/data/coach_memory_store.dart';
 import 'package:tabs_lab/src/data/cosmetics_service.dart';
 import 'package:tabs_lab/src/data/crash_reporting.dart';
@@ -33,6 +34,7 @@ import 'package:tabs_lab/src/data/streak_store.dart';
 import 'package:tabs_lab/src/data/weekly_snapshot_cache.dart';
 import 'package:tabs_lab/src/data/launch_trace.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
+import 'package:tabs_lab/src/data/foreground_log_retry.dart';
 import 'package:tabs_lab/src/data/run_store.dart';
 import 'package:tabs_lab/src/data/water_derivation.dart';
 import 'package:tabs_lab/src/data/water_log_mirror.dart';
@@ -715,6 +717,8 @@ class AppFlow extends StatefulWidget {
   /// Injectable for tests; defaults to the real backend client.
   final AuthApiClient? authApi;
 
+  final bool universalOnboarding;
+
   /// Injectable for tests; defaults to flutter_secure_storage.
   final SessionStore? sessionStore;
 
@@ -730,6 +734,7 @@ class AppFlow extends StatefulWidget {
 
   /// Round 32 — injectable for tests; defaults to secure storage.
   final OnboardingStore? onboardingStore;
+  final OnboardingSyncOutbox? onboardingSyncOutbox;
 
   /// Round 32 — injectable for tests; defaults to a real backend
   /// bound to the flow's session store.
@@ -755,12 +760,15 @@ class AppFlow extends StatefulWidget {
   const AppFlow(
       {super.key,
       this.authApi,
+      this.universalOnboarding =
+          const bool.fromEnvironment('TABS_UNIVERSAL_ONBOARDING'),
       this.sessionStore,
       this.bootstrapSession,
       this.weatherApi,
       this.locationService,
       this.healthConnectService,
       this.onboardingStore,
+      this.onboardingSyncOutbox,
       this.tabsBackend,
       this.notificationService,
       this.migraineController,
@@ -775,7 +783,7 @@ enum _FlowStage { welcome, login, resolving, verifyEmail, onboarding, home }
 /// VC 100134 — which door entered the verifyEmail stage; the
 /// verify-success handler routes each origin to the destination
 /// that door would have reached unverified-free.
-enum _VerifyOrigin { register, login, restore, preAccountRegister }
+enum _VerifyOrigin { register, login, restore, preAccountRegister, compactRegister }
 
 class _AppFlowState extends State<AppFlow>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
@@ -789,6 +797,8 @@ class _AppFlowState extends State<AppFlow>
   late final Animation<double> _exit;
   bool _splashVisible = true;
   _FlowStage _stage = _FlowStage.welcome;
+  bool _restoringStoredSession = true;
+  bool _storedSessionReadFailed = false;
   bool _loginIsRegister = true;
   String? _loggedInEmail;
 
@@ -949,6 +959,8 @@ class _AppFlowState extends State<AppFlow>
   // _onLoginSuccess / _onRegisterSuccess), so wiping here is
   // outcome-identical and keeps reset behavior exact.
   void _onLogout() {
+    _foregroundLogRetry.stop();
+    _foregroundHabitRetry.stop();
     // Push infrastructure (Dec 3, 2026) — logout token cleanup.
     // The AUTHED unregister runs earlier, in AccountActions.logout
     // (while the session still exists); by the time this funnel
@@ -1000,6 +1012,8 @@ class _AppFlowState extends State<AppFlow>
   // Round 31 — the session store this flow reads for cold-start
   // restore (the injected one in tests, a real one otherwise).
   late final SessionStore _sessionStore;
+  late final ForegroundLogRetry _foregroundLogRetry;
+  late final ForegroundLogRetry _foregroundHabitRetry;
 
   // Round 31 — cold-start session restore, native parity
   // (SplashScreen.checkAuthState): stored session PRESENCE alone
@@ -1112,8 +1126,10 @@ class _AppFlowState extends State<AppFlow>
         final marker = await _onboardingStore.getStepMarker();
         if (marker != null && marker >= 0 && marker < OnboardingStep.values.length) {
           var step = OnboardingStep.values[marker];
-          // m1 clamp: never resume past Profile without profile text.
-          if (step.index > OnboardingStep.profileSetup.index) {
+          // The redesigned profile is optional; preserve it on resume.
+          // Keep the legacy minimum for legacy markers.
+          if (step.index > OnboardingStep.profileSetup.index &&
+              step.index < OnboardingStep.trackingProfile.index) {
             final context = await _onboardingStore.getUserContext();
             if (context.trim().isEmpty) {
               step = OnboardingStep.profileSetup;
@@ -1131,7 +1147,24 @@ class _AppFlowState extends State<AppFlow>
     }
   }
 
+  Future<String?> _readLaunchToken() async {
+    // A locked or temporarily unavailable keystore is not a sign-out.
+    // Retry the read only; never refresh or delete credentials here.
+    const readLimit = Duration(seconds: 3);
+    try {
+      return await _sessionStore.readToken().timeout(readLimit);
+    } catch (_) {
+      return _sessionStore.readToken().timeout(readLimit);
+    }
+  }
+
   Future<void> _restoreSession() async {
+    if (_storedSessionReadFailed) {
+      setState(() {
+        _restoringStoredSession = true;
+        _storedSessionReadFailed = false;
+      });
+    }
     try {
       // Onboarding reorder — the pre-account 30-day expiry sweep
       // runs on EVERY launch, before any onboarding screen can
@@ -1141,7 +1174,8 @@ class _AppFlowState extends State<AppFlow>
           await _onboardingStore.clearPreAccountState();
         }
       } catch (_) {}
-      final token = await _sessionStore.readToken();
+      final token = await _readLaunchToken();
+      if (!mounted || _stage != _FlowStage.welcome) return;
       if (token == null || token.trim().isEmpty) {
         // No session: a live pre-account run resumes where it
         // left off (marker + Juno probe + m1 clamp, computed by
@@ -1163,7 +1197,12 @@ class _AppFlowState extends State<AppFlow>
             // any onboarding screen can render, so a later Get
             // started can never mint the flag over it or carry
             // it into a new account. The app stays at Welcome.
-            await _onboardingStore.clearPreAccountState();
+            // Signed-out resumable steps were stamped for an account.
+            // Keep them private until the next login's owner check.
+            final keepOwnedStep = widget.universalOnboarding &&
+                await _onboardingStore.hasOwnedStepMarkerAtOrAfter(
+                  OnboardingStep.trackingProfile.index);
+            if (!keepOwnedStep) await _onboardingStore.clearPreAccountState();
           }
         } catch (_) {}
         return;
@@ -1175,9 +1214,8 @@ class _AppFlowState extends State<AppFlow>
       // start); the restore's presence-only rule is unchanged —
       // this is a registration POST, not a validation.
       unawaited(PushTokenService.instance.registerCurrentToken());
-      // Round 31 fix pass (Vera NIT 2): the email read is isolated
-      // (see _readEmailOrNull). A TOKEN-read failure keeps the outer
-      // behavior: fall to welcome, without clearing anything.
+      // The email read is isolated (see _readEmailOrNull). A token
+      // read failure instead leaves the session intact and retryable.
       //
       // Restore order is SEQUENTIAL: email read → lean-test bind →
       // pre-claim state capture → onboarding owner claim →
@@ -1331,7 +1369,12 @@ class _AppFlowState extends State<AppFlow>
         unawaited(_seedIdentityFromProfilePull());
       }
     } catch (_) {
-      // Unreadable store → fresh-install behavior (welcome).
+      // Don't mount sign-in on a failed read of an existing session.
+      if (mounted && _stage == _FlowStage.welcome) {
+        _storedSessionReadFailed = true;
+      }
+    } finally {
+      if (mounted) setState(() => _restoringStoredSession = false);
     }
   }
 
@@ -1404,6 +1447,8 @@ class _AppFlowState extends State<AppFlow>
   // here we only drop the account-bound in-memory caches and route
   // back to welcome via the existing logout mechanics.
   void _onSessionExpired() {
+    _foregroundLogRetry.stop();
+    _foregroundHabitRetry.stop();
     unawaited(HomeDataCache.instance.clear());
     unawaited(QuickLogCache.instance.clear());
     // Optimistic logging (F2): unconfirmed log entries are
@@ -1477,6 +1522,9 @@ class _AppFlowState extends State<AppFlow>
     // Round 55: coach memory is account-bound too — session expiry
     // wipes it like the other caches.
     unawaited(CoachMemoryStore.instance.clear());
+    unawaited(BanditPreferenceStore.instance.clearDevice().catchError((Object _) {
+      // The store retries the pending wipe before its next access.
+    }));
     // Audit 4e: migraine attack records are account-bound too —
     // session expiry wipes them like the other stores.
     unawaited(MigraineAttackStore.instance.clear());
@@ -1538,7 +1586,8 @@ class _AppFlowState extends State<AppFlow>
   // same clear-on-mismatch for parity (Vera named it in the same
   // fix). Both calls also bind the new account, so subsequent loads
   // stamp their cache blobs with this owner.
-  void _onLoginSuccess(String email, bool emailVerified) async {
+  void _onLoginSuccess(String email, bool emailVerified,
+      {bool acceptedSignupTerms = false}) async {
     final accountId = await _readUserIdOrNull();
     if (!mounted || _stage != _FlowStage.login) return;
     // Push infrastructure (Dec 3, 2026) — login token
@@ -1725,7 +1774,7 @@ class _AppFlowState extends State<AppFlow>
       return;
     }
     setState(() => _stage = _FlowStage.resolving);
-    unawaited(_resolveLoginRoute(email));
+    unawaited(_resolveLoginRoute(email, acceptedSignupTerms: acceptedSignupTerms));
   }
 
   /// Founder fix (Oct 2026) — post-login routing. The reset state
@@ -1740,7 +1789,8 @@ class _AppFlowState extends State<AppFlow>
   /// reset takes effect at the next logout → login cycle instead —
   /// the server flag stays false until setup completes and pushes
   /// true, so the reset is deferred, never lost.)
-  Future<void> _resolveLoginRoute(String email) async {
+  Future<void> _resolveLoginRoute(String email,
+      {bool acceptedSignupTerms = false}) async {
     // Phase 1 item 6 (F2): the lean-test owner binding lands
     // SYNCHRONOUSLY here, ahead of the home landing below (whose
     // _kickFirstRunResync fires the pending-entry retry) — the
@@ -1762,11 +1812,13 @@ class _AppFlowState extends State<AppFlow>
     final knowledgeGeneration = knowledgeStore.generation;
     var documents = const <KnowledgeDocumentMeta>[];
     var serverReset = false;
+    var serverComplete = false;
     try {
       final body = await _tabsBackend.fetchSyncPull();
       final profile = body?['profile'];
       serverReset =
           profile is Map && profile['onboardingComplete'] == false;
+      serverComplete = profile is Map && profile['onboardingComplete'] == true;
       if (body != null) documents = KnowledgeDocumentMeta.listFromPull(body);
     } catch (_) {
       serverReset = false;
@@ -1792,6 +1844,30 @@ class _AppFlowState extends State<AppFlow>
         backend: _tabsBackend,
         store: knowledgeStore,
       ).restorePending(email, documents));
+    }
+    if (widget.universalOnboarding && !serverComplete) {
+      await _onboardingClaim;
+      if (!mounted || _stage != _FlowStage.resolving) return;
+      final marker = await _onboardingStore.getStepMarker() ?? -1;
+      final hasPendingNewSetup = marker >= OnboardingStep.trackingProfile.index &&
+          marker <= OnboardingStep.trackingConditions.index &&
+          !await _onboardingStore.getOnboardingComplete() &&
+          await _onboardingStore.getHasConsented();
+      if (hasPendingNewSetup || (acceptedSignupTerms && serverReset)) {
+        final step = hasPendingNewSetup
+            ? OnboardingStep.values[marker]
+            : OnboardingStep.trackingGoals;
+        if (!hasPendingNewSetup) {
+          await _stampFreshAccountOnboarding(acceptedTerms: true);
+        }
+        if (!mounted || _stage != _FlowStage.resolving) return;
+        setState(() {
+          _loggedInEmail = email;
+          _onboardingStep = step;
+          _stage = _FlowStage.onboarding;
+        });
+        return;
+      }
     }
     if (serverReset) {
       // Chained behind the login claim (Vera race (c)): the stamp
@@ -1998,6 +2074,14 @@ class _AppFlowState extends State<AppFlow>
   void _retryPendingLogEntries() {
     unawaited(WearCompanionSync.instance.drainPendingWatchNotes(_tabsBackend));
     unawaited(LogEntryOutbox.instance.flush(_tabsBackend));
+    // Do not wait for a tab change or another app resume if Wi-Fi
+    // recovers while the signed-in app stays open. The existing outbox
+    // owns durable writes and single-flight posting; this adds only a
+    // bounded-backoff opportunity while entries remain queued.
+    if (_canRetryForegroundLogs()) {
+      _foregroundLogRetry.start();
+      _foregroundHabitRetry.start();
+    }
     // Phase 1 item 6: a lean-test result that was built but never
     // staged (app killed at close) retries here with its persisted
     // allocated id, so the entry lands exactly once; the local
@@ -2010,6 +2094,64 @@ class _AppFlowState extends State<AppFlow>
         serverKnown: false,
       ),
     ));
+  }
+
+  bool _canRetryForegroundLogs() {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    return mounted && _stage == _FlowStage.home &&
+        (lifecycle == null || lifecycle == AppLifecycleState.resumed);
+  }
+
+  Future<bool> _retryForegroundLogs() async {
+    if (!_canRetryForegroundLogs()) return false;
+    // Capture owner + auth generation in one read; do not dispatch
+    // a retained queue anonymously or across a credential change.
+    final session = await _tabsBackend.captureCoachActionSession();
+    final outbox = LogEntryOutbox.instance;
+    if (!_canRetryForegroundLogs() || session == null ||
+        session.owner != outbox.ownerEmail) {
+      return false;
+    }
+    final countBefore = outbox.records.length;
+    final ok = await TabsBackend.forSession(session.generation,
+        () => outbox.flush(_tabsBackend, createsOnly: true,
+            mayContinue: _canRetryForegroundLogs));
+    if (_canRetryForegroundLogs() && outbox.ownerEmail == session.owner &&
+        (ok || outbox.records.length < countBefore)) {
+      // A server receipt has removed entries from the durable queue. Ask
+      // the ordinary authenticated pull to update the encrypted History
+      // snapshot as well. Do not build a fake server row from an outbox
+      // payload or block the retry schedule on another network request.
+      unawaited(TabsBackend.forSession(session.generation, () async {
+        try {
+          await _tabsBackend.fetchSyncPull();
+        } catch (_) {}
+      }));
+    }
+    return ok;
+  }
+
+  Future<bool> _retryForegroundHabits() async {
+    if (!_canRetryForegroundLogs()) return false;
+    final session = await _tabsBackend.captureCoachActionSession();
+    final outbox = HabitLogOutbox.instance;
+    if (!_canRetryForegroundLogs() || session == null ||
+        session.owner != outbox.ownerEmail) {
+      return false;
+    }
+    final delivered = await TabsBackend.forSession(session.generation, () =>
+        TodaySummaryLoader(backend: _tabsBackend, sessionStore: _sessionStore)
+            .flushOfflineHabitLogs(mayContinue: _canRetryForegroundLogs));
+    if (delivered > 0 && _canRetryForegroundLogs() &&
+        await _tabsBackend.captureCoachActionSession() == session) {
+      unawaited(TabsBackend.forSession(session.generation, () async {
+        try {
+          await _tabsBackend.fetchHabitsOrNull();
+          await _tabsBackend.fetchSyncPull();
+        } catch (_) {}
+      }));
+    }
+    return !outbox.hasPending;
   }
 
   /// Daily Score server sync trigger (Oct 28, 2026): every home
@@ -2145,10 +2287,20 @@ class _AppFlowState extends State<AppFlow>
       }
       final service =
           widget.notificationService ?? LocalReminderNotificationService();
+      final owner = await _tabsBackend.captureCoachActionSession().catchError((_) => null);
       final profile = await _tabsBackend.fetchProfile();
       if (profile == null) return;
       final models = parseReminderModels(
           TabsBackend.decodeProfileList(profile['reminders']));
+      final confirmed = confirmedReminderModels(profile);
+      // The old check returned immediately when no reminders existed.
+      // That left recurring alarms for a previously deleted reminder
+      // firing forever. Sweep only from a complete same-owner read.
+      if (confirmed != null && owner != null) {
+        await pruneConfirmedOrphanedReminderAlarms(service, confirmed,
+            isStillCurrent: () async =>
+                await _tabsBackend.captureCoachActionSession() == owner);
+      }
       if (!models.any((r) => r.isEnabled)) return;
       final pending = (await service.pendingRequests()).toSet();
       final missing = models.any((r) =>
@@ -2300,6 +2452,22 @@ class _AppFlowState extends State<AppFlow>
       });
       return;
     }
+    if (widget.universalOnboarding) {
+      await _onboardingStore.clearIfOwnerMismatch(email);
+      await _stampFreshAccountOnboarding(acceptedTerms: true);
+      if (!mounted || _stage != _FlowStage.login) return;
+      setState(() {
+        _loggedInEmail = email;
+        _onboardingStep = OnboardingStep.trackingGoals;
+        if (emailVerified) {
+          _stage = _FlowStage.onboarding;
+        } else {
+          _verifyOrigin = _VerifyOrigin.compactRegister;
+          _stage = _FlowStage.verifyEmail;
+        }
+      });
+      return;
+    }
     unawaited(_onboardingStore
         .clearIfOwnerMismatch(email)
         .then((_) => _stampFreshAccountOnboarding()));
@@ -2343,6 +2511,11 @@ class _AppFlowState extends State<AppFlow>
     _verifyOrigin = null;
     final email = _loggedInEmail;
     switch (origin) {
+      case _VerifyOrigin.compactRegister:
+        setState(() {
+          _onboardingStep = OnboardingStep.trackingGoals;
+          _stage = _FlowStage.onboarding;
+        });
       case _VerifyOrigin.register:
         // The destination _onRegisterSuccess already computed:
         // onboarding at consent, flags stamped at register time.
@@ -2396,7 +2569,7 @@ class _AppFlowState extends State<AppFlow>
   // escape hatch. Local session destruction (token, refresh,
   // email, AND the verified flag — SessionStore.clear covers all
   // four), immediate welcome.
-  Future<void> _onVerificationEscape() async {
+  Future<void> _onVerificationEscape({bool changeEmail = false}) async {
     try {
       await _sessionStore.clear();
     } catch (_) {}
@@ -2407,14 +2580,18 @@ class _AppFlowState extends State<AppFlow>
     setState(() {
       _loggedInEmail = null;
       _verifyOrigin = null;
-      _stage = _FlowStage.welcome;
+      _loginIsRegister = changeEmail;
+      _stage = changeEmail ? _FlowStage.login : _FlowStage.welcome;
     });
   }
 
-  Future<void> _stampFreshAccountOnboarding() async {
+  Future<void> _stampFreshAccountOnboarding({bool acceptedTerms = false}) async {
     try {
-      await _onboardingStore.setHasConsented(false);
-      await _onboardingStore.setIntroConsultationSeen(false);
+      if (acceptedTerms) {
+        await _onboardingStore.setStepMarker(OnboardingStep.trackingGoals.index);
+      }
+      await _onboardingStore.setHasConsented(acceptedTerms);
+      await _onboardingStore.setIntroConsultationSeen(acceptedTerms);
       await _onboardingStore.setOnboardingComplete(false);
     } catch (_) {}
   }
@@ -2529,6 +2706,20 @@ class _AppFlowState extends State<AppFlow>
     _tabsBackend =
         widget.tabsBackend ?? TabsBackend(sessionStore: _sessionStore);
     TabsBackend.onSessionExpired = _onSessionExpired;
+    final logOutbox = LogEntryOutbox.instance;
+    _foregroundLogRetry = ForegroundLogRetry(
+      changes: logOutbox,
+      hasPending: () => logOutbox.hasPendingCreates,
+      canRun: _canRetryForegroundLogs,
+      retry: _retryForegroundLogs,
+    );
+    final habitOutbox = HabitLogOutbox.instance;
+    _foregroundHabitRetry = ForegroundLogRetry(
+      changes: habitOutbox.retryChanges,
+      hasPending: () => habitOutbox.hasPending,
+      canRun: _canRetryForegroundLogs,
+      retry: _retryForegroundHabits,
+    );
     _startWater();
     _ownsMigraineController = widget.migraineController == null;
     _migraineController = widget.migraineController ??
@@ -2963,6 +3154,10 @@ class _AppFlowState extends State<AppFlow>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) {
+      _foregroundLogRetry.stop();
+      _foregroundHabitRetry.stop();
+    }
     // Analytics (Nov 28, 2026): the app leaves the foreground —
     // the allowlist's app_backgrounded point. (Lifecycle
     // autocapture is OFF in the SDK config; this is the explicit
@@ -3041,6 +3236,8 @@ class _AppFlowState extends State<AppFlow>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _foregroundLogRetry.dispose();
+    _foregroundHabitRetry.dispose();
     _healthWakeService?.onBackgroundHealthUpdate = null;
     // Opening hold teardown (Dec 2, 2026): never leave the
     // shared generation service held by a dead flow. No replay —
@@ -3072,22 +3269,66 @@ class _AppFlowState extends State<AppFlow>
     final screenHeight = MediaQuery.sizeOf(context).height;
     return Stack(
       children: [
-        if (_stage == _FlowStage.welcome)
+        if (_stage == _FlowStage.welcome &&
+            (_restoringStoredSession || _storedSessionReadFailed))
+          Scaffold(
+            backgroundColor: NotelColors.palette.background,
+            body: SafeArea(
+              child: Center(
+                child: _storedSessionReadFailed
+                    ? Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Text(
+                              'Could not open your saved session',
+                              textAlign: TextAlign.center,
+                            ),
+                            const SizedBox(height: 12),
+                            FilledButton(
+                              onPressed: () => unawaited(_restoreSession()),
+                              child: const Text('Try again'),
+                            ),
+                          ],
+                        ),
+                      )
+                    : const CircularProgressIndicator(
+                        color: NotelColors.primary,
+                        semanticsLabel: 'Restoring your session',
+                      ),
+              ),
+            ),
+          )
+        else if (_stage == _FlowStage.welcome && !widget.universalOnboarding)
           WelcomeScreen(
             // "Get started" enters the pre-account value flow;
             // "Log In" is unchanged (plain login entry).
             onRegister: _enterPreAccountFlow,
             onLogin: () => _goLogin(false),
           )
-        else if (_stage == _FlowStage.login)
+        else if (_stage == _FlowStage.login || _stage == _FlowStage.welcome)
           LoginScreen(
-            initialRegisterMode: _loginIsRegister,
+            key: ValueKey(_stage),
+            initialRegisterMode: _stage == _FlowStage.login && _loginIsRegister,
             isPreAccountRegister: _loginPreAccountOrigin,
-            onBack: _goWelcome,
-            onLoginSuccess: (s) =>
-                _onLoginSuccess(s.email, s.emailVerified),
-            onRegisterSuccess: (s) =>
-                _onRegisterSuccess(s.email, s.emailVerified),
+            registrationTermsGate: widget.universalOnboarding,
+            onProviderSignupSuccess: widget.universalOnboarding
+                ? (s) {
+                    if (_stage == _FlowStage.welcome) _stage = _FlowStage.login;
+                    _onLoginSuccess(s.email, s.emailVerified,
+                        acceptedSignupTerms: true);
+                  }
+                : null,
+            onBack: _stage == _FlowStage.login ? _goWelcome : null,
+            onLoginSuccess: (s) {
+              if (_stage == _FlowStage.welcome) _stage = _FlowStage.login;
+              _onLoginSuccess(s.email, s.emailVerified);
+            },
+            onRegisterSuccess: (s) {
+              if (_stage == _FlowStage.welcome) _stage = _FlowStage.login;
+              _onRegisterSuccess(s.email, s.emailVerified);
+            },
             authApi: widget.authApi,
             sessionStore: widget.sessionStore,
           )
@@ -3098,6 +3339,10 @@ class _AppFlowState extends State<AppFlow>
             sessionStore: _sessionStore,
             onVerified: () => unawaited(_onVerificationSuccess()),
             onEscape: () => unawaited(_onVerificationEscape()),
+            onChangeEmail: widget.universalOnboarding &&
+                    _verifyOrigin == _VerifyOrigin.compactRegister
+                ? () => unawaited(_onVerificationEscape(changeEmail: true))
+                : null,
           )
         else if (_stage == _FlowStage.resolving)
           // Founder fix (Oct 2026) — post-login routing is resolving
@@ -3114,9 +3359,11 @@ class _AppFlowState extends State<AppFlow>
           OnboardingFlow(
             initialStep: _onboardingStep,
             onboardingStore: _onboardingStore,
+            onboardingSyncOutbox: widget.onboardingSyncOutbox,
             backend: _tabsBackend,
             healthConnectService: widget.healthConnectService,
             notificationService: widget.notificationService,
+            sessionStore: _sessionStore,
             billingService: _billingSync?.service,
             revenueCatService: _revenueCat,
             emailVerified: _sessionEmailVerified,

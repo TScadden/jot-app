@@ -14,8 +14,10 @@ import 'package:tabs_lab/src/features/tools/reminders_screen.dart';
 import 'test_helpers.dart';
 
 /// Builds a TabsBackend against a mock HTTP client with an optional token.
-TabsBackend _backendWith(MockClient client, {String? token}) {
-  final store = FakeSessionStore()..token = token;
+TabsBackend _backendWith(MockClient client, {String? token, String? email}) {
+  final store = FakeSessionStore()
+    ..token = token
+    ..email = email;
   return TabsBackend(client: client, sessionStore: store);
 }
 
@@ -228,7 +230,7 @@ void main() {
       expect(find.text('1/1 DONE'), findsNothing);
     });
 
-    testWidgets('401 → error state, not empty, no crash', (tester) async {
+    testWidgets('401 → unavailable, not empty, no crash', (tester) async {
       final backend = _backendWith(
         MockClient(
             (_) async => http.Response('{"error":"bad token"}', 401)),
@@ -238,21 +240,18 @@ void main() {
       // Dec 19, 2026: a failed load is the error state, never
       // "No habits yet" (Tyson saw that while Today Summary listed
       // his habits).
+      expect(find.text("Couldn't load habits"), findsOneWidget);
       expect(find.text('No habits yet'), findsNothing);
-      expect(find.text('Couldn\'t load habits'), findsOneWidget);
     });
 
-    testWidgets('missing token → error state, not empty, no crash',
+    testWidgets('missing token → unavailable, not empty, no crash',
         (tester) async {
       final backend = _backendWith(
         MockClient((_) async => http.Response('{}', 200)),
       );
       await _pumpScreen(tester, HabitsScreen(backend: backend));
-      // Dec 19, 2026: a failed load is the error state, never
-      // "No habits yet" (Tyson saw that while Today Summary listed
-      // his habits).
+      expect(find.text("Couldn't load habits"), findsOneWidget);
       expect(find.text('No habits yet'), findsNothing);
-      expect(find.text('Couldn\'t load habits'), findsOneWidget);
     });
   });
 
@@ -383,8 +382,13 @@ void main() {
             jsonEncode({'profile': {'reminders': '[]'}}), 200)),
         token: 'tok',
       );
-      await _pumpScreen(tester, RemindersScreen(backend: backend));
+      final notifications = FakeReminderNotificationService();
+      notifications.daily[113500] = '9:0'; // removed user reminder
+      await _pumpScreen(tester, RemindersScreen(
+          backend: backend, notificationService: notifications));
       expect(find.text('No reminders yet'), findsOneWidget);
+      expect(notifications.cancelled, contains(113500));
+      expect(notifications.daily.containsKey(113500), isFalse);
     });
 
     testWidgets('401 → failure state, no crash', (tester) async {
@@ -558,7 +562,7 @@ void main() {
 
     testWidgets('renders note title, text, and date', (tester) async {
       await _pumpScreen(tester,
-          NotesScreen(backend: _backendWith(notesClient(), token: 'tok')));
+          NotesScreen(backend: _backendWith(notesClient(), token: 'tok', email: 'notes@example.test')));
       expect(find.text('Evening note'), findsOneWidget);
       expect(find.text('Heart rate spike after shower'), findsOneWidget);
       expect(
@@ -576,7 +580,7 @@ void main() {
               ],
             }),
             200)),
-        token: 'tok',
+        token: 'tok', email: 'notes@example.test',
       );
       await _pumpScreen(tester, NotesScreen(backend: backend));
       expect(find.text('This is a log, not a note'), findsNothing);
@@ -590,7 +594,7 @@ void main() {
               'profile': {'userLists': '[]'}
             }),
             200)),
-        token: 'tok',
+        token: 'tok', email: 'notes@example.test',
       );
       await _pumpScreen(tester, NotesScreen(backend: backend));
       expect(find.text('No notes yet'), findsOneWidget);
@@ -600,7 +604,7 @@ void main() {
       final backend = _backendWith(
         MockClient(
             (_) async => http.Response('{"error":"bad token"}', 401)),
-        token: 'tok',
+        token: 'tok', email: 'notes@example.test',
       );
       await _pumpScreen(tester, NotesScreen(backend: backend));
       expect(find.text('Couldn\'t load notes'), findsOneWidget);

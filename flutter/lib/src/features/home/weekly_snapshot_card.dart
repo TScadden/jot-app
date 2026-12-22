@@ -6,7 +6,6 @@ import 'package:tabs_lab/src/data/weekly_snapshot.dart';
 import 'package:tabs_lab/src/data/weekly_snapshot_cache.dart';
 import 'package:tabs_lab/src/features/tools/coach_mascot.dart';
 import 'package:tabs_lab/src/features/home/vitals_strip.dart';
-import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/notel_glass.dart';
 
@@ -79,11 +78,15 @@ class WeeklySnapshotCard extends StatefulWidget {
   /// tests inject a fresh instance so entries never leak across cases.
   final WeeklySnapshotCache? cache;
 
+  /// Advances after the signed-in session's local health capture lands.
+  final int localHealthRevision;
+
   const WeeklySnapshotCard({
     super.key,
     this.loadData,
     this.localData,
     this.cache,
+    this.localHealthRevision = 0,
   });
 
   @override
@@ -160,9 +163,54 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
     }
   }
 
+  @override
+  void didUpdateWidget(covariant WeeklySnapshotCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.localHealthRevision == widget.localHealthRevision ||
+        _requiresConfirmedSnapshot(_selected) ||
+        (_loaded != null && !_loaded!.isEmpty &&
+            _selected != SnapshotMetric.hrSpikes)) {
+      return;
+    }
+    // The first Health Connect results can arrive after the chart's
+    // initial read. Paint those local rows without waiting for a remount
+    // or launching another capture. An already good chart stays visible.
+    try {
+      final local = widget.localData?.call(_selected);
+      if (local != null && !local.isEmpty && local.metric == _selected &&
+          (_loaded == null || _loaded!.isEmpty ||
+              _hasMoreSpikeDays(local, _loaded))) {
+        _loaded = local;
+      }
+    } catch (_) {
+      // A missing store leaves the existing in-flight or empty UI alone.
+    }
+  }
+
+  bool _hasMoreSpikeDays(WeeklySnapshotMetricData newer,
+      WeeklySnapshotMetricData? older) {
+    if (newer.metric != SnapshotMetric.hrSpikes ||
+        older?.metric != SnapshotMetric.hrSpikes) {
+      return false;
+    }
+    if (newer.points.isEmpty || older!.points.isEmpty ||
+        newer.points.last.dateStr != older.points.last.dateStr) {
+      return false;
+    }
+    final current = newer.points.where((p) => p.value != null).length;
+    final previous = older.points.where((p) => p.value != null).length;
+    return current > previous;
+  }
+
   /// WSNAP — the data [m] can paint with NO wait: the session cache
   /// entry, else the synchronous local store snapshot. Null when
   /// neither holds a non-empty week (or no loader is wired).
+  static bool _requiresConfirmedSnapshot(SnapshotMetric metric) =>
+      metric == SnapshotMetric.logs ||
+      metric == SnapshotMetric.habitCompletion ||
+      metric == SnapshotMetric.morningScore ||
+      metric == SnapshotMetric.bloodPressure;
+
   WeeklySnapshotMetricData? _paintableNow(SnapshotMetric m) {
     if (widget.loadData == null) return null;
     final cached = _cache.lookup(m);
@@ -173,7 +221,7 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
     } catch (_) {
       local = null;
     }
-    if (local != null && !local.isEmpty) return local;
+    if (local != null && (!local.isEmpty || _requiresConfirmedSnapshot(m))) return local;
     // An honest cached empty still paints instantly (no 30 s
     // wait for a genuinely empty week) — it just never
     // shadows local data (VERA-WSNAP revision).
@@ -253,7 +301,8 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
       if (background) return;
       final painted = _loaded;
       setState(() {
-        if (painted == null || painted.isEmpty) {
+        if (!_requiresConfirmedSnapshot(metric) &&
+            (painted == null || painted.isEmpty)) {
           _loaded = emptyMetricData(metric);
         }
         _loadInFlight = false;
@@ -276,7 +325,9 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
     // better truth until a non-empty result lands.
     final painted = _loaded;
     final keepPainted =
-        data.isEmpty && painted != null && !painted.isEmpty;
+        !_requiresConfirmedSnapshot(metric) && data.isEmpty && painted != null &&
+        painted.metric == metric && !painted.isEmpty ||
+        (painted != null && _hasMoreSpikeDays(painted, data));
     if (!keepPainted && _latestLoadFor[metric] == generation) {
       _cache.store(metric, data,
           generation: cacheGeneration, loadToken: loadToken);
@@ -343,8 +394,13 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
     // load landed yet it must not paint as data while the first load
     // is in flight (founder, Dec 18 2026: "it said 0 logs, then my
     // logs loaded"). Show the loading state instead.
-    final showContent =
+    final snapshotUnavailable = _requiresConfirmedSnapshot(_selected) &&
+        widget.loadData != null &&
+        _loaded == null &&
+        (!_loadInFlight || _loadTimedOut);
+    final showContent = !snapshotUnavailable &&
         !data.isEmpty && (_loaded != null || !_loadInFlight || _loadTimedOut);
+    final lastSyncedAt = data.lastSyncedAt;
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 6.0),
       // Home finish (Dec 3, 2026): the SAME shared NotelGlass
@@ -371,21 +427,34 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
             const SizedBox(height: 8),
             if (showContent) ...[
               _headline(data),
+              if (lastSyncedAt != null)
+                Text(
+                  'Last synced ${MaterialLocalizations.of(context).formatShortDate(lastSyncedAt)}'
+                  ' · ${MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(lastSyncedAt))}',
+                  style: TextStyle(color: NotelColors.textSecondary),
+                ),
               const SizedBox(height: 16),
               _tooltip(data),
-              // Round 14 — keyed by metric + load generation so the
-              // draw-in animation restarts on every metric switch and
-              // refresh, not just first paint.
-              _SnapshotChart(
-                key: ValueKey('${_selected.name}_$_loadGeneration'),
-                data: data,
-                selectedIndex: _selectedPoint,
-                onSelectIndex: (i) => setState(() => _selectedPoint = i),
+              // Background results must not restart a chart animation
+              // while Home is being scrolled. Isolate chart painting.
+              RepaintBoundary(
+                child: _SnapshotChart(
+                  key: ValueKey(_selected),
+                  data: data,
+                  selectedIndex: _selectedPoint,
+                  onSelectIndex: (i) => setState(() => _selectedPoint = i),
+                ),
               ),
             ] else ...[
               Align(alignment: Alignment.centerRight, child: _refreshButton()),
               if (_loadInFlight && !_loadTimedOut)
                 _loadingState()
+              else if (snapshotUnavailable)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 24),
+                  child: Text('Could not load your week. Tap refresh to try again.',
+                      textAlign: TextAlign.center),
+                )
               else
                 _emptyState(data),
             ],
@@ -645,7 +714,7 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
         const {
           'Resting Heart Rate',
           'Sleep Hours',
-          'Active Calories',
+          'Total Calories',
         }.contains(data.metric.displayName)) {
       final noun = switch (data.metric) {
         SnapshotMetric.restingHeartRate => 'resting heart rate',
@@ -1012,10 +1081,9 @@ class _MetricDropdownPanelState extends State<_MetricDropdownPanel> {
 /// Completion), dual Sys/Dia lines (Blood Pressure), day labels, and
 /// tap-to-select.
 ///
-/// Round 14 — the series draws itself in on appearance (a left-to-right
-/// reveal driven by [progress]); day labels are never clipped. Under
-/// reduced motion the chart renders complete instantly.
-class _SnapshotChart extends StatefulWidget {
+/// Draw the complete chart as soon as the data is available, without
+/// scheduling another repaint animation during Home scrolling.
+class _SnapshotChart extends StatelessWidget {
   final WeeklySnapshotMetricData data;
   final int? selectedIndex;
   final ValueChanged<int?> onSelectIndex;
@@ -1028,33 +1096,7 @@ class _SnapshotChart extends StatefulWidget {
   });
 
   @override
-  State<_SnapshotChart> createState() => _SnapshotChartState();
-}
-
-class _SnapshotChartState extends State<_SnapshotChart>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 650),
-    )..forward();
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    // Reduced motion: no controller animation — the painter draws the
-    // full chart (progress 1) with no repaint subscription.
-    final progress = animationsDisabled(context) ? null : _controller;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTapUp: (details) {
@@ -1063,14 +1105,14 @@ class _SnapshotChartState extends State<_SnapshotChart>
         final local = box.globalToLocal(details.globalPosition);
         // Taps map over the plot area, right of the y-axis gutter.
         final chartWidth = box.size.width - _SnapshotChartPainter.axisGutter;
-        final stepX = chartWidth / widget.data.points.length;
+        final stepX = chartWidth / data.points.length;
         final idx = ((local.dx - _SnapshotChartPainter.axisGutter) / stepX)
             .floor()
             .clamp(
           0,
-          widget.data.points.length - 1,
+          data.points.length - 1,
         );
-        widget.onSelectIndex(idx == widget.selectedIndex ? null : idx);
+        onSelectIndex(idx == selectedIndex ? null : idx);
       },
       child: SizedBox(
         height: WeeklySnapshotCard.chartHeight,
@@ -1080,9 +1122,8 @@ class _SnapshotChartState extends State<_SnapshotChart>
             // labels match the app's text (a bare TextPainter style
             // has no family).
             baseStyle: DefaultTextStyle.of(context).style,
-            data: widget.data,
-            selectedIndex: widget.selectedIndex,
-            progress: progress,
+            data: data,
+            selectedIndex: selectedIndex,
           ),
           child: const SizedBox.expand(),
         ),
@@ -1095,18 +1136,13 @@ class _SnapshotChartPainter extends CustomPainter {
   final WeeklySnapshotMetricData data;
   final int? selectedIndex;
 
-  /// Draw-in progress, 0..1. Null = draw everything (reduced motion /
-  /// tests). Subscribed as the repaint notifier when non-null.
-  final Animation<double>? progress;
-
   final TextStyle baseStyle;
 
   _SnapshotChartPainter({
     required this.baseStyle,
     required this.data,
     required this.selectedIndex,
-    this.progress,
-  }) : super(repaint: progress);
+  });
 
   /// Home mock redesign (Dec 18, 2026): y-axis labels sit in this
   /// left gutter; day labels below; value labels above each bar.
@@ -1176,15 +1212,11 @@ class _SnapshotChartPainter extends CustomPainter {
 
     double cx(int i) => axisGutter + (i + 0.5) * stepX;
 
-    final p = progress == null
-        ? 1.0
-        : Curves.easeOutCubic.transform(progress!.value);
-
     if (data.metric.isBloodPressure) {
       // Blood pressure keeps its two lines, inside the plot area.
       canvas.save();
       canvas.translate(axisGutter, 0);
-      canvas.clipRect(Rect.fromLTRB(0, 0, plotW * p, size.height));
+      canvas.clipRect(Rect.fromLTRB(0, 0, plotW, size.height));
       final grid = Paint()
         ..color = NotelColors.chartGrid
         ..strokeWidth = 1;
@@ -1195,7 +1227,7 @@ class _SnapshotChartPainter extends CustomPainter {
       _paintBloodPressure(canvas, chartH, stepX);
       canvas.restore();
     } else {
-      _paintBars(canvas, size, chartH, stepX, p);
+      _paintBars(canvas, size, chartH, stepX, 1);
     }
 
     // X-axis weekday labels.
@@ -1399,8 +1431,7 @@ class _SnapshotChartPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _SnapshotChartPainter old) =>
       old.data != data ||
-      old.selectedIndex != selectedIndex ||
-      old.progress != progress;
+      old.selectedIndex != selectedIndex || old.baseStyle != baseStyle;
 }
 
 /// Home finish package (Dec 3, 2026) — the Weekly Snapshot

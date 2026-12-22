@@ -1,0 +1,21 @@
+name: Verify Notes redesign
+on:
+  push:
+    branches: [rusty/notes-redesign]
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze
+      - run: flutter test --reporter expanded test/tools_r48a_test.dart test/tools_team_a_test.dart test/tools_screen_test.dart

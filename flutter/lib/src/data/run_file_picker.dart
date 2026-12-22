@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/services.dart';
 
 /// Runs tool (Nov 29, 2026) — failure from the run-file picker
@@ -57,7 +58,7 @@ class RunFilePicker {
         throw const RunPickException(
             'READ_FAILED', "Couldn't read this file. Please try a different file.");
       }
-      return PickedRunFile(name: name, bytes: base64Decode(b64));
+      return PickedRunFile(name: name, bytes: await compute(base64Decode, b64));
     } on RunPickException {
       rethrow;
     } on PlatformException catch (e) {

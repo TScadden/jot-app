@@ -10,21 +10,20 @@ import 'package:tabs_lab/src/theme/notel_colors.dart';
 /// access grid).
 ///
 /// [rows] is the TRUE entitlement split, never copy-invented,
-/// per the Dec 9, 2026 free-tier audit (FREE-TIER.md): nine
+/// per the Dec 9, 2026 free-tier audit (FREE-TIER.md): six
 /// headline free pillars, included in both tiers (the Free
 /// column carries these and only these — small free items stay
-/// out of this headline-only table), then nine Premium-only
+/// out of this headline-only table), then ten Premium-only
 /// rows: the five Membership grid names (the Health Coach's
 /// isUnlimited check, Quick Log's Premium explainer for AI
 /// suggestions, Connect AI's Premium gate, Patterns' numbers
 /// gate, and the Medication Timeline's membership lock), then
-/// the audit's four new Premium finds
+/// the audit's four new Premium finds plus AI Progress Reports
 /// (Tips and Tricks' membership-gated screen, the fail-closed
 /// weekly report entitlement, automatic Appointment Prep
 /// generation, and creating a data share). Where a feature is
 /// free but its automation or act is Premium, the free part is
-/// its own both-tiers row (Progress reports) or stays free
-/// without a row, and the Premium label names the automation
+/// stays free without a row, and the Premium label names the automation
 /// or act. Included = a drawn check icon; not included = a
 /// drawn dash (a short line), never emoji/text glyphs.
 ///
@@ -36,19 +35,17 @@ import 'package:tabs_lab/src/theme/notel_colors.dart';
 class TierCompareTable extends StatelessWidget {
   const TierCompareTable({super.key});
 
-  /// (label, included in Free, included in Premium): the nine
+  /// (label, included in Free, included in Premium): the six
   /// both-tiers pillars, then the five Membership grid rows in
   /// the grid's order, then the audit's four new Premium finds
   /// in audit order.
   static const rows = <(String, bool, bool)>[
-    ('Daily tracking', true, true),
+    ('Daily logging', true, true),
     ('Daily Score', true, true),
-    ('Heart tracking', true, true),
-    ('Sleep tracking', true, true),
+    // Heart and sleep remain included in both tiers; this is only a display row.
+    ('Health Tracking', true, true),
     ('Labs records', true, true),
-    ('Streaks, gems & Badges', true, true),
     ('Medications & Med Scan', true, true),
-    ('Progress reports', true, true),
     ('Wrapped', true, true),
     ('AI Coach', false, true),
     ('AI suggestions', false, true),
@@ -56,6 +53,7 @@ class TierCompareTable extends StatelessWidget {
     ('Patterns', false, true),
     ('Medication timeline', false, true),
     ('Tips and Tricks', false, true),
+    ('Progress reports', false, true),
     ('Weekly report automation', false, true),
     ('Appointment Prep automation', false, true),
     ('Share data with friends', false, true),

@@ -1,0 +1,21 @@
+name: Verify health tracking comparison (no upload)
+on:
+  push:
+    branches: [rusty/health-tracking-comparison]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test --reporter expanded test/paywall_tier_table_test.dart test/membership_screen_rebuild_test.dart test/onboarding_flow3_test.dart test/billing_takeover_test.dart test/billing_cancel_link_test.dart

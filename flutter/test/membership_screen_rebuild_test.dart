@@ -278,6 +278,11 @@ void main() {
       expect(find.text('Manage subscription'), findsNothing);
       expect(find.text('Monthly Plan'), findsOneWidget);
       expect(find.text('Yearly Plan'), findsOneWidget);
+      final comparison = find.byKey(const ValueKey('membership_compare_table'));
+      expect(tester.getTopLeft(find.text('Monthly Plan')).dy,
+          lessThan(tester.getTopLeft(comparison).dy));
+      expect(tester.getTopLeft(find.text('Yearly Plan')).dy,
+          lessThan(tester.getTopLeft(comparison).dy));
       expect(find.text('Subscribe with Google Play'), findsOneWidget);
       expect(
           find.text(
