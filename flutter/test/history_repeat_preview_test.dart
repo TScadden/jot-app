@@ -98,8 +98,10 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Repeat entry'));
-    await tester.tap(find.text('Repeat entry'));
+    // Log polish (Dec 19) made the header action a round icon button;
+    // the preview dialog still carries the 'Repeat entry' label.
+    await tester.tap(find.byTooltip('Repeat last entry'));
+    await tester.tap(find.byTooltip('Repeat last entry'));
     await tester.pumpAndSettle();
     expect(find.text('Repeat entry?'), findsOneWidget);
     expect(
@@ -117,7 +119,7 @@ void main() {
     expect(outbox.entries, isEmpty);
     expect(server.postCount, 0);
 
-    await tester.tap(find.text('Repeat entry'));
+    await tester.tap(find.byTooltip('Repeat last entry'));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton, 'Repeat entry'));
     await tester.pumpAndSettle();
@@ -135,7 +137,7 @@ void main() {
       home: HistoryScreen(backend: server.backend(), outbox: outbox),
     ));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Repeat entry'));
+    await tester.tap(find.byTooltip('Repeat last entry'));
     await tester.pumpAndSettle();
     server.session.email = 'other@example.test';
     await tester.tap(find.widgetWithText(FilledButton, 'Repeat entry'));

@@ -156,7 +156,7 @@ void main() {
 
     await tester.tap(find.text('General · 0'));
     await tester.pumpAndSettle();
-    await tester.tap(find.textContaining('TODAY ·'));
+    await tester.tap(find.textContaining('Today ·'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'missing');
     await tester.pumpAndSettle();
