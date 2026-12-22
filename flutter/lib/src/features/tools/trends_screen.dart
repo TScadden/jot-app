@@ -53,12 +53,20 @@ class TrendsEntry {
   final String categoryId;
   final String chips;
 
+  /// False when the stored timestamp carried a DATE but no clock time
+  /// (Dec 22, 2026). Such a row parses to local midnight, which piles
+  /// it onto the 12 AM bar of the hour chart and invents a time the
+  /// user never logged — so the hour chart leaves it out. Everything
+  /// else (totals, Category Focus, the entry lists) still counts it.
+  final bool hasClockTime;
+
   const TrendsEntry({
     required this.id,
     required this.body,
     required this.timestamp,
     required this.categoryId,
     required this.chips,
+    this.hasClockTime = true,
   });
 
   factory TrendsEntry.fromJson(Map<String, dynamic> json) {
@@ -68,6 +76,7 @@ class TrendsEntry {
       timestamp: parseEpochMs(json['timestamp']),
       categoryId: idStringFromJson(json['categoryId']),
       chips: '${json['chips'] ?? ''}',
+      hasClockTime: timestampHasClockTime(json['timestamp']),
     );
   }
 }
@@ -143,10 +152,15 @@ class _TrendsScreenState extends State<TrendsScreen> {
     return dt.year == sel.year && dt.month == sel.month && dt.day == sel.day;
   }
 
+  /// Entries left out of the hour chart because they carry no clock
+  /// time (see [TrendsEntry.hasClockTime]).
+  int get _entriesWithoutAClockTime =>
+      _entries.where((e) => e.timestamp > 0 && !e.hasClockTime).length;
+
   Map<int, int> get _frequencyByHour {
     final out = <int, int>{};
     for (final e in _entries) {
-      if (e.timestamp <= 0) continue;
+      if (e.timestamp <= 0 || !e.hasClockTime) continue;
       final dt = DateTime.fromMillisecondsSinceEpoch(e.timestamp);
       // All-time mode buckets every entry by hour of day, any day.
       if (_allTime || _isOnSelectedDay(dt)) {
@@ -160,7 +174,7 @@ class _TrendsScreenState extends State<TrendsScreen> {
     if (_selectedHour == null) return const [];
     final out = [
       for (final e in _entries)
-        if (e.timestamp > 0)
+        if (e.timestamp > 0 && e.hasClockTime)
           () {
             final dt = DateTime.fromMillisecondsSinceEpoch(e.timestamp);
             // All-time mode: the hour matches on any day.
@@ -458,6 +472,7 @@ class _TrendsScreenState extends State<TrendsScreen> {
                 const SizedBox(height: 8),
                 _HourlyChart(
                   data: _frequencyByHour,
+                  withoutAClockTime: _entriesWithoutAClockTime,
                   selectedHour: _selectedHour,
                   onHourSelected: (h) => setState(() => _selectedHour =
                       _selectedHour == h ? null : h),
@@ -812,10 +827,14 @@ class _HourlyChart extends StatelessWidget {
   final int? selectedHour;
   final void Function(int hour) onHourSelected;
 
+  /// How many entries were left out for carrying no clock time.
+  final int withoutAClockTime;
+
   const _HourlyChart({
     required this.data,
     required this.selectedHour,
     required this.onHourSelected,
+    this.withoutAClockTime = 0,
   });
 
   /// Log polish (Dec 19): all 24 hours fit the card width (no
@@ -898,6 +917,16 @@ class _HourlyChart extends StatelessWidget {
                         ],
             ),
           ),
+          if (withoutAClockTime > 0) ...[
+            const SizedBox(height: 4),
+            Text(
+              withoutAClockTime == 1
+                  ? '1 entry saved without a time is not shown here'
+                  : '$withoutAClockTime entries saved without a time are '
+                      'not shown here',
+              style: TextStyle(fontSize: 12, color: NotelColors.textSecondary),
+            ),
+          ],
         ],
       ),
     );
@@ -1254,6 +1283,25 @@ int parseEpochMs(dynamic v) {
     if (dt != null) return dt.millisecondsSinceEpoch;
   }
   return 0;
+}
+
+/// True unless [v] is a date-only string such as `2026-08-14` or
+/// `2026-08-14T00:00` with no time at all — those carry no clock
+/// time, and Dart parses them to LOCAL midnight, so counting them
+/// by hour would stack them on 12 AM. Epoch millis (num or numeric
+/// string) always carry a real instant. Never throws.
+bool timestampHasClockTime(dynamic v) {
+  if (v is! String) return true;
+  final s = v.trim();
+  if (s.isEmpty) return true;
+  if (int.tryParse(s) != null) return true;
+  // An ISO-8601 value with no 'T'/space separator is a bare date.
+  final sep = s.contains('T') ? 'T' : (s.contains(' ') ? ' ' : null);
+  if (sep == null) return DateTime.tryParse(s) == null;
+  final time = s.split(sep)[1];
+  // `2026-08-14T00:00:00Z` from a date-only source is still a real
+  // instant as far as we can tell, so only an empty time part counts.
+  return time.trim().isNotEmpty;
 }
 
 /// Sync-pull entries → view rows. Skips malformed rows; never throws.
