@@ -181,8 +181,14 @@ class SleepScreen extends StatefulWidget {
   /// calling this to switch the slot back to the Heart screen.
   final VoidCallback? onShowHeart;
 
+  /// Keep-alive tabs (Dec 22, 2026) - fires when the shell shows
+  /// this already-mounted screen again, so the open-time loads
+  /// re-run behind the painted (cached) UI. Null outside the shell.
+  final Listenable? reentry;
+
   const SleepScreen({
     super.key,
+    this.reentry,
     this.backend,
     this.healthConnect,
     this.historyQueries,
@@ -305,6 +311,22 @@ class _SleepScreenState extends State<SleepScreen> {
     _backend = widget.backend ?? TabsBackend();
     _hc = widget.healthConnect ?? HealthConnectService();
     _queries = widget.historyQueries ?? HealthHistoryQueries(hc: _hc);
+    widget.reentry?.addListener(_onTabReentered);
+    _load();
+  }
+
+  @override
+  void dispose() {
+    widget.reentry?.removeListener(_onTabReentered);
+    super.dispose();
+  }
+
+  /// Keep-alive tabs (Dec 22, 2026) - the shell showed this screen
+  /// again. This re-runs the same open-time loads `initState`
+  /// fires, which is what returning to this tab did back when
+  /// every visit built a brand new screen.
+  void _onTabReentered() {
+    if (!mounted) return;
     _load();
   }
 

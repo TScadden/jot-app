@@ -19,6 +19,7 @@ import 'package:tabs_lab/src/features/shell/heart_sleep_mode.dart';
 import 'package:tabs_lab/src/features/shell/nav_dock.dart';
 import 'package:tabs_lab/src/features/shell/nav_dock_glass_light.dart';
 import 'package:tabs_lab/src/features/shell/nav_dock_solid.dart';
+import 'package:tabs_lab/src/features/shell/tab_reentry.dart';
 import 'package:tabs_lab/src/features/tools/sleep_screen.dart';
 import 'package:tabs_lab/src/features/tools/tools_screen.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
@@ -45,22 +46,42 @@ import 'package:tabs_lab/src/theme/app_background.dart';
 /// - The dock is NOT shown on splash / welcome / login — same as native
 ///   (those stages never reach this shell).
 ///
-/// Round 40 — direction-aware dock tab transitions. Tab-state audit
-/// first: this shell has NEVER preserved per-tab state — the body was
-/// a plain `switch (_tab)` mounting only the selected screen, so
-/// leaving a tab disposed its State and returning remounted it fresh
-/// (round-35 tests pin exactly that: "Home remounts on tab switch").
-/// There is no IndexedStack, no per-tab Navigator, no keep-alive.
-/// This round preserves that behavior exactly: at rest only the
-/// settled tab is mounted; during a switch the outgoing tab stays
-/// mounted in its own slot only until the 300ms slide completes, then
-/// it is removed and disposed precisely as the old instant swap did.
+/// Keep-alive tabs (Dec 22, 2026) — tab screens now live for the
+/// life of the shell. Until this change the shell had NEVER
+/// preserved per-tab state: leaving a tab disposed its State and
+/// returning remounted it fresh, so every switch paid for building
+/// the whole incoming screen inside the frame that handled the tap.
+/// Measured on a throwaway widget-test probe (tap a dock cell, time
+/// the frames), that frame cost 78-95ms on a return visit against
+/// 4-7ms for a frame of the slide that follows it — the lag the
+/// founder reported ("the app is lagging every time I switch tabs",
+/// Dec 22). Keeping the screens alive brings it to ~9ms.
 ///
-/// The slide is a paired two-slot arrangement:
-/// - Two keyed slots ping-pong. A screen is born in a slot, slides in
-///   in that slot, later slides out in the SAME slot, then is dropped.
-///   Screens never change slots mid-life, so neither screen's State is
-///   ever recreated by the transition machinery itself.
+/// What that means for the body:
+/// - Each tab that has been visited owns a permanent, keyed slot in
+///   the body Stack, in DockTab order. Screens mount lazily on the
+///   first visit (a cold start still builds Home alone) and are
+///   never disposed afterwards, so no switch rebuilds a screen.
+/// - A tab that is neither settled nor sliding sits Offstage with
+///   its tickers off: not laid out, not painted, not animating.
+/// - Shell rebuilds do not reach the screens. `_screenFor` hands out
+///   a CACHED widget instance per tab, so a `setState` for a
+///   nav-label change or a slide frame does not rebuild all four
+///   screens (which, measured, made the switch worse than before the
+///   change). The cache is dropped when an input a screen is built
+///   from changes.
+/// - Returning to a tab no longer restarts its loads for free, so
+///   the shell fires a per-tab [TabReentrySignal] instead and each
+///   screen re-runs its own open-time refresh behind the painted
+///   cached UI. It fires once the slide has settled, so the refresh
+///   never lands mid-animation.
+/// - The per-tab state hacks this makes redundant (HomeDataCache /
+///   QuickLogCache seeding, ToolsBrowseState's scroll snapshot,
+///   QuickLogTabDraft) all stay: they still serve cold start, and
+///   the caches still back the first paint.
+///
+/// The slide itself is unchanged in feel — the two participating
+/// screens travel as a pair:
 /// - Direction is pure index comparison (DockTab order IS the spec
 ///   order 0 Home, 1 Tools, 2 Quick Log, 3 Heart):
 ///   target index > current → incoming enters from the right and the
@@ -71,12 +92,13 @@ import 'package:tabs_lab/src/theme/app_background.dart';
 ///   screens stay fully opaque).
 /// - 300ms + Curves.easeOut, matching Round 22's SlidePageRoute feel.
 /// - Same-tab tap is a no-op (no transition), as before.
-/// - Rapid taps never queue: a tap mid-slide disposes the stale
-///   outgoing screen immediately, the currently-entering screen
-///   becomes the new outgoing FROM ITS CAPTURED mid-slide offset (no
-///   positional snap), and the new target enters the freed slot.
+/// - Rapid taps never queue: a tap mid-slide leaves the stale
+///   outgoing screen parked at rest (Offstage, and no longer
+///   disposed), the currently-entering screen becomes the new
+///   outgoing FROM ITS CAPTURED mid-slide offset (no positional
+///   snap), and the new target slides in from its own slot.
 /// - Reduced motion (`animationsDisabled`): instant swap, as before —
-///   no controller run, no second screen mounted.
+///   no controller run, no second screen on stage.
 /// - The dock is untouched: `_tab` (its `selected:` source) updates in
 ///   the same setState that starts the slide, so the Round 19c pill
 ///   spring and the quick-log ring stay in sync on multi-tab jumps.
@@ -165,18 +187,37 @@ class _MainShellState extends State<MainShell>
   HeartSleepMode _heartSleepMode = HeartSleepMode.heart;
   late final HeartSleepModeStore _heartSleepModeStore;
 
-  // Round 40 — the two slide slots. `_slots[i]` is the tab whose
-  // screen currently lives in slot i (null = empty). At rest exactly
-  // one slot is occupied, by `_tab`, in `_settledSlot`. During a slide
-  // `_fromSlot` holds the outgoing tab and `_toSlot` the incoming one;
-  // on completion the outgoing slot is emptied (its State disposed —
-  // the pre-Round-40 destroy-on-switch semantics) and `_toSlot`
-  // becomes `_settledSlot`.
-  final List<DockTab?> _slots = [DockTab.home, null];
-  int _settledSlot = 0;
-  int _fromSlot = 0;
-  int _toSlot = 0;
+  // Keep-alive tabs (Dec 22, 2026) — this replaces Round 40's pair
+  // of ping-ponging slide slots, which mounted only the settled tab
+  // and disposed each outgoing screen as its slide finished.
+  //
+  // Each visited tab now owns a permanent slot in the body Stack,
+  // so a switch no longer rebuilds the incoming screen from scratch
+  // inside the tap frame (the measured cost of that rebuild, 78-95ms
+  // per switch, was the lag the founder reported on Dec 22; it is
+  // ~9ms now). `_mounted` is the set of tabs that have been visited
+  // (screens mount lazily on first visit, so a cold start still
+  // builds Home alone); a mounted tab that is neither the settled
+  // tab nor a slide participant sits Offstage with its tickers
+  // off, so it is neither laid out, painted, nor animated.
+  final Set<DockTab> _mounted = {DockTab.home};
+
+  // The tab sliding OUT of view, non-null only while `_sliding`.
+  DockTab? _slideFrom;
   bool _sliding = false;
+
+  /// Keep-alive tabs — the tab whose reentry refresh is waiting for
+  /// the slide to finish (see [_fireReentry]). A retarget overwrites
+  /// it, so only the tab actually landed on refreshes.
+  DockTab? _pendingReentry;
+
+  /// Keep-alive tabs — per-tab reentry signals. A tab that is
+  /// entered while already mounted gets its signal fired so its
+  /// screen can re-run its open-time loads behind the painted UI
+  /// (what the old destroy-and-rebuild got for free).
+  final Map<DockTab, TabReentrySignal> _reentry = {
+    for (final tab in DockTab.values) tab: TabReentrySignal(),
+  };
 
   // Slide geometry for the in-flight transition. The incoming screen
   // always travels `_inBegin → Offset.zero`; the outgoing travels
@@ -287,6 +328,9 @@ class _MainShellState extends State<MainShell>
       _quickLogDraft.invalidate();
       _quickLogDraft = QuickLogTabDraft(owner: widget.email?.trim().toLowerCase());
     }
+    // Keep-alive tabs: the cached tab widgets were built from this
+    // widget's fields, so any change to them must be rebuilt in.
+    if (oldWidget != widget) _invalidateScreenCache();
   }
 
   @override
@@ -306,6 +350,9 @@ class _MainShellState extends State<MainShell>
     AppBackgroundController.instance
         .removeListener(_onAppBackgroundChanged);
     _slideController.dispose();
+    for (final signal in _reentry.values) {
+      signal.dispose();
+    }
     super.dispose();
   }
 
@@ -339,13 +386,13 @@ class _MainShellState extends State<MainShell>
 
   void _onSlideStatus(AnimationStatus status) {
     if (status != AnimationStatus.completed || !_sliding) return;
-    // Slide finished: drop the outgoing screen (disposing its State,
-    // exactly as the old instant swap did) and settle on the target.
+    // Slide finished: the outgoing screen stays mounted (keep-alive)
+    // and simply goes Offstage with its tickers off.
     setState(() {
-      _slots[_fromSlot] = null;
-      _settledSlot = _toSlot;
+      _slideFrom = null;
       _sliding = false;
     });
+    _flushPendingReentry();
   }
 
   Future<void> _refreshNavLabels() async {
@@ -368,7 +415,10 @@ class _MainShellState extends State<MainShell>
   Future<void> _loadHeartSleepMode() async {
     final mode = await _heartSleepModeStore.loadMode();
     if (mounted && mode != _heartSleepMode) {
-      setState(() => _heartSleepMode = mode);
+      setState(() {
+        _heartSleepMode = mode;
+        _invalidateScreenCache(DockTab.heart);
+      });
     }
   }
 
@@ -378,7 +428,10 @@ class _MainShellState extends State<MainShell>
   /// the switch (the store swallows it).
   void _setHeartSleepMode(HeartSleepMode mode) {
     if (mode == _heartSleepMode) return;
-    setState(() => _heartSleepMode = mode);
+    setState(() {
+      _heartSleepMode = mode;
+      _invalidateScreenCache(DockTab.heart);
+    });
     unawaited(_heartSleepModeStore.saveMode(mode));
   }
 
@@ -419,38 +472,50 @@ class _MainShellState extends State<MainShell>
     // dock invisible on the next tab. Both paths below setState,
     // so this plain mutation rides along.
     _homeDrawerOpen = false;
+    // Keep-alive tabs: a tab already mounted is being shown again,
+    // so its screen refreshes behind the painted UI. Fired after
+    // the frame so the switch itself stays cheap, and never on a
+    // first visit (initState has just run the same loads).
+    final reentered = _mounted.contains(tab);
+    // Keep-alive tabs: disposing the outgoing screen used to drop
+    // its focus for free, taking the keyboard down with it. The
+    // screen now survives the switch, so a focused field (Tools'
+    // search, Quick Log's note) would hold the keyboard up over
+    // the tab being entered and raise it again on return. Dropping
+    // focus here restores the old behaviour exactly; the field's
+    // text is untouched, so the restore assertions still hold.
+    FocusManager.instance.primaryFocus?.unfocus();
     if (animationsDisabled(context)) {
-      // Instant swap, as before Round 40. Land the new tab in the
-      // slot the current (or in-flight target) screen occupies so no
-      // screen changes parent, and drop everything else.
-      final slot = _sliding ? _toSlot : _settledSlot;
+      // Instant swap, as before Round 40 — the screens stay mounted
+      // either way, so this is just the settled tab changing.
       _slideController.stop();
       setState(() {
-        _slots[slot] = tab;
-        _slots[1 - slot] = null;
-        _settledSlot = slot;
+        _mounted.add(tab);
+        _slideFrom = null;
         _sliding = false;
         _tab = tab;
       });
+      _fireReentry(tab, reentered);
       return;
     }
     // Direction: purely by tab index (DockTab declaration order is
     // the spec order). Right jump → travel leftwards: incoming starts
     // at +1 width, outgoing ends at −1 width. Left jump mirrors.
     final dir = tab.index > _tab.index ? 1.0 : -1.0;
-    // If a slide is in flight, the screen currently entering (in
-    // `_toSlot`) becomes the new outgoing — from its CURRENT offset,
-    // captured through the same eased curve, so it never snaps.
-    final fromSlot = _sliding ? _toSlot : _settledSlot;
+    // If a slide is in flight, the screen currently entering (the
+    // settled-to-be `_tab`) becomes the new outgoing — from its
+    // CURRENT offset, captured through the same eased curve, so it
+    // never snaps.
+    final fromTab = _tab;
     final eased = _sliding ? _slideCurve.value : 0.0;
     final currentOffset =
         _sliding ? Offset.lerp(_inBegin, Offset.zero, eased)! : Offset.zero;
-    // Bounce-back: the target IS the screen currently sliding out
-    // (in `_fromSlot`). It re-enters from its captured mid-exit
-    // offset — which is always on the correct entry side, since a
-    // bounce-back reverses the travel direction — instead of
-    // snapping to a full width out and starting over.
-    final returning = _sliding && _slots[_fromSlot] == tab;
+    // Bounce-back: the target IS the screen currently sliding out.
+    // It re-enters from its captured mid-exit offset — which is
+    // always on the correct entry side, since a bounce-back
+    // reverses the travel direction — instead of snapping to a
+    // full width out and starting over.
+    final returning = _sliding && _slideFrom == tab;
     final inBegin = returning
         ? Offset.lerp(_outBegin, _outEnd, eased)!
         : Offset(dir, 0);
@@ -458,18 +523,72 @@ class _MainShellState extends State<MainShell>
       _outBegin = currentOffset;
       _outEnd = Offset(-dir, 0);
       _inBegin = inBegin;
-      _fromSlot = fromSlot;
-      _toSlot = 1 - fromSlot;
-      // The freed slot receives the new target; whatever stale
-      // outgoing screen lived there is replaced and disposed now.
-      _slots[_toSlot] = tab;
+      // Keep-alive tabs: a retarget leaves any third screen that was
+      // mid-slide mounted and Offstage at rest, instead of disposing
+      // it — only the two participants move.
+      _slideFrom = fromTab;
+      _mounted.add(tab);
       _sliding = true;
       _tab = tab;
     });
     _slideController.forward(from: 0);
+    _fireReentry(tab, reentered);
   }
 
-  Widget _screenFor(DockTab tab) {
+  /// Keep-alive tabs — fire the entered tab's reentry signal, so its
+  /// screen re-runs its open-time loads. [wasMounted] is false on a
+  /// tab's first visit, where the screen's own `initState` runs the
+  /// same loads instead.
+  ///
+  /// The refresh waits for the slide to finish: its `setState`s land
+  /// in whatever frame their data arrives in, and fired at tap time
+  /// they land mid-slide, which cost a measured 44-62ms frame right
+  /// in the middle of the 300ms animation. Deferred, the slide runs
+  /// clean and the refresh starts on a settled screen.
+  void _fireReentry(DockTab tab, bool wasMounted) {
+    if (!wasMounted) {
+      _pendingReentry = null;
+      return;
+    }
+    _pendingReentry = tab;
+    if (!_sliding) _flushPendingReentry();
+  }
+
+  /// Fires the deferred reentry refresh, if the tab it was raised
+  /// for is still the one on screen.
+  void _flushPendingReentry() {
+    final tab = _pendingReentry;
+    if (tab == null) return;
+    _pendingReentry = null;
+    if (!mounted || _tab != tab) return;
+    _reentry[tab]!.notifyReentered();
+  }
+
+  /// Keep-alive tabs — the live widget instance for each mounted
+  /// tab. Reusing the SAME widget object across shell builds is what
+  /// stops a shell `setState` (a nav-label change, a background
+  /// repaint, every frame of a slide) from rebuilding all four tab
+  /// screens: an element whose new widget is identical to its old
+  /// one short-circuits the rebuild. The cache is dropped whenever
+  /// an input a screen is constructed from changes — see
+  /// [_invalidateScreenCache].
+  final Map<DockTab, Widget> _screenCache = {};
+
+  /// Drops cached tab widgets so the next build reconstructs them
+  /// with current inputs. Screen State is untouched (same type, same
+  /// key, same position), so this is a rebuild, never a remount.
+  void _invalidateScreenCache([DockTab? tab]) {
+    if (tab == null) {
+      _screenCache.clear();
+    } else {
+      _screenCache.remove(tab);
+    }
+  }
+
+  Widget _screenFor(DockTab tab) =>
+      _screenCache[tab] ??= _buildScreenFor(tab);
+
+  Widget _buildScreenFor(DockTab tab) {
     return switch (tab) {
       DockTab.home => HomeScreen(
           key: const ValueKey('home_screen'),
@@ -492,6 +611,7 @@ class _MainShellState extends State<MainShell>
           // Round 34 — so a logout started in the Settings screen
           // pushed from Home's counter slot exits the shell too.
           onLogout: widget.onLogout,
+          reentry: _reentry[DockTab.home],
         ),
       DockTab.tools => KeyedSubtree(
           key: ObjectKey(_toolsBrowseState),
@@ -501,6 +621,7 @@ class _MainShellState extends State<MainShell>
             billingService: widget.billingService,
             migraineController: widget.migraineController,
             revenueCatService: widget.revenueCatService,
+            reentry: _reentry[DockTab.tools],
           ),
         ),
       DockTab.quickLog => KeyedSubtree(
@@ -510,6 +631,7 @@ class _MainShellState extends State<MainShell>
             tabDraft: _quickLogDraft,
             backend: widget.quickLogBackend,
             weatherApi: widget.weatherApi,
+            reentry: _reentry[DockTab.quickLog],
           ),
         ),
       // Heart/Sleep toggle (founder, Nov 23, 2026): the heart slot
@@ -520,6 +642,7 @@ class _MainShellState extends State<MainShell>
           ? SleepScreen(
               key: const ValueKey('sleep_screen'),
               healthConnect: widget.healthConnectService,
+              reentry: _reentry[DockTab.heart],
               onShowHeart: () =>
                   _setHeartSleepMode(HeartSleepMode.heart),
             )
@@ -527,30 +650,60 @@ class _MainShellState extends State<MainShell>
               key: const ValueKey('heart_screen'),
               email: widget.email,
               healthConnectService: widget.healthConnectService,
+              reentry: _reentry[DockTab.heart],
               onShowSleep: () =>
                   _setHeartSleepMode(HeartSleepMode.sleep),
             ),
     };
   }
 
-  Animation<Offset> _positionFor(int slot) {
+  Animation<Offset> _positionFor(DockTab tab) {
     if (!_sliding) return const AlwaysStoppedAnimation<Offset>(Offset.zero);
-    if (slot == _toSlot) {
+    if (tab == _tab) {
       return Tween<Offset>(begin: _inBegin, end: Offset.zero)
           .animate(_slideCurve);
     }
-    return Tween<Offset>(begin: _outBegin, end: _outEnd).animate(_slideCurve);
+    if (tab == _slideFrom) {
+      return Tween<Offset>(begin: _outBegin, end: _outEnd).animate(_slideCurve);
+    }
+    // A tab left over from a retarget: parked at rest, Offstage.
+    return const AlwaysStoppedAnimation<Offset>(Offset.zero);
   }
 
-  Widget _slotWidget(int slot) {
-    final tab = _slots[slot];
-    return SlideTransition(
-      // The slot wrapper's key never changes, so a screen keeps its
-      // element (and State) while its slot's role flips between
-      // incoming / outgoing / settled across rapid retargets.
-      key: ValueKey('tab_slide_slot_$slot'),
-      position: _positionFor(slot),
-      child: tab == null ? const SizedBox.shrink() : _screenFor(tab),
+  /// Keep-alive tabs — one permanent slot per visited tab. The slot's
+  /// key never changes and its position in the body Stack is fixed
+  /// (DockTab declaration order), so a screen keeps its element (and
+  /// State) for the life of the shell: entering a tab is a repaint,
+  /// not a rebuild.
+  ///
+  /// Only the settled tab and, during a slide, the outgoing tab are
+  /// on stage. Everything else is Offstage (not laid out, not
+  /// painted) with [TickerMode] off, so a backgrounded screen's
+  /// animations neither run nor schedule frames.
+  Widget _tabSlot(DockTab tab) {
+    final onStage = tab == _tab || (_sliding && tab == _slideFrom);
+    return Offstage(
+      key: ValueKey('tab_slot_${tab.name}'),
+      offstage: !onStage,
+      child: TickerMode(
+        enabled: onStage,
+        child: SlideTransition(
+          position: _positionFor(tab),
+          // One ScaffoldMessenger per tab. A messenger shows a
+          // SnackBar in EVERY Scaffold registered with it, and each
+          // tab screen has its own Scaffold — which was harmless
+          // while only the settled tab was mounted, but with the
+          // screens kept alive one `showSnackBar` reached all four
+          // at once (duplicate SnackBar Hero tags, a thrown
+          // assertion, and three invisible copies). Scoping the
+          // messenger to the slot keeps a tab's snackbars in that
+          // tab, exactly as disposing the screen used to. Pushed
+          // routes sit above the shell and keep using the app's own
+          // messenger, so this does not reach them, and the floating
+          // inset theme above still applies.
+          child: ScaffoldMessenger(child: _screenFor(tab)),
+        ),
+      ),
     );
   }
 
@@ -611,13 +764,19 @@ class _MainShellState extends State<MainShell>
           // Tab body. This inner Stack is the slot wrappers' parent in
           // EVERY state (rest and sliding alike) — if the wrappers'
           // parent changed between states, their screens would remount
-          // at each transition boundary. Outgoing renders below
-          // incoming while sliding; at rest only the settled slot is in
-          // the tree at all.
+          // at each transition boundary. Keep-alive tabs (Dec 22,
+          // 2026): every visited tab keeps a slot here for the life
+          // of the shell, in a fixed order, so no switch ever
+          // rebuilds a screen. The two sliding screens tile exactly
+          // (their offsets always sum to one full width) and are
+          // fully opaque, so their relative paint order — now fixed
+          // by tab index rather than by travel direction — is not
+          // observable.
           child: Stack(
-            children: _sliding
-                ? [_slotWidget(_fromSlot), _slotWidget(_toSlot)]
-                : [_slotWidget(_settledSlot)],
+            children: [
+              for (final tab in DockTab.values)
+                if (_mounted.contains(tab)) _tabSlot(tab),
+            ],
           ),
         ),
         // Dock floats above every tab.

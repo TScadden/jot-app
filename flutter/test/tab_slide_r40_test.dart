@@ -46,8 +46,13 @@ void main() {
   const homeKey = ValueKey('home_screen');
   const toolsKey = ValueKey('tools_screen');
   const heartKey = ValueKey('heart_screen');
-  const slot0 = ValueKey('tab_slide_slot_0');
-  const slot1 = ValueKey('tab_slide_slot_1');
+  // Keep-alive tabs (Dec 22, 2026): the two ping-ponging slide slots
+  // became one permanent slot per tab, so a slot is named by its tab
+  // rather than by parity. `homeSlot` is the slot Home lives in for
+  // the life of the shell, on stage or off.
+  const homeSlot = ValueKey('tab_slot_home');
+  const toolsSlot = ValueKey('tab_slot_tools');
+  const heartSlot = ValueKey('tab_slot_heart');
 
   Widget shell({bool reducedMotion = false}) {
     return MaterialApp(
@@ -79,16 +84,39 @@ void main() {
         matching: find.byIcon(icon),
       );
 
+  /// The travel offset of a tab's slot. The slot is found with
+  /// `skipOffstage: false` so a parked (kept-alive, off-stage) tab
+  /// can be read too; the shell's own SlideTransition is the
+  /// outermost one inside the slot, above any a screen uses for its
+  /// own content (Tools has one).
   double slotDx(WidgetTester tester, ValueKey slotKey) {
-    final transition = tester.widget<SlideTransition>(find.byKey(slotKey));
+    final transition = tester.widget<SlideTransition>(
+      find
+          .descendant(
+            of: find.byKey(slotKey, skipOffstage: false),
+            matching: find.byType(SlideTransition, skipOffstage: false),
+            skipOffstage: false,
+          )
+          .first,
+    );
     return transition.position.value.dx;
   }
 
-  int mountedSlots(WidgetTester tester) =>
-      tester.widgetList(find.byType(SlideTransition)).where((w) {
-        final key = w.key;
-        return key == slot0 || key == slot1;
-      }).length;
+  /// How many tab slots are ON STAGE. Kept-alive tabs stay in the
+  /// tree, so this counts the ones actually laid out and painted —
+  /// the number the pre-keep-alive suite read as "mounted".
+  int mountedSlots(WidgetTester tester) => tester
+      .widgetList<Offstage>(
+        find.byWidgetPredicate(
+          (w) =>
+              w is Offstage &&
+              w.key is ValueKey &&
+              '${(w.key as ValueKey).value}'.startsWith('tab_slot_'),
+          skipOffstage: false,
+        ),
+      )
+      .where((slot) => !slot.offstage)
+      .length;
 
   /// Advance past the 300ms slide plus the staggered-entrance timers
   /// of the newly mounted screen (same pattern as nav_dock_test).
@@ -112,12 +140,12 @@ void main() {
 
     // Incoming (Heart, slot 1) is part-way in FROM THE RIGHT; the
     // outgoing (Home, slot 0) has travelled the same direction (left).
-    expect(slotDx(tester, slot1), greaterThan(0.2),
+    expect(slotDx(tester, heartSlot), greaterThan(0.2),
         reason: 'incoming Heart should be offset right of rest');
-    expect(slotDx(tester, slot0), lessThan(-0.2),
+    expect(slotDx(tester, homeSlot), lessThan(-0.2),
         reason: 'outgoing Home should be offset left of rest');
     // Paired tiling: exactly one full width apart, no overlap/gap.
-    expect(slotDx(tester, slot1) - slotDx(tester, slot0),
+    expect(slotDx(tester, heartSlot) - slotDx(tester, homeSlot),
         closeTo(1.0, 0.01));
     // Both screens mounted mid-slide, carried by SlideTransitions
     // with NO FadeTransition wrapping either screen at the shell
@@ -137,12 +165,14 @@ void main() {
     );
 
     await settleTabs(tester);
-    // Settled: Heart only — Home's State is gone, exactly like the
-    // pre-Round-40 instant swap (no state preservation added).
+    // Settled: Heart alone on stage. Keep-alive tabs (Dec 22, 2026):
+    // Home is no longer disposed — it is parked off stage, which is
+    // what the finders (which skip off-stage subtrees) read as gone,
+    // and its State survives for the next visit.
     expect(find.byKey(heartKey), findsOneWidget);
     expect(find.byKey(homeKey), findsNothing);
     expect(mountedSlots(tester), 1);
-    expect(slotDx(tester, slot1), 0);
+    expect(slotDx(tester, heartSlot), 0);
     expect(tester.takeException(), isNull);
   });
 
@@ -156,14 +186,13 @@ void main() {
     expect(find.byKey(heartKey), findsOneWidget);
     expect(find.byKey(homeKey), findsNothing);
 
-    // Heart (3) -> Tools (1): left jump. Incoming takes slot 0,
-    // outgoing Heart stays in slot 1.
+    // Heart (3) -> Tools (1): left jump.
     await tapMidSlide(tester, Icons.assignment);
-    expect(slotDx(tester, slot0), lessThan(-0.2),
+    expect(slotDx(tester, toolsSlot), lessThan(-0.2),
         reason: 'incoming Tools should be offset left of rest');
-    expect(slotDx(tester, slot1), greaterThan(0.2),
+    expect(slotDx(tester, heartSlot), greaterThan(0.2),
         reason: 'outgoing Heart should be offset right of rest');
-    expect(slotDx(tester, slot1) - slotDx(tester, slot0),
+    expect(slotDx(tester, heartSlot) - slotDx(tester, toolsSlot),
         closeTo(1.0, 0.01));
     expect(find.byKey(toolsKey), findsOneWidget);
     expect(find.byKey(heartKey), findsOneWidget);
@@ -181,15 +210,15 @@ void main() {
 
     // Home (0) -> Tools (1): adjacent right.
     await tapMidSlide(tester, Icons.assignment);
-    expect(slotDx(tester, slot1), greaterThan(0.2));
-    expect(slotDx(tester, slot0), lessThan(-0.2));
+    expect(slotDx(tester, toolsSlot), greaterThan(0.2));
+    expect(slotDx(tester, homeSlot), lessThan(-0.2));
     await settleTabs(tester);
     expect(find.byKey(toolsKey), findsOneWidget);
 
     // Tools (1) -> Home (0): adjacent left.
     await tapMidSlide(tester, Icons.home);
-    expect(slotDx(tester, slot0), lessThan(-0.2));
-    expect(slotDx(tester, slot1), greaterThan(0.2));
+    expect(slotDx(tester, homeSlot), lessThan(-0.2));
+    expect(slotDx(tester, toolsSlot), greaterThan(0.2));
     await settleTabs(tester);
     expect(find.byKey(homeKey), findsOneWidget);
     expect(find.byKey(toolsKey), findsNothing);
@@ -211,9 +240,9 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 150));
 
-    // Still at rest: one slot mounted, no offset, Home unmoved.
+    // Still at rest: one slot on stage, no offset, Home unmoved.
     expect(mountedSlots(tester), 1);
-    expect(slotDx(tester, slot0), 0);
+    expect(slotDx(tester, homeSlot), 0);
     expect(find.byKey(homeKey), findsOneWidget);
     expect(tester.getTopLeft(pillKey).dx, todayDx);
     expect(tester.takeException(), isNull);
@@ -223,7 +252,7 @@ void main() {
       (tester) async {
     await tester.pumpWidget(shell());
     await tapMidSlide(tester, Icons.favorite);
-    final dxBefore = slotDx(tester, slot1);
+    final dxBefore = slotDx(tester, heartSlot);
     expect(dxBefore, greaterThan(0.2));
 
     // Same target again mid-slide: the running slide must continue
@@ -231,7 +260,7 @@ void main() {
     await tester.tap(dockIcon(Icons.favorite));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 60));
-    expect(slotDx(tester, slot1), lessThan(dxBefore));
+    expect(slotDx(tester, heartSlot), lessThan(dxBefore));
 
     await settleTabs(tester);
     expect(find.byKey(heartKey), findsOneWidget);
@@ -286,8 +315,8 @@ void main() {
     await tester.tap(dockIcon(Icons.favorite));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
-    expect(slotDx(tester, slot0), lessThan(-0.25));
-    expect(slotDx(tester, slot1), greaterThan(0.25));
+    expect(slotDx(tester, homeSlot), lessThan(-0.25));
+    expect(slotDx(tester, heartSlot), greaterThan(0.25));
 
     // Bounce straight back to Home. On the first frame of the new
     // slide Home must be near where it was captured (≈ −0.49), NOT
@@ -295,15 +324,15 @@ void main() {
     // exit from its captured offset (≈ +0.51), not from rest.
     await tester.tap(dockIcon(Icons.home));
     await tester.pump();
-    expect(slotDx(tester, slot0), greaterThan(-0.75));
-    expect(slotDx(tester, slot0), lessThan(-0.25));
-    expect(slotDx(tester, slot1), greaterThan(0.3));
-    expect(slotDx(tester, slot1), lessThan(0.75));
+    expect(slotDx(tester, homeSlot), greaterThan(-0.75));
+    expect(slotDx(tester, homeSlot), lessThan(-0.25));
+    expect(slotDx(tester, heartSlot), greaterThan(0.3));
+    expect(slotDx(tester, heartSlot), lessThan(0.75));
 
     // Mid-bounce: Home nearly home, Heart nearly out to the right.
     await tester.pump(const Duration(milliseconds: 150));
-    expect(slotDx(tester, slot0), greaterThan(-0.3));
-    expect(slotDx(tester, slot1), greaterThan(0.7));
+    expect(slotDx(tester, homeSlot), greaterThan(-0.3));
+    expect(slotDx(tester, heartSlot), greaterThan(0.7));
 
     await settleTabs(tester);
     expect(find.byKey(homeKey), findsOneWidget);
@@ -319,14 +348,15 @@ void main() {
     await tester.tap(dockIcon(Icons.favorite));
     await tester.pump(); // a single frame, no timed advance
 
-    // Already fully swapped — no second screen mounted mid-slide,
+    // Already fully swapped — no second screen on stage mid-slide,
     // no offset on the settled screen.
     expect(find.byKey(heartKey), findsOneWidget);
     expect(find.byKey(homeKey), findsNothing);
     expect(mountedSlots(tester), 1);
-    // Reduced-motion swaps land in the settled slot (slot 0 here):
-    // the screen never changed parent, it just replaced in place.
-    expect(slotDx(tester, slot0), 0);
+    // Reduced motion runs no controller, so neither the slot that
+    // was left nor the one entered carries any travel offset.
+    expect(slotDx(tester, homeSlot), 0);
+    expect(slotDx(tester, heartSlot), 0);
     expect(tester.takeException(), isNull);
 
     // And back, also instantly.
