@@ -14,6 +14,7 @@ import 'package:tabs_lab/src/features/home/home_screen.dart';
 import 'package:tabs_lab/src/features/onboarding/welcome_screen.dart';
 import 'package:tabs_lab/src/features/settings/account_actions.dart';
 
+import 'onboarding_r32_test.dart' as r32;
 import 'test_helpers.dart';
 
 /// In-memory fake for the history store's storage functions.
@@ -104,6 +105,7 @@ void main() {
                   200,
                 ))),
         sessionStore: session,
+        onboardingStore: r32.fakeOnboardingStore({}),
         weatherApi: WeatherApiClient(client: _mockWeather()),
       ),
     ));

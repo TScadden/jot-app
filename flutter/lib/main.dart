@@ -797,6 +797,8 @@ class _AppFlowState extends State<AppFlow>
   late final Animation<double> _exit;
   bool _splashVisible = true;
   _FlowStage _stage = _FlowStage.welcome;
+  bool _restoringStoredSession = true;
+  bool _storedSessionReadFailed = false;
   bool _loginIsRegister = true;
   String? _loggedInEmail;
 
@@ -1145,7 +1147,24 @@ class _AppFlowState extends State<AppFlow>
     }
   }
 
+  Future<String?> _readLaunchToken() async {
+    // A locked or temporarily unavailable keystore is not a sign-out.
+    // Retry the read only; never refresh or delete credentials here.
+    const readLimit = Duration(seconds: 3);
+    try {
+      return await _sessionStore.readToken().timeout(readLimit);
+    } catch (_) {
+      return _sessionStore.readToken().timeout(readLimit);
+    }
+  }
+
   Future<void> _restoreSession() async {
+    if (_storedSessionReadFailed) {
+      setState(() {
+        _restoringStoredSession = true;
+        _storedSessionReadFailed = false;
+      });
+    }
     try {
       // Onboarding reorder — the pre-account 30-day expiry sweep
       // runs on EVERY launch, before any onboarding screen can
@@ -1155,7 +1174,8 @@ class _AppFlowState extends State<AppFlow>
           await _onboardingStore.clearPreAccountState();
         }
       } catch (_) {}
-      final token = await _sessionStore.readToken();
+      final token = await _readLaunchToken();
+      if (!mounted || _stage != _FlowStage.welcome) return;
       if (token == null || token.trim().isEmpty) {
         // No session: a live pre-account run resumes where it
         // left off (marker + Juno probe + m1 clamp, computed by
@@ -1194,9 +1214,8 @@ class _AppFlowState extends State<AppFlow>
       // start); the restore's presence-only rule is unchanged —
       // this is a registration POST, not a validation.
       unawaited(PushTokenService.instance.registerCurrentToken());
-      // Round 31 fix pass (Vera NIT 2): the email read is isolated
-      // (see _readEmailOrNull). A TOKEN-read failure keeps the outer
-      // behavior: fall to welcome, without clearing anything.
+      // The email read is isolated (see _readEmailOrNull). A token
+      // read failure instead leaves the session intact and retryable.
       //
       // Restore order is SEQUENTIAL: email read → lean-test bind →
       // pre-claim state capture → onboarding owner claim →
@@ -1350,7 +1369,12 @@ class _AppFlowState extends State<AppFlow>
         unawaited(_seedIdentityFromProfilePull());
       }
     } catch (_) {
-      // Unreadable store → fresh-install behavior (welcome).
+      // Don't mount sign-in on a failed read of an existing session.
+      if (mounted && _stage == _FlowStage.welcome) {
+        _storedSessionReadFailed = true;
+      }
+    } finally {
+      if (mounted) setState(() => _restoringStoredSession = false);
     }
   }
 
@@ -3245,7 +3269,38 @@ class _AppFlowState extends State<AppFlow>
     final screenHeight = MediaQuery.sizeOf(context).height;
     return Stack(
       children: [
-        if (_stage == _FlowStage.welcome && !widget.universalOnboarding)
+        if (_stage == _FlowStage.welcome &&
+            (_restoringStoredSession || _storedSessionReadFailed))
+          Scaffold(
+            backgroundColor: NotelColors.palette.background,
+            body: SafeArea(
+              child: Center(
+                child: _storedSessionReadFailed
+                    ? Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Text(
+                              'Could not open your saved session',
+                              textAlign: TextAlign.center,
+                            ),
+                            const SizedBox(height: 12),
+                            FilledButton(
+                              onPressed: () => unawaited(_restoreSession()),
+                              child: const Text('Try again'),
+                            ),
+                          ],
+                        ),
+                      )
+                    : const CircularProgressIndicator(
+                        color: NotelColors.primary,
+                        semanticsLabel: 'Restoring your session',
+                      ),
+              ),
+            ),
+          )
+        else if (_stage == _FlowStage.welcome && !widget.universalOnboarding)
           WelcomeScreen(
             // "Get started" enters the pre-account value flow;
             // "Log In" is unchanged (plain login entry).

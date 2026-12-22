@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/main.dart';
 import 'package:tabs_lab/src/data/auth_api.dart';
@@ -190,6 +191,35 @@ void main() {
   });
 
   testWidgets('app flow reveals the configured entry after splash exit', (tester) async {
+    // Root launches the real SessionStore. Answer ONLY its first-launch
+    // reads and pre-account cleanup, rather than leaving them parked
+    // on platform channels under the test clock.
+    const channel = 'plugins.it_nomads.com/flutter_secure_storage';
+    const codec = StandardMethodCodec();
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMessageHandler(channel, (message) {
+      final call = codec.decodeMethodCall(message);
+      final args = call.arguments;
+      final key = args is Map ? args['key'] : null;
+      if (call.method == 'read' &&
+          (key == 'auth_token' ||
+              key == 'onboarding_pre_account_in_progress' ||
+              key == 'onboarding_pre_account_last_activity')) {
+        return Future<ByteData?>.value(codec.encodeSuccessEnvelope(null));
+      }
+      if (call.method == 'delete' && const {
+        'user_context', 'onboarding_tracking_goals',
+        'onboarding_conditions_selected', 'user_conditions',
+        'onboarding_step_v1', 'has_consented', 'intro_consultation_seen',
+        'onboarding_pre_account_in_progress',
+        'onboarding_pre_account_last_activity',
+      }.contains(key)) {
+        return Future<ByteData?>.value(codec.encodeSuccessEnvelope(null));
+      }
+      return messenger.delegate.send(channel, message);
+    });
+    addTearDown(() => messenger.setMockMessageHandler(channel, null));
     await tester.pumpWidget(const TabsLabApp());
     // Splash visible first (the opening has no text at all — its
     // presence is the trace CustomPaint carrying the ship marker).

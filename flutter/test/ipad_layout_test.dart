@@ -36,6 +36,7 @@ import 'package:tabs_lab/src/features/tools/medications_screen.dart';
 import 'package:tabs_lab/src/features/tools/sleep_screen.dart';
 import 'package:tabs_lab/src/theme/notel_theme.dart';
 
+import 'onboarding_r32_test.dart' as r32;
 import 'test_helpers.dart';
 
 /// iPad layout pass (Apple readiness Item 8) — every main surface
@@ -533,6 +534,7 @@ void main() {
           authApi: AuthApiClient(
               client: MockClient((_) async => http.Response('{}', 200))),
           sessionStore: FakeSessionStore(),
+          onboardingStore: r32.fakeOnboardingStore({}),
           weatherApi: WeatherApiClient(client: _mockWeatherClient()),
         ),
       ));
@@ -680,6 +682,7 @@ void main() {
           authApi: AuthApiClient(
               client: MockClient((_) async => http.Response('{}', 200))),
           sessionStore: FakeSessionStore(),
+          onboardingStore: r32.fakeOnboardingStore({}),
           weatherApi: WeatherApiClient(client: _mockWeatherClient()),
         ),
       ));

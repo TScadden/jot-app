@@ -325,7 +325,8 @@ class LogEntryOutbox extends ChangeNotifier {
   bool _lockBusy = false;
   final List<Completer<void>> _lockWaiters = [];
 
-  Future<T> _runLocked<T>(Future<T> Function() operation) async {
+  Future<T> _runLocked<T>(Future<T> Function() operation,
+      {bool mutation = true}) async {
     while (_lockBusy) {
       final waiter = Completer<void>();
       _lockWaiters.add(waiter);
@@ -339,7 +340,7 @@ class LogEntryOutbox extends ChangeNotifier {
       // Every completed mutation advances the epoch; the disk
       // load's apply step uses it to spot a read that raced a
       // mutation (see _doLoad).
-      _epoch++;
+      if (mutation) _epoch++;
       if (_lockWaiters.isNotEmpty) {
         _lockWaiters.removeAt(0).complete();
       }
@@ -1094,6 +1095,20 @@ class LogEntryOutbox extends ChangeNotifier {
     });
     notifyListeners();
   }
+
+  /// Snapshot only committed outbox state. A caller rebuilding a plan
+  /// can run concurrently with a stage; the temporary in-memory map
+  /// during a failing secure-store write is not proof a tap was saved.
+  Future<List<QuickLogEntry>> durableEntriesForOwner(String? owner) =>
+      _runLocked(() async =>
+          _matchesLoadedOwner(owner) ? entries : const <QuickLogEntry>[],
+          mutation: false);
+
+  Future<List<QuickLogEntry>> mergeDurablyForOwner(
+          List<QuickLogEntry> serverEntries, String? owner) =>
+      _runLocked(() async =>
+          _matchesLoadedOwner(owner) ? merge(serverEntries) : serverEntries,
+          mutation: false);
 
   /// Overlays pending local versions over a server pull. The result
   /// is timestamp-descending, matching the History/Quick Log lists.

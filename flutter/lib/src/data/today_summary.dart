@@ -1210,6 +1210,75 @@ class TodaySummaryLoader {
   /// re-saves the cache with plan + fresh trends together.
   TodayPlanData? _lastPlan;
 
+  ({String owner, int generation, String day, String category,
+      List<QuickLogEntry> entries})? _medicationContext;
+
+  void _rememberMedicationContext(String? email, String day,
+      String? category, List<QuickLogEntry> entries,
+      ({String owner, int generation})? origin) {
+    final owner = LogEntryOutbox.normalizeEmail(email);
+    if (owner == null || category == null || origin == null ||
+        origin.owner != owner) {
+      return;
+    }
+    _medicationContext = (
+      owner: owner, generation: origin.generation, day: day,
+      category: category, entries: entries,
+    );
+  }
+
+  Future<TodayPlanData> _withQueuedMedicationLogs(
+    TodayPlanData plan, String? email, DateTime at, String category,
+  ) async {
+    final entries = await LogEntryOutbox.instance.durableEntriesForOwner(email);
+    if (entries.isEmpty) return plan;
+    final day = dateStrOf(at);
+    final pending = entries.where((entry) =>
+        entry.categoryId == category &&
+        dateStrOf(DateTime.fromMillisecondsSinceEpoch(entry.timestamp)) == day);
+    final bodies = {for (final entry in pending) entry.body.trim()};
+    final open = <TodayPlanItem>[];
+    final done = <TodayPlanItem>[...plan.resolvedItems];
+    var overdue = plan.overdueCount;
+    for (final item in plan.items) {
+      final body = _medicationLogBody(item);
+      final status = item.kind == PlanItemKind.medication
+          ? bodies.contains(body)
+              ? DoseStatus.taken
+              : bodies.contains('[Corrected to Skipped] $body')
+                  ? DoseStatus.skipped
+                  : null
+          : null;
+      if (status == null) {
+        open.add(item);
+      } else {
+        if (item.slot == 'Morning' && at.hour >= 12 && overdue > 0) {
+          overdue--;
+        }
+        done.add(TodayPlanItem(
+          kind: item.kind, id: item.id, title: item.title,
+          timeDisplay: item.timeDisplay, isCompleted: status == DoseStatus.taken,
+          status: status, dose: item.dose, medKey: item.medKey, slot: item.slot,
+        ));
+      }
+    }
+    if (open.length == plan.items.length) return plan;
+    final remaining = open.length;
+    return TodayPlanData(
+      items: open, resolvedItems: done, plannedCount: plan.plannedCount,
+      remainingCount: remaining, overdueCount: overdue,
+      summaryText: remaining == 0
+          ? 'Everything planned for today is complete'
+          : '$remaining item${remaining > 1 ? 's' : ''} remaining'
+              '${overdue > 0 ? ' · $overdue overdue' : ''}',
+    );
+  }
+
+  static String _medicationLogBody(TodayPlanItem item) {
+    final dose = item.dose.trim();
+    return 'Took ${item.title}${dose.isEmpty ? '' : ' $dose'}';
+  }
+
   /// Daily Summary race (Nov 20, 2026) — serializes the entry-write
   /// critical section (fetch snapshot → allocate id → post) across
   /// ALL of this loader's actions. The card serializes its own
@@ -1252,6 +1321,7 @@ class TodaySummaryLoader {
     final at = now ?? DateTime.now();
     final todayStr = dateStrOf(at);
     final email = await _email();
+    final origin = await _captureMedSession();
     try {
       final profile = await backend.fetchProfile();
       if (profile != null) {
@@ -1280,7 +1350,7 @@ class TodaySummaryLoader {
         final localState = reads[3] as TodayPlanLocalState;
         final medCategoryId = resolveSummaryCategoryId(categories,
             name: 'Medication', fallbackId: 8);
-        final plan = buildTodayPlan(
+        final confirmedPlan = buildTodayPlan(
           medications: _parseMeds(profile),
           reminders: _parseReminders(profile),
           habits: habits,
@@ -1289,14 +1359,18 @@ class TodaySummaryLoader {
           medicationCategoryId: medCategoryId,
           now: at,
         );
-        _lastPlan = plan;
+        _rememberMedicationContext(email, todayStr, medCategoryId, entries,
+            origin);
+        final plan = await _withQueuedMedicationLogs(
+            confirmedPlan, email, at, medCategoryId ?? '8');
+        _lastPlan = confirmedPlan;
         final cached =
             await cache.load(email: email, todayStr: todayStr);
         final knownTrends = cached?.trends ?? const <TrendComparison>[];
         unawaited(cache.save(
             email: email,
             todayStr: todayStr,
-            plan: plan,
+            plan: confirmedPlan,
             trends: knownTrends));
         return TodaySummaryData(
             plan: plan, trends: knownTrends, pullSucceeded: true);
@@ -1330,8 +1404,14 @@ class TodaySummaryLoader {
     }
     final cached = await cache.load(email: email, todayStr: todayStr);
     if (cached != null) {
+      final context = _medicationContext;
+      final category = context?.owner == LogEntryOutbox.normalizeEmail(email)
+          ? context?.category
+          : null;
       return TodaySummaryData(
-          plan: cached.plan, trends: cached.trends, fromCache: true);
+          plan: await _withQueuedMedicationLogs(
+            cached.plan, email, at, category ?? '8'),
+          trends: cached.trends, fromCache: true);
     }
     return null;
   }
@@ -1384,6 +1464,7 @@ class TodaySummaryLoader {
   /// Today's plan from [offlineSnapshot] (offline-streak package),
   /// or null when no complete snapshot exists for this account.
   Future<TodayPlanData?> _offlinePlan(DateTime at, String? email) async {
+    final origin = await _captureMedSession();
     try {
       final profile = await offlineSnapshot.profile(owner: email);
       final rawHabits = await offlineSnapshot.habits(owner: email);
@@ -1393,7 +1474,11 @@ class TodaySummaryLoader {
           await offlineSnapshot.categories(owner: email) ?? const [];
       final saved = await offlineSnapshot.entries(owner: email);
       if (saved == null) return null;
-      final entries = LogEntryOutbox.instance.merge(saved);
+      final entries = await LogEntryOutbox.instance
+          .mergeDurablyForOwner(saved, email);
+      final category = resolveSummaryCategoryId(categories,
+          name: 'Medication', fallbackId: 8);
+      _rememberMedicationContext(email, dateStrOf(at), category, saved, origin);
       final localState =
           await planStore.load(email: email, todayStr: dateStrOf(at));
       return buildTodayPlan(
@@ -1402,8 +1487,7 @@ class TodaySummaryLoader {
         habits: habits,
         localState: localState,
         entries: entries,
-        medicationCategoryId: resolveSummaryCategoryId(categories,
-            name: 'Medication', fallbackId: 8),
+        medicationCategoryId: category,
         now: at,
       );
     } catch (_) {
@@ -1797,6 +1881,87 @@ class TodaySummaryLoader {
       debugPrint('HabitDailyReminderSync failed: $e');
     } catch (e) {
       debugPrint('HabitDailyReminderSync unexpected failure: $e');
+    }
+  }
+
+  /// Persist a Summary tap before dispatching its network write. The
+  /// encrypted outbox row is the completion receipt; retry always uses
+  /// its exact id, and History can still delete the row to undo the tap.
+  Future<bool> stageMedicationTap(TodayPlanItem item, DoseStatus status,
+      {required DateTime at, String? expectedOwner}) async {
+    final context = _medicationContext;
+    final day = dateStrOf(at);
+    if (context == null || context.day != day ||
+        item.kind != PlanItemKind.medication ||
+        (status != DoseStatus.taken && status != DoseStatus.skipped) ||
+        (expectedOwner != null &&
+            LogEntryOutbox.normalizeEmail(expectedOwner) != context.owner)) {
+      return false;
+    }
+    final origin = await _captureMedSession();
+    if (origin == null || origin.owner != context.owner ||
+        origin.generation != context.generation) {
+      return false;
+    }
+    final queue = LogEntryOutbox.instance;
+    try {
+      final ready = await sessionStore.withCredentials((generation) async {
+        if (generation != origin.generation ||
+            LogEntryOutbox.normalizeEmail(await sessionStore.readEmail()) !=
+                origin.owner ||
+            (await sessionStore.readToken())?.trim().isNotEmpty != true) {
+          return false;
+        }
+        if (queue.isLoaded && queue.ownerEmail != null &&
+            queue.ownerEmail != origin.owner) {
+          return false;
+        }
+        await queue.load(ownerEmail: origin.owner);
+        if (!queue.isLoaded || queue.ownerEmail != origin.owner) return false;
+        final base = _medicationLogBody(item);
+        final skipped = '[Corrected to Skipped] $base';
+        final body = status == DoseStatus.taken ? base : skipped;
+        final entries = await queue.mergeDurablyForOwner(
+            context.entries, origin.owner);
+        QuickLogEntry? correction;
+        for (final entry in entries) {
+          if (entry.categoryId != context.category ||
+              dateStrOf(DateTime.fromMillisecondsSinceEpoch(entry.timestamp)) != day) {
+            continue;
+          }
+          if (entry.body.trim() == body) return true;
+          if (status == DoseStatus.skipped && entry.body.trim() == base) {
+            correction = entry;
+          }
+        }
+        final entry = QuickLogEntry(
+          id: correction?.id ?? generateUuidV4(),
+          categoryId: context.category,
+          body: body,
+          chips: correction?.chips ?? '[]',
+          manualText: correction?.manualText ?? '',
+          timestamp: correction?.timestamp ?? at.millisecondsSinceEpoch,
+        );
+        return queue.stage(entry,
+          serverKnown: correction != null &&
+              (queue.recordFor(correction.id)?.serverKnown ?? true),
+          ownerEmail: origin.owner, requireOwnerMatch: true);
+      });
+      if (ready) {
+        // Deliberately outside the credential lock: a stalled POST
+        // cannot hold a later tap's local stage.
+        unawaited(TabsBackend.forSession(origin.generation, () async {
+          try {
+            await queue.flush(backend,
+              mayContinue: () => queue.ownerEmail == origin.owner);
+          } catch (_) {
+            // A failed send remains durable for the next sync/retry.
+          }
+        }));
+      }
+      return ready;
+    } catch (_) {
+      return false;
     }
   }
 

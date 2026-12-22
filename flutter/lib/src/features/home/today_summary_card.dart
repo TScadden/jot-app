@@ -2,10 +2,12 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/analytics.dart';
 import 'package:tabs_lab/src/data/daily_summary_open_signal.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
+import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/migraine_controller.dart';
 import 'package:tabs_lab/src/data/migraine_time_format.dart';
 import 'package:tabs_lab/src/data/notification_service.dart';
@@ -186,9 +188,8 @@ class TodaySummaryCard extends StatefulWidget {
   final String? checkInAnnouncement;
 
   /// Celebration-delay fix (Nov 23, 2026) — invoked after each
-  /// plan write LANDS through the card's action chain (habit
-  /// toggle, med action: every completing write
-  /// funnels through `_enqueueAction`). Home passes this so a
+  /// plan write lands, either a serialized habit write or a locally
+  /// staged medication log. Home passes this so a
   /// write from THIS surface queues a Home completion evaluation
   /// immediately: before this seam, the card's writes bypassed
   /// Home's outbox listener and no other Home trigger knew the
@@ -249,6 +250,10 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
   /// override) so the sheet re-reads the card's current data.
   bool _sheetOpen = false;
   bool _habitWriteRefused = false;
+  bool _medicationSaveFailed = false;
+  final Set<String> _medicationSaves = {};
+  Timer? _medicationReload;
+  List<(String, String)> _observedMedicationRows = const [];
   final ValueNotifier<int> _sheetTick = ValueNotifier<int>(0);
 
   @override
@@ -405,6 +410,8 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
     _migraine = widget.migraineController ??
         MigraineController.production(backend: widget.backend);
     _migraine.addListener(_onMigraineChanged);
+    _observedMedicationRows = _queuedMedicationRows();
+    LogEntryOutbox.instance.addListener(_onMedicationQueueChanged);
     // Rich streak reminder: subscribe to the app-level Daily
     // Summary open signal (see DailySummaryOpenSignal) — a
     // notification tap asks this card, the sheet's only host,
@@ -436,6 +443,8 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
   void dispose() {
     _sheetTick.dispose();
     _migraineTimer?.cancel();
+    _medicationReload?.cancel();
+    LogEntryOutbox.instance.removeListener(_onMedicationQueueChanged);
     DailySummaryOpenSignal.instance
         .removeListener(_onDailySummaryOpenSignal);
     _migraine.removeListener(_onMigraineChanged);
@@ -710,10 +719,16 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
       ...resolved,
       for (final i in data?.plan.items ?? const <TodayPlanItem>[])
         if (_goneItemIds.contains(i.id) &&
+            !_medicationSaves.contains(i.id) &&
             !resolved.any((r) => r.id == i.id))
           i,
     ];
-    final open = visibleItems;
+    final open = [
+      ...visibleItems,
+      for (final item in data?.plan.items ?? const <TodayPlanItem>[])
+        if (_medicationSaves.contains(item.id) &&
+            _goneItemIds.contains(item.id)) item,
+    ];
     final overdueRows = open.where((i) => i.isOverdue(now)).length;
     final nextUp = dailySummaryNextUp(open, now);
 
@@ -765,6 +780,17 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
                       ),
                     ),
                   ),
+                  if (_medicationSaveFailed)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 6, 4, 0),
+                      child: Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          'Could not save a medication check-off. Check History before logging it again.',
+                          style: TextStyle(color: NotelColors.textSecondary),
+                        ),
+                      ),
+                    ),
                   if (_habitWriteRefused)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(4, 6, 4, 0),
@@ -783,6 +809,8 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
                           style: TextStyle(color: NotelColors.textSecondary))),
                       TextButton(onPressed: () => unawaited(_load(includeTrends: false)), child: const Text('Retry')),
                     ]))
+                  else if (groups.isEmpty && _medicationSaves.isNotEmpty)
+                    const Center(child: Text('Saving check-offs…'))
                   else if (groups.isEmpty)
                     _DailySummaryEmptyPlan(
                       allDone: data!.plan.plannedCount > 0,
@@ -1084,11 +1112,8 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
     });
   }
 
-  /// Failure rollback for habit toggles: the optimistic
-  /// exit is undone so the row honestly returns — no phantom
-  /// completion. (Medication actions have no rollback: they
-  /// return void and land device-locally first by design — the
-  /// local dose record governs the plan.)
+  /// If local persistence fails, restore the row rather than leaving
+  /// an optimistic check-off visible as a completed action.
   void _restoreItem(TodayPlanItem item) {
     if (!mounted) return;
     setState(() {
@@ -1138,22 +1163,55 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
     });
   }
 
+  List<(String, String)> _queuedMedicationRows() => [
+    for (final entry in LogEntryOutbox.instance.entries)
+      if (entry.body.startsWith('Took ') ||
+          entry.body.startsWith('[Corrected to Skipped] Took '))
+        (entry.id, entry.body),
+  ];
+
+  void _scheduleMedicationReload() {
+    _medicationReload?.cancel();
+    _medicationReload = Timer(const Duration(milliseconds: 120), () {
+      if (mounted) unawaited(_load(includeTrends: false));
+    });
+  }
+
+  void _onMedicationQueueChanged() {
+    final previous = _observedMedicationRows;
+    final next = _queuedMedicationRows();
+    if (listEquals(previous, next)) return;
+    _observedMedicationRows = next;
+    // A tap can finish disk staging after the first card has unmounted.
+    // The replacement card still learns about the durable result.
+    _scheduleMedicationReload();
+  }
+
   void _onMedAction(TodayPlanItem item, DoseStatus status) {
-    // Per-item idempotency, as in _onToggleItem.
-    if (_goneItemIds.contains(item.id) || _exitingItemId == item.id) {
-      return;
-    }
-    // Only Take/Skip render on a plan row (Round 41 removed the
-    // completed row and its Undo) — both resolve the dose, so the
-    // row slides away. Optimistic order (Nov 2, 2026 fix): slide
-    // FIRST, the same frame as the tap; the write + reconciling
-    // reload run in the background through the serialized chain.
-    // No rollback for meds: the loader records the action
-    // device-locally first by design, and that local record is
-    // what governs the plan.
+    if (_goneItemIds.contains(item.id) || _exitingItemId == item.id) return;
+    final at = DateTime.now();
+    final owner = widget.account?.email;
+    final onLanded = widget.onPlanActionLanded;
+    _medicationSaveFailed = false;
+    _medicationReload?.cancel();
+    _medicationSaves.add(item.id);
     _slideOrVanish(item, _renderedIndexOf(item));
-    _enqueueAction(() => _loader.setMedicationAction(item, status,
-        onPrimaryLanded: widget.onPlanActionLanded));
+    unawaited(() async {
+      final ok = await _loader.stageMedicationTap(
+        item, status, at: at, expectedOwner: owner,
+      );
+      if (!mounted) return;
+      setState(() {
+        _medicationSaves.remove(item.id);
+        if (!ok) _medicationSaveFailed = true;
+      });
+      if (ok) {
+        onLanded?.call();
+      } else {
+        _restoreItem(item);
+      }
+      if (_medicationSaves.isEmpty) _scheduleMedicationReload();
+    }());
   }
 
   @override
