@@ -283,6 +283,8 @@ Future<HealthHistorySync> _buildCaptureSync({
   required DateTime now,
   required DailyBiometrics todayBiometrics,
   Map<String, List<HrSample>> samplesByDate = const {},
+  Set<String> cachedHeartDays = const {},
+  int baselineDays = 10,
 }) async {
   final historyDisk = <String, String>{};
   final historyStore = HealthHistoryStore.testInstance();
@@ -297,7 +299,7 @@ Future<HealthHistorySync> _buildCaptureSync({
   // valid RHR baseline (62 bpm) and HRV baseline (50 ms).
   final todayDate = DateTime.utc(now.year, now.month, now.day);
   final rows = <DailyBiometrics>[
-    for (var i = 10; i >= 1; i--)
+    for (var i = baselineDays; i >= 1; i--)
       DailyBiometrics(
         date: batteryDateKey(todayDate.subtract(Duration(days: i))),
         restingHrBpm: 62,
@@ -360,6 +362,20 @@ Future<HealthHistorySync> _buildCaptureSync({
     readIndex: () async => seriesIndex,
     writeIndex: (json) async => seriesIndex = json,
   );
+
+  await seriesStore.warmFromDisk(currentEmail: _owner);
+  for (final date in cachedHeartDays) {
+    final day = DateTime.parse(date);
+    final nextMidnight = DateTime(day.year, day.month, day.day + 1);
+    await seriesStore.writeDay(
+      dateStr: date,
+      samples: samplesByDate[date]!,
+      coveredThroughMs: nextMidnight.millisecondsSinceEpoch,
+      complete: true,
+      ownerEmail: _owner,
+    );
+  }
+  await seriesStore.pendingWrites;
 
   return HealthHistorySync.withDeps(
     hc: _CaptureHc(samplesByDate: samplesByDate),
@@ -706,6 +722,56 @@ void main() {
         reason: directive.group(0),
       );
     }
+  });
+
+  test('rebuilds Battery from already-covered recent Heart days', () async {
+    final clock = DateTime.now();
+    final now = DateTime(clock.year, clock.month, clock.day, 12);
+    final today = historyDateStr(now);
+    final battery = await _openStore(disk);
+    final samplesByDate = <String, List<HrSample>>{};
+    for (var ago = 1; ago <= 7; ago++) {
+      final day = DateTime(now.year, now.month, now.day - ago);
+      final key = historyDateStr(day);
+      if (ago <= 3) {
+        await battery.finalizeDay(
+          _summary(
+            date: key,
+            euSpent: 40,
+            remaining: 25,
+            crash: false,
+            calibrationValid: true,
+          ),
+          stamp: battery.ownerStamp,
+        );
+      } else {
+        final waking = DateTime(day.year, day.month, day.day, 7);
+        samplesByDate[key] = [
+          for (var minute = 0; minute <= 500; minute += 5)
+            HrSample(
+              timeMs: waking.add(Duration(minutes: minute)).millisecondsSinceEpoch,
+              bpm: 85,
+            ),
+        ];
+      }
+    }
+    expect(battery.validCalibrationDayCount(beforeDate: today), 3);
+    final sync = await _buildCaptureSync(
+      batteryStore: battery,
+      now: now,
+      todayBiometrics: DailyBiometrics(
+        date: today,
+        restingHrBpm: 62,
+        sleepMinutes: 480,
+        hrvRmssdMs: 50,
+      ),
+      samplesByDate: samplesByDate,
+      cachedHeartDays: samplesByDate.keys.toSet(),
+      baselineDays: 18,
+    );
+    await sync.captureInBackground();
+    expect(battery.validCalibrationDayCount(beforeDate: today), 7);
+    expect(battery.calibration, isNotNull);
   });
 
   test(

@@ -1,0 +1,26 @@
+name: Battery recent history recovery QA
+on:
+  push:
+    branches: [rusty/battery-fast-recovery]
+permissions:
+  contents: read
+jobs:
+  battery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze
+      - name: Battery recovery, owner fences, Heart and capture cadence
+        run: flutter test --reporter expanded test/energy_battery_store_test.dart test/energy_battery_widget_test.dart test/heart_rider3_test.dart test/health_history_sync_cadence_test.dart
+      - name: Full Flutter suite
+        run: flutter test --reporter expanded
