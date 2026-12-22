@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import 'package:tabs_lab/src/data/chest_service.dart';
+import 'package:tabs_lab/src/features/home/chest_art.dart';
 import 'package:tabs_lab/src/data/gem_service.dart';
 
 /// Chest open flow (CHESTS package, Nov 26, 2026; redesigned Dec 19,
@@ -693,18 +694,27 @@ class _ChestOpenScreenState extends State<ChestOpenScreen>
       sx += 0.08 * _bump(lk);
       sy -= 0.12 * _bump(lk);
     }
-    var flip = 1.0;
+    // Open (Tyson's pick, Dec 22 2026 — option C of three): the
+    // chest squashes, pops, and the LID BREAKS INTO TWO HALVES that
+    // tumble out while light fans from the mouth. It no longer flips
+    // to a gold sprite; the burst is the payoff instead.
     var gold = false;
     var fade = 1.0;
+    var burst = 0.0;
     if (opening) {
-      final hk = _ph(o, 0, 0.62);
-      dy = -120 * s * math.sin(math.pi * hk);
-      final fk = _ph(o, 0.08, 0.56);
-      flip = math.cos(2 * math.pi * fk);
-      gold = fk > 0.25;
-      final lk = _ph(o, 0.60, 0.82);
-      sx += 0.10 * _bump(lk);
-      sy -= 0.14 * _bump(lk);
+      // Anticipation first: the squash is what makes the pop land.
+      final ak = _ph(o, 0, 0.22);
+      final pk = _ph(o, 0.22, 0.44);
+      sy -= 0.09 * math.sin(ak * math.pi * 0.5);
+      sx += 0.07 * math.sin(ak * math.pi * 0.5);
+      sy += 0.14 * _bump(pk);
+      sx -= 0.06 * _bump(pk);
+      final hk = _ph(o, 0.18, 0.70);
+      dy =
+          6 * s * math.sin(ak * math.pi * 0.5) -
+          86 * s * math.sin(math.pi * hk);
+      burst = _ph(o, 0.18, 1.10);
+      gold = _landedTier == ChestTier.mega;
       fade = 1 - _ph(o, 0.90, 1.15);
     }
     final sway = 1.0 * math.sin(2 * math.pi * t / 1.4) * math.pi / 180;
@@ -714,7 +724,9 @@ class _ChestOpenScreenState extends State<ChestOpenScreen>
         (0.32 +
             0.05 * math.sin(2 * math.pi * t / 3.2) +
             0.9 * _bump(_upPulse.value) +
-            (opening ? 0.7 * _ph(o, 0.5, 0.8) : 0)) *
+            // The burst's own rays now carry light, so the halo
+            // boost is smaller than it was for the gold flip.
+            (opening ? 0.45 * _ph(o, 0.5, 0.8) : 0)) *
         fade;
     final cx = w / 2;
     final cy = top + chestW * 0.55;
@@ -761,10 +773,13 @@ class _ChestOpenScreenState extends State<ChestOpenScreen>
         ),
       ),
       Positioned(
-        left: cx - chestW / 2,
-        top: top + dy,
-        width: chestW,
-        height: chestW,
+        // The art box is wider and taller than the chest so the lid
+        // halves and the rays have room; the chest still sits where
+        // the sprite used to, on the box's bottom edge.
+        left: cx - chestW * ChestArt.widthFactor / 2,
+        top: top + dy - chestW * (ChestArt.heightFactor - 230 / 240),
+        width: chestW * ChestArt.widthFactor,
+        height: chestW * ChestArt.heightFactor,
         child: Opacity(
           opacity: fade,
           child: Transform.rotate(
@@ -772,16 +787,15 @@ class _ChestOpenScreenState extends State<ChestOpenScreen>
             alignment: Alignment.bottomCenter,
             child: Transform(
               alignment: Alignment.bottomCenter,
-              transform: Matrix4.diagonal3Values(sx * flip, sy, 1),
-              child: Align(
-                alignment: Alignment.bottomCenter,
-                child: Image.asset(
-                  gold ? tier.goldSpriteAsset : tier.spriteAsset,
-                  key: Key(gold ? 'chestGoldSprite' : 'chestSprite'),
-                  width: chestW,
-                  fit: BoxFit.contain,
-                  gaplessPlayback: true,
-                ),
+              transform: Matrix4.diagonal3Values(sx, sy, 1),
+              child: ChestArt(
+                key: Key(gold ? 'chestGoldSprite' : 'chestSprite'),
+                palette: gold ? ChestPalette.gold : ChestPalette.purple,
+                emblem: tier == ChestTier.mega
+                    ? ChestEmblem.crown
+                    : ChestEmblem.gem,
+                chestWidth: chestW,
+                burst: burst,
               ),
             ),
           ),
