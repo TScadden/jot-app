@@ -13,6 +13,7 @@ import 'package:tabs_lab/src/data/quick_log_cache.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/run_store.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
+import 'package:tabs_lab/src/features/profile/profile_screen.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
@@ -252,6 +253,16 @@ Future<void> pumpSettings(WidgetTester tester, Widget w) async {
 Widget host(SettingsScreen screen) =>
     MaterialApp(home: Scaffold(body: screen));
 
+/// The Profile screen, wired to the same fake backend. The Personal
+/// Context editor moved here from the Settings root with the CHEST
+/// SET package (Dec 22, 2026), and brought its pins with it.
+Widget hostProfile(FakeSettingsBackend backend) => MaterialApp(
+      home: ProfileScreen(
+        backend: backend,
+        settingsStore: fakeStore(<String, String>{}),
+      ),
+    );
+
 SettingsScreen screen({
   required FakeSettingsBackend backend,
   required SettingsStore store,
@@ -392,7 +403,9 @@ void main() {
 
       expect(find.text('Settings'), findsWidgets);
       expect(find.text('Membership'), findsWidgets);
-      expect(find.text('Personal Context'), findsOneWidget);
+      // CHEST SET package (Dec 22, 2026): Personal Context moved to
+      // the Profile screen, reached from the Home side menu.
+      expect(find.text('Personal Context'), findsNothing);
       expect(find.text('User Profile'), findsWidgets);
       expect(find.text('Customize'), findsOneWidget);
       // Round 5: no AI Advocate row in Settings — the Home
@@ -1322,31 +1335,27 @@ void main() {
         onLogout: () => loggedOut = true,
       )));
       await tester.pumpAndSettle();
-      // Edit inside the 3 s debounce window, then log out at once:
-      // the pending push must flush before the wipe, not be lost.
-      await tester.enterText(
-          find.byKey(const ValueKey('personal_context_field')),
-          'training for a marathon');
+      // The Personal Context editor left this screen with the CHEST
+      // SET package (Dec 22, 2026); its flush-on-dispose is pinned on
+      // the Profile screen below. What stands here is the logout
+      // itself.
       await tester.tap(find.byKey(const ValueKey('logout_button')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('confirm_logout')));
       await tester.pumpAndSettle();
-      expect(backend.profilePushes,
-          contains(equals({'userContext': 'training for a marathon'})));
       expect(loggedOut, isTrue);
     });
 
     testWidgets(
-        'C-08: disposing Settings inside the Personal Context debounce '
-        'flushes the pending edit', (tester) async {
+        'C-08: disposing the Profile screen inside the Personal Context '
+        'debounce flushes the pending edit', (tester) async {
       final backend = FakeSettingsBackend()..pullBody = pull();
-      await pumpSettings(tester, host(screen(
-          backend: backend, store: fakeStore(<String, String>{}))));
+      await pumpSettings(tester, hostProfile(backend));
       await tester.pumpAndSettle();
       // Edit, then navigate away (dispose) well inside the 3 s
       // debounce: pre-fix dispose() only cancelled the timer and
-      // the edit was permanently lost (the next Settings load
-      // repopulates from the server pull).
+      // the edit was permanently lost (the next load repopulates
+      // from the server pull).
       await tester.enterText(
           find.byKey(const ValueKey('personal_context_field')),
           'edited on the way out');
@@ -1360,11 +1369,10 @@ void main() {
     });
 
     testWidgets(
-        'C-08: disposing Settings after the debounce already fired '
-        'does not push twice', (tester) async {
+        'C-08: disposing the Profile screen after the debounce already '
+        'fired does not push twice', (tester) async {
       final backend = FakeSettingsBackend()..pullBody = pull();
-      await pumpSettings(tester, host(screen(
-          backend: backend, store: fakeStore(<String, String>{}))));
+      await pumpSettings(tester, hostProfile(backend));
       await tester.pumpAndSettle();
       await tester.enterText(
           find.byKey(const ValueKey('personal_context_field')),

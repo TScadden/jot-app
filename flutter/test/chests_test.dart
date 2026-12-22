@@ -7,17 +7,47 @@ import 'package:tabs_lab/src/features/home/chest_open_flow.dart';
 import 'package:tabs_lab/src/features/home/chests_sheet.dart';
 import 'package:tabs_lab/src/features/home/vitals_strip.dart';
 
-ChestItem chest(String id, ChestTier tier) =>
-    ChestItem(id: id, tier: tier, createdAt: DateTime.utc(2026, 11, 26));
+/// A legacy-shaped chest row: the server's old `tier` wire name maps
+/// onto one of the nine chests (streak -> Daily, mega -> Milestone).
+ChestItem chest(String id, ChestTier tier) => ChestItem(
+      id: id,
+      tier: tier,
+      kind: ChestKind.fromWire(tier.wireName),
+      createdAt: DateTime.utc(2026, 11, 26),
+    );
 
 ChestOpenResult script(
   List<bool> outcomes,
   ChestTier finalTier, {
   int gems = 25,
   int balance = 445,
+  ChestKind? kind,
+  ChestRarity? rarity,
+  List<ChestRarity> revealSteps = const [],
 }) => ChestOpenResult(
   tapOutcomes: outcomes,
   finalTier: finalTier,
+  finalKind: kind ?? ChestKind.fromWire(finalTier.wireName),
+  rarity: rarity,
+  revealSteps: revealSteps,
+  gemsGranted: gems,
+  newBalance: balance,
+);
+
+/// A roll under the CHEST SET model (Dec 22, 2026): the server
+/// decided the chest and its rarity when it dropped, and sends the
+/// three reveal steps the reel climbs through.
+ChestOpenResult roll(
+  List<ChestRarity> steps, {
+  ChestKind kind = ChestKind.daily,
+  int gems = 10,
+  int balance = 445,
+}) => ChestOpenResult(
+  tapOutcomes: const [false, false, false],
+  finalTier: kind.legacyTier,
+  finalKind: kind,
+  rarity: steps.last,
+  revealSteps: steps,
   gemsGranted: gems,
   newBalance: balance,
 );
@@ -76,12 +106,22 @@ void main() {
         'chests': [
           {'id': 'c1', 'tier': 'streak', 'createdAt': '2026-11-26T10:00:00Z'},
           {'id': 'c2', 'tier': 'mega', 'createdAt': '2026-11-26T09:00:00Z'},
-          {'id': 'bad', 'tier': 'gold'},
+          {'id': 'c3', 'tier': 'water', 'createdAt': '2026-12-22T09:00:00Z'},
+          {'id': 'odd', 'tier': 'gold'},
+          {'id': 'bad'},
         ],
         'counts': {'daily': 0, 'streak': 1, 'mega': 1, 'total': 2},
       });
-      expect(items, hasLength(2));
+      // Since the CHEST SET package (Dec 22, 2026) the wire name is
+      // the chest, not a tier: the nine names parse, a name we don't
+      // know still parses as a chest (Daily art) rather than being
+      // dropped, and only a row missing its name is skipped.
+      expect(items, hasLength(4));
       expect(items![0].id, 'c1');
+      expect(items[0].kind, ChestKind.daily);
+      expect(items[1].kind, ChestKind.milestone);
+      expect(items[2].kind, ChestKind.water);
+      expect(items[3].kind, ChestKind.daily);
       expect(items[0].tier, ChestTier.streak);
       expect(items[1].tier, ChestTier.mega);
     });
@@ -125,15 +165,16 @@ void main() {
         }),
         isNull,
       );
-      expect(
-        ChestOpenResult.fromJson({
-          'tapOutcomes': [true, false, false],
-          'finalTier': 'gold',
-          'gemsGranted': 100,
-          'newBalance': 520,
-        }),
-        isNull,
-      );
+      // A chest name we don't know is NOT malformed: the roll still
+      // pays, the art falls back to Daily.
+      final unknown = ChestOpenResult.fromJson({
+        'tapOutcomes': [true, false, false],
+        'finalTier': 'gold',
+        'gemsGranted': 100,
+        'newBalance': 520,
+      });
+      expect(unknown, isNotNull);
+      expect(unknown!.finalKind, ChestKind.daily);
     });
 
     test('chestDropped settlement payload parses lowercase', () {
@@ -143,11 +184,17 @@ void main() {
       expect(drop, isNotNull);
       expect(drop!.id, 'c9');
       expect(drop.tier, ChestTier.daily);
+      expect(drop.kind, ChestKind.daily);
+      // One of the nine, named on the wire where the tier used to be.
+      final labs = ChestDrop.parseChestDropped({
+        'chestDropped': {'id': 'c10', 'tier': 'labs'},
+      });
+      expect(labs!.kind, ChestKind.labs);
       expect(ChestDrop.parseChestDropped({'chestDropped': null}), isNull);
       expect(ChestDrop.parseChestDropped(null), isNull);
       expect(
         ChestDrop.parseChestDropped({
-          'chestDropped': {'id': 'c9', 'tier': 'gold'},
+          'chestDropped': {'id': 'c9'},
         }),
         isNull,
       );
@@ -263,55 +310,60 @@ void main() {
       return c;
     }
 
-    test('no upgrade: label never moves', () async {
+    test('no climb: a common roll stays COMMON across all three taps',
+        () async {
       final c = await started(
         ChestTier.daily,
-        script([false, false, false], ChestTier.daily),
+        roll(const [
+          ChestRarity.common,
+          ChestRarity.common,
+          ChestRarity.common,
+        ]),
       );
       expect(c.phase, ChestOpenPhase.chances);
       for (var i = 0; i < 3; i++) {
         expect(c.tapChance(), isTrue);
-        expect(c.displayTier, ChestTier.daily);
+        expect(c.displayRarity, ChestRarity.common);
       }
       expect(c.tapChance(), isFalse, reason: 'a 4th tap spends nothing');
     });
 
-    test('one upgrade: Daily -> Streak on tap 1, then holds', () async {
+    test('the reel climbs through the steps the server sent', () async {
       final c = await started(
         ChestTier.daily,
-        script([true, false, false], ChestTier.streak),
+        roll(
+          const [
+            ChestRarity.common,
+            ChestRarity.uncommon,
+            ChestRarity.rare,
+          ],
+          kind: ChestKind.labs,
+        ),
       );
+      // Before the first tap the reel sits on common: nothing is
+      // revealed yet.
+      expect(c.displayRarity, ChestRarity.common);
       c.tapChance();
-      expect(c.displayTier, ChestTier.streak);
+      expect(c.displayRarity, ChestRarity.common);
       c.tapChance();
+      expect(c.displayRarity, ChestRarity.uncommon);
       c.tapChance();
-      expect(c.displayTier, ChestTier.streak);
-      expect(c.displayTier, c.result!.finalTier);
+      expect(c.displayRarity, ChestRarity.rare);
+      expect(c.displayRarity, c.result!.rarity);
+      expect(c.displayKind, ChestKind.labs);
     });
 
-    test('two upgrades: Daily -> Streak -> MEGA', () async {
-      final c = await started(
-        ChestTier.daily,
-        script([true, true, false], ChestTier.mega),
-      );
-      c.tapChance();
-      expect(c.displayTier, ChestTier.streak);
-      c.tapChance();
-      expect(c.displayTier, ChestTier.mega);
-      c.tapChance();
-      expect(c.displayTier, ChestTier.mega);
-      expect(c.displayTier, c.result!.finalTier);
-    });
-
-    test('MEGA start is terminal even when the script says upgrade', () async {
+    test('a legacy chest with no steps holds its start rarity', () async {
       final c = await started(
         ChestTier.mega,
-        script([true, true, true], ChestTier.mega),
+        script([false, false, false], ChestTier.mega, gems: 100),
       );
       c.tapChance();
       c.tapChance();
       c.tapChance();
-      expect(c.displayTier, ChestTier.mega);
+      expect(c.displayRarity, ChestRarity.common);
+      expect(c.displayKind, ChestKind.milestone,
+          reason: 'the legacy MEGA chest reads as the Milestone chest');
     });
 
     test('phase gating: open only after chances complete', () async {
@@ -399,7 +451,11 @@ void main() {
         opener: (id) async {
           calls++;
           openedId = id;
-          return script([true, false, false], ChestTier.streak);
+          return roll(const [
+          ChestRarity.common,
+          ChestRarity.common,
+          ChestRarity.uncommon,
+        ], kind: ChestKind.water);
         },
         deferredStart: true,
       );
@@ -409,9 +465,9 @@ void main() {
       expect(c.phase, ChestOpenPhase.chances);
       expect(c.tapsUsed, 1, reason: 'the engagement tap spends chance #1');
       expect(
-        c.displayTier,
-        ChestTier.streak,
-        reason: 'scripted upgrade on tap 1 applies at engagement',
+        c.displayRarity,
+        ChestRarity.common,
+        reason: 'the engagement tap reveals step 1, which is common',
       );
       // A second engage is not a thing: phase has moved on.
       expect(await c.engage(), isFalse);
@@ -420,7 +476,7 @@ void main() {
       expect(c.tapChance(), isTrue);
       expect(c.tapChance(), isTrue);
       expect(c.tapChance(), isFalse);
-      expect(c.displayTier, c.result!.finalTier);
+      expect(c.displayRarity, c.result!.rarity);
     });
 
     test('engagement failure -> loadFailed, no spend; retry engages', () async {
@@ -445,10 +501,10 @@ void main() {
     });
   });
 
-  group('Freeze price (founder raise, Nov 25, 2026)', () {
-    test('client freeze price is 300 gems', () {
-      expect(GemCopy.freezePrice, 300);
-      expect(GemCopy.buyButtonLabel, 'GET ONE MORE FREEZE · 300 GEMS');
+  group('Freeze price (founder raise, Dec 22, 2026)', () {
+    test('client freeze price is 600 gems, and the server charges it', () {
+      expect(GemCopy.freezePrice, 600);
+      expect(GemCopy.buyButtonLabel, 'GET ONE MORE FREEZE · 600 GEMS');
     });
   });
 
@@ -518,7 +574,7 @@ void main() {
       );
     });
 
-    testWidgets('inbox sheet: stacked inventory groups rows by tier', (
+    testWidgets('inbox sheet: stacked inventory groups rows by chest', (
       tester,
     ) async {
       final fake = FakeChests()
@@ -533,8 +589,10 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(find.text('Streak Chest'), findsWidgets);
-      expect(find.text('MEGA Chest'), findsWidgets);
+      // Legacy rows: streak reads as the Daily chest, mega as the
+      // Milestone chest (CHEST SET package, Dec 22, 2026).
+      expect(find.text('Daily Chest'), findsWidgets);
+      expect(find.text('Milestone Chest'), findsWidgets);
       expect(find.byKey(const Key('chestOpen-a')), findsOneWidget);
       expect(find.byKey(const Key('chestOpen-b')), findsOneWidget);
       expect(find.byKey(const Key('chestOpen-c')), findsOneWidget);
@@ -555,14 +613,18 @@ void main() {
       expect(find.byKey(const Key('chestsEmptyState')), findsNothing);
     });
 
-    testWidgets('open flow: scripted one-upgrade run reaches the reward card', (
+    testWidgets('open flow: a scripted roll reaches the reward card', (
       tester,
     ) async {
       final fake = FakeChests()
         ..inventoryResult = [chest('a', ChestTier.daily)]
-        ..openResult = script(
-          [true, false, false],
-          ChestTier.streak,
+        ..openResult = roll(
+          const [
+            ChestRarity.common,
+            ChestRarity.uncommon,
+            ChestRarity.uncommon,
+          ],
+          kind: ChestKind.water,
           gems: 25,
           balance: 445,
         );
@@ -582,16 +644,16 @@ void main() {
       expect(find.byKey(const Key('chestTierLabel')), findsOneWidget);
       expect(
         (tester.widget<Text>(find.byKey(const Key('chestTierLabel')))).data,
-        'DAILY',
+        'COMMON',
       );
       expect(find.text('Tap to spin'), findsOneWidget);
 
-      // Tap 1 upgrades (scripted): label becomes STREAK at orbit start.
+      // Tap 1 reveals step 1, which is common: the reel holds.
       await tester.tap(find.byKey(const Key('chestOpenStage')));
       await tester.pump();
       expect(
         (tester.widget<Text>(find.byKey(const Key('chestTierLabel')))).data,
-        'STREAK',
+        'COMMON',
       );
       expect(
         find.text('Tap to spin'),
@@ -634,9 +696,13 @@ void main() {
         'shows after the last spin', (tester) async {
       final fake = FakeChests()
         ..inventoryResult = [chest('a', ChestTier.daily)]
-        ..openResult = script(
-          [true, false, false],
-          ChestTier.streak,
+        ..openResult = roll(
+          const [
+            ChestRarity.uncommon,
+            ChestRarity.uncommon,
+            ChestRarity.uncommon,
+          ],
+          kind: ChestKind.water,
           gems: 25,
           balance: 445,
         );
@@ -652,14 +718,18 @@ void main() {
       String worth() =>
           tester.widget<Text>(find.byKey(const Key('chestWorth'))).data!;
       expect(worth(), 'Worth 10 gems');
-      // Tap 1 upgrades: the reel is headed for STREAK at once, but
-      // the chest and its worth change when the spin lands.
+      // Tap 1 reveals an uncommon: the reel is headed there at once,
+      // but the chest and its worth change when the spin lands.
       await tester.tap(find.byKey(const Key('chestOpenStage')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
       expect(worth(), 'Worth 10 gems', reason: 'still spinning');
       await tester.pump(const Duration(milliseconds: 600));
       expect(worth(), 'Worth 25 gems');
+      expect(
+        (tester.widget<Text>(find.byKey(const Key('chestTierLabel')))).data,
+        'UNCOMMON',
+      );
       // Taps 2 and 3 land mid-spin: both count.
       await tester.tap(find.byKey(const Key('chestOpenStage')));
       await tester.pump(const Duration(milliseconds: 100));
@@ -671,10 +741,8 @@ void main() {
         await tester.pump(const Duration(milliseconds: 300));
       }
       expect(find.text('Tap to open'), findsOneWidget);
-      expect(
-        (tester.widget<Text>(find.byKey(const Key('chestTierLabel')))).data,
-        'STREAK',
-      );
+      expect(worth(), 'Worth 25 gems',
+          reason: 'the landed roll still names what the chest is worth');
     });
 
     /// Push a deferred (auto-present) flow over a host page via
@@ -725,7 +793,7 @@ void main() {
       // The stage renders exactly as the chances phase does.
       expect(
         (tester.widget<Text>(find.byKey(const Key('chestTierLabel')))).data,
-        'DAILY',
+        'COMMON',
       );
       expect(find.text('Tap to spin'), findsOneWidget);
       // Back out unengaged: still no call, flow gone.

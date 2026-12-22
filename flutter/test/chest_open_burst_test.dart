@@ -12,6 +12,7 @@ import 'package:tabs_lab/src/features/home/chest_open_flow.dart';
 ChestOpenResult script(ChestTier tier) => ChestOpenResult(
   tapOutcomes: const [false, false, false],
   finalTier: tier,
+  finalKind: ChestKind.fromWire(tier.wireName),
   gemsGranted: tier.payout,
   newBalance: 500,
 );
@@ -20,7 +21,11 @@ Future<void> pumpFlow(WidgetTester tester, ChestTier tier) async {
   await tester.pumpWidget(
     MaterialApp(
       home: ChestOpenScreen(
-        chest: ChestItem(id: 'c1', tier: tier),
+        chest: ChestItem(
+          id: 'c1',
+          tier: tier,
+          kind: ChestKind.fromWire(tier.wireName),
+        ),
         deferredStart: true,
         opener: (_) async => script(tier),
         onBalance: (_) {},
@@ -72,12 +77,14 @@ void main() {
     await tester.pump(const Duration(seconds: 6));
   });
 
-  testWidgets('a MEGA chest wears the gold palette and the crown', (
-    tester,
-  ) async {
+  testWidgets('the Milestone chest wears the gold palette and the crown '
+      'from the first frame', (tester) async {
+    // Since the CHEST SET package (Dec 22, 2026) the chest is known
+    // when it drops, so there is no flip to gold at the open: the
+    // Milestone chest wears its own palette all the way through.
     await pumpFlow(tester, ChestTier.mega);
     expect(art(tester).emblem, ChestEmblem.crown);
-    expect(art(tester).palette, ChestPalette.purple);
+    expect(art(tester).palette, ChestPalette.gold);
     await tapThrough(tester);
     await tester.pump(const Duration(milliseconds: 400));
     expect(art(tester).palette, ChestPalette.gold);

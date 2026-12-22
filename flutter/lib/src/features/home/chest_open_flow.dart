@@ -43,20 +43,27 @@ import 'package:tabs_lab/src/data/gem_service.dart';
 /// first tap makes no open call at all: the chest stays unopened
 /// in the inbox, exactly the old prompt's "Later".
 
-/// Tier label colors. STREAK is the founder-approved mock's
-/// lavender (#A78BFA); DAILY and MEGA were sampled from the banked
-/// chest art (Bram, Nov 26, 2026): DAILY #C9A7EB is the daily
-/// chest's pale lavender diamond; MEGA #FFD74A is the mock's GOLD,
-/// matching the mega chest's gold trim. Vera verifies.
-abstract final class ChestTierColors {
-  static const Color daily = Color(0xFFC9A7EB);
-  static const Color streak = Color(0xFFA78BFA);
-  static const Color mega = Color(0xFFFFD74A);
+/// Rarity label colors for the reel. The first three keep the
+/// banked tier colours (Bram, Nov 26, 2026) so nothing shifts for
+/// an ordinary chest; the three above them climb towards gold, so
+/// the reel reads as a ladder even with the sound off. The CHEST
+/// SET package (Dec 22, 2026) replaced the three tiers with six
+/// rarities, and the reel now spins through those.
+abstract final class ChestRarityColors {
+  static const Color common = Color(0xFFC9A7EB);
+  static const Color uncommon = Color(0xFFA78BFA);
+  static const Color rare = Color(0xFF6EE7F0);
+  static const Color epic = Color(0xFFFFD74A);
+  static const Color mythic = Color(0xFFFF8DC6);
+  static const Color legendary = Color(0xFFFFF1A8);
 
-  static Color of(ChestTier tier) => switch (tier) {
-    ChestTier.daily => daily,
-    ChestTier.streak => streak,
-    ChestTier.mega => mega,
+  static Color of(ChestRarity rarity) => switch (rarity) {
+    ChestRarity.common => common,
+    ChestRarity.uncommon => uncommon,
+    ChestRarity.rare => rare,
+    ChestRarity.epic => epic,
+    ChestRarity.mythic => mythic,
+    ChestRarity.legendary => legendary,
   };
 }
 
@@ -133,13 +140,18 @@ class ChestOpenController extends ChangeNotifier {
   int get tapsUsed => _tapsUsed;
   int get chancesLeft => 3 - _tapsUsed;
 
-  /// The tier the stage label shows right now: the start tier
-  /// upgraded by the scripted outcomes of the taps already spent.
-  ChestTier get displayTier {
+  /// The rarity the reel shows right now. The roll was decided when
+  /// the chest dropped; the taps only reveal it, one step at a time
+  /// (the server sends the step after each tap).
+  ChestRarity get displayRarity {
     final r = _result;
-    if (r == null) return chest.tier;
-    return ChestOpenResult.tierAfter(chest.tier, r.tapOutcomes, _tapsUsed);
+    if (r == null) return ChestRarity.common;
+    return r.rarityAfter(_tapsUsed);
   }
+
+  /// The chest the roll landed on, once the script is in: before
+  /// that the art shows the chest the inbox already named.
+  ChestKind get displayKind => _result?.finalKind ?? chest.kind;
 
   /// Balance the reward counter ticks FROM (the server balance
   /// before this chest's grant).
@@ -347,15 +359,15 @@ class _ChestOpenScreenState extends State<ChestOpenScreen>
   /// Open + reveal sequence (hop, flip to gold, gems, reward).
   late final AnimationController _seq;
 
-  /// Reel indices: word i in the strip shows tier i % 3. The reel
+  /// Reel indices: word i in the strip shows rarity i % 6. The reel
   /// animates from [_reelFrom] to [_reelTo]; [_reelTo] always
-  /// shows the controller's current tier.
+  /// shows the controller's current rarity.
   double _reelFrom = 0;
   int _reelTo = 0;
 
-  /// The tier the reel has landed on (the chest art, glow and
-  /// "Worth" line follow the reel, not the script).
-  late ChestTier _landedTier;
+  /// The rarity the reel has landed on (the glow and "Worth" line
+  /// follow the reel, not the script).
+  ChestRarity _landedRarity = ChestRarity.common;
 
   /// Deferred start: an engagement tap's open call is in flight
   /// (further stage taps are ignored until the script lands).
@@ -378,8 +390,7 @@ class _ChestOpenScreenState extends State<ChestOpenScreen>
           widget.onBalance ?? (b) => GemService.instance.adoptServerBalance(b),
       deferredStart: widget.deferredStart,
     )..addListener(_onPhase);
-    _landedTier = widget.chest.tier;
-    _reelTo = 3 + widget.chest.tier.index;
+    _reelTo = _reelCycle; // the reel starts on common
     _reelFrom = _reelTo.toDouble();
     _clock = AnimationController(
       vsync: this,
@@ -417,16 +428,20 @@ class _ChestOpenScreenState extends State<ChestOpenScreen>
   double get _reelIndex =>
       _reelFrom + (_reelTo - _reelFrom) * _easeOut(_spin.value);
 
-  ChestTier get _reelTargetTier => ChestTier.values[_reelTo % 3];
+  /// One full turn of the strip.
+  static int get _reelCycle => ChestRarity.values.length;
 
-  /// The spin finished: the chest, glow and "Worth" line adopt the
-  /// tier the reel landed on, with a pulse when it went up.
+  ChestRarity get _reelTargetRarity =>
+      ChestRarity.values[_reelTo % _reelCycle];
+
+  /// The spin finished: the glow and "Worth" line adopt the rarity
+  /// the reel landed on, with a pulse when it went up.
   void _land() {
-    final target = _reelTargetTier;
-    if (target.index > _landedTier.index) {
+    final target = _reelTargetRarity;
+    if (target.index > _landedRarity.index) {
       unawaited(_upPulse.forward(from: 0));
     }
-    _landedTier = target;
+    _landedRarity = target;
   }
 
   /// Start one spin toward the controller's current tier. A tap
@@ -439,9 +454,9 @@ class _ChestOpenScreenState extends State<ChestOpenScreen>
     } else {
       _reelFrom = _reelTo.toDouble();
     }
-    final tierIdx = _controller.displayTier.index;
-    var next = _reelTo + 3;
-    while (next % 3 != tierIdx) {
+    final rarityIdx = _controller.displayRarity.index;
+    var next = _reelTo + _reelCycle;
+    while (next % _reelCycle != rarityIdx) {
       next++;
     }
     _reelTo = next;
@@ -567,7 +582,7 @@ class _ChestOpenScreenState extends State<ChestOpenScreen>
           child: Opacity(
             opacity: uiFade,
             child: Text(
-              ChestCopy.worth(_landedTier.payout),
+              _worthLine(),
               key: const Key('chestWorth'),
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 15 * s, color: _Reel.txt2),
@@ -648,10 +663,10 @@ class _ChestOpenScreenState extends State<ChestOpenScreen>
                       height: wordH,
                       child: Center(
                         child: Text(
-                          ChestTier.values[i % 3].stageLabel,
+                          ChestRarity.values[i % _reelCycle].stageLabel,
                           // The word the reel lands on carries the
                           // stage label key: it always names the
-                          // controller's current tier.
+                          // controller's current rarity.
                           key: i == _reelTo
                               ? const Key('chestTierLabel')
                               : null,
@@ -659,7 +674,9 @@ class _ChestOpenScreenState extends State<ChestOpenScreen>
                             fontSize: 30 * s,
                             fontWeight: FontWeight.w900,
                             letterSpacing: 1,
-                            color: ChestTierColors.of(ChestTier.values[i % 3]),
+                            color: ChestRarityColors.of(
+                              ChestRarity.values[i % _reelCycle],
+                            ),
                           ),
                         ),
                       ),
@@ -671,6 +688,15 @@ class _ChestOpenScreenState extends State<ChestOpenScreen>
         ),
       ),
     );
+  }
+
+  /// The line under the reel. Mythic and legendary pay no gems at
+  /// all, so naming a number there would be a lie — they name what
+  /// they actually pay instead.
+  String _worthLine() {
+    final reward = _controller.result?.reward;
+    if (_landedRarity.payout == 0 && reward != null) return reward.label;
+    return ChestCopy.worth(_landedRarity.payout);
   }
 
   List<Widget> _buildChest(
@@ -714,12 +740,12 @@ class _ChestOpenScreenState extends State<ChestOpenScreen>
           6 * s * math.sin(ak * math.pi * 0.5) -
           86 * s * math.sin(math.pi * hk);
       burst = _ph(o, 0.18, 1.10);
-      gold = _landedTier == ChestTier.mega;
+      gold = _landedRarity.index >= ChestRarity.epic.index;
       fade = 1 - _ph(o, 0.90, 1.15);
     }
     final sway = 1.0 * math.sin(2 * math.pi * t / 1.4) * math.pi / 180;
-    final tier = _landedTier;
-    final glowColor = gold ? _Reel.gold : ChestTierColors.of(tier);
+    final kind = _controller.displayKind;
+    final glowColor = gold ? _Reel.gold : ChestRarityColors.of(_landedRarity);
     final glowK =
         (0.32 +
             0.05 * math.sin(2 * math.pi * t / 3.2) +
@@ -789,11 +815,12 @@ class _ChestOpenScreenState extends State<ChestOpenScreen>
               alignment: Alignment.bottomCenter,
               transform: Matrix4.diagonal3Values(sx, sy, 1),
               child: ChestArt(
-                key: Key(gold ? 'chestGoldSprite' : 'chestSprite'),
-                palette: gold ? ChestPalette.gold : ChestPalette.purple,
-                emblem: tier == ChestTier.mega
-                    ? ChestEmblem.crown
-                    : ChestEmblem.gem,
+                // The art is the CHEST you rolled, not the rarity:
+                // one drawing, recoloured per chest with its own
+                // emblem (founder, Dec 22, 2026).
+                key: Key('chestSprite_${kind.name}'),
+                palette: paletteForChest(kind),
+                emblem: emblemForChest(kind),
                 chestWidth: chestW,
                 burst: burst,
               ),
@@ -1080,15 +1107,37 @@ class _ChestOpenScreenState extends State<ChestOpenScreen>
         top: y(640),
         child: Opacity(
           opacity: _ph(o, 1.8, 2.05),
-          child: Text(
-            ChestCopy.rewardCaption,
-            key: const Key('chestRewardCaption'),
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 16 * s,
-              fontWeight: FontWeight.w700,
-              color: const Color(0xFFD2D2DA),
-            ),
+          child: Column(
+            children: [
+              Text(
+                ChestCopy.rewardCaption,
+                key: const Key('chestRewardCaption'),
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 16 * s,
+                  fontWeight: FontWeight.w700,
+                  color: const Color(0xFFD2D2DA),
+                ),
+              ),
+              // The chests that pay something other than gems say so
+              // here, under the caption, rather than leaving the
+              // screen showing a +0.
+              if (result.reward != null) ...[
+                SizedBox(height: 8 * s),
+                Text(
+                  result.reward!.label,
+                  key: const Key('chestRewardExtra'),
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 15 * s,
+                    fontWeight: FontWeight.w800,
+                    color: ChestRarityColors.of(
+                      result.rarity ?? ChestRarity.common,
+                    ),
+                  ),
+                ),
+              ],
+            ],
           ),
         ),
       ),

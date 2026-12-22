@@ -237,6 +237,43 @@ extension _HomeNavigation on _HomeScreenState {
   }
 
   /// Drawer entry destination: the Badges collection screen.
+  /// CHEST SET package (founder, Dec 22, 2026): the drawer's top
+  /// row. The Profile screen owns the level, the XP bar and the
+  /// Personal Context that used to sit on the Settings main page;
+  /// its "Health profile" row pushes Settings straight to the
+  /// User Profile page, so those editors keep one home.
+  Future<void> _openProfileFromDrawer() async {
+    Navigator.of(context).pop(); // close the drawer first
+    await Navigator.of(context).push(
+      SlidePageRoute(
+        reducedMotion: animationsDisabled(context),
+        builder: (routeContext) => ProfileScreen(
+          backend: _backend,
+          settingsStore: widget.settingsStore,
+          onOpenUserProfile: () => Navigator.of(routeContext).push(
+            SlidePageRoute(
+              reducedMotion: animationsDisabled(routeContext),
+              builder: (_) => SettingsScreen(
+                email: widget.email,
+                onLogout: widget.onLogout,
+                backend: _backend,
+                settingsStore: widget.settingsStore,
+                healthConnectService: widget.healthConnectService,
+                billingService: widget.billingService,
+                revenueCatService: widget.revenueCatService,
+                openUserProfile: true,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    // The Personal Context edit lands through a profile push, so
+    // the next Home read must not serve the stale pull.
+    _backend.invalidateSyncPull();
+  }
+
   Future<void> _openBadgesFromDrawer() async {
     Navigator.of(context).pop(); // close the drawer first
     await Navigator.of(context).push(

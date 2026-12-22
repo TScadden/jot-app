@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'package:tabs_lab/src/data/chest_service.dart';
 import 'package:tabs_lab/src/data/gem_service.dart';
+import 'package:tabs_lab/src/features/home/chest_art.dart';
 import 'package:tabs_lab/src/features/home/chest_open_flow.dart';
 import 'package:tabs_lab/src/features/home/gems_sheet.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
@@ -85,12 +86,12 @@ class _ChestsSheetState extends State<ChestsSheet> {
   @override
   Widget build(BuildContext context) {
     final inventory = _chests.inventory;
-    final groups = _chests.groupedByTier;
-    // Group display order: the order tiers first appear in the
+    final groups = _chests.groupedByKind;
+    // Group display order: the order chests first appear in the
     // (newest-first) inventory.
-    final groupOrder = <ChestTier>[];
+    final groupOrder = <ChestKind>[];
     for (final chest in inventory) {
-      if (!groupOrder.contains(chest.tier)) groupOrder.add(chest.tier);
+      if (!groupOrder.contains(chest.kind)) groupOrder.add(chest.kind);
     }
     return SafeArea(
       child: Padding(
@@ -149,20 +150,22 @@ class _ChestsSheetState extends State<ChestsSheet> {
                 child: ListView(
                   shrinkWrap: true,
                   children: [
-                    for (final tier in groupOrder) ...[
+                    for (final kind in groupOrder) ...[
                       Padding(
                         padding: const EdgeInsets.only(top: 8, bottom: 4),
                         child: Text(
-                          tier.rowName,
-                          key: Key('chestsGroup-${tier.wireName}'),
+                          kind.rowName,
+                          key: Key('chestsGroup-${kind.name}'),
                           style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w700,
-                            color: ChestTierColors.of(tier),
+                            // The chest's own frame colour, so the
+                            // list reads like the art it names.
+                            color: paletteForChest(kind).frame,
                           ),
                         ),
                       ),
-                      for (final chest in groups[tier]!)
+                      for (final chest in groups[kind]!)
                         _ChestRow(
                           chest: chest,
                           onOpen: () => unawaited(_openChest(chest)),

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/medications.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
+import 'package:tabs_lab/src/features/profile/profile_screen.dart';
 
 import 'settings_r29_test.dart' as r29;
 
@@ -68,9 +69,15 @@ List<Map<String, dynamic>> _medRows() => [
 
 List<MedicationEntry> _entries() => parseMedicationBlob(_medRows());
 
-/// Pumps Settings on the MAIN page with the context NOT
-/// privacy-hidden (unless [hidden] is set), the given context
-/// text, and the fixture medication list on the profile.
+/// Pumps the PROFILE screen with the context NOT privacy-hidden
+/// (unless [hidden] is set), the given context text, and the
+/// fixture medication list on the profile.
+///
+/// CHEST SET package (Dec 22, 2026): the Personal Context editor
+/// moved off the Settings root onto the Profile screen. The editor
+/// itself — caption, field, known-names hint and debounced save —
+/// is unchanged, and so are its keys, so these pins follow it
+/// rather than being rewritten.
 Future<r29.FakeSettingsBackend> _pumpMain(
   WidgetTester tester, {
   required String userContext,
@@ -83,12 +90,14 @@ Future<r29.FakeSettingsBackend> _pumpMain(
         'medications': jsonEncode(_medRows()),
       },
     );
-  await r29.pumpSettings(
-    tester,
-    r29.host(
-      r29.screen(
+  tester.view.physicalSize = const Size(1080, 3400);
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    MaterialApp(
+      home: ProfileScreen(
         backend: backend,
-        store: r29.fakeStore(<String, String>{
+        settingsStore: r29.fakeStore(<String, String>{
           if (!hidden) SettingsStore.userContextHiddenKey: 'false',
         }),
       ),
@@ -213,8 +222,8 @@ void main() {
   });
 
   group('Personal Context caption (Workstream 3)', () {
-    testWidgets('main page shows the disclosure caption, not the '
-        'goals framing', (tester) async {
+    testWidgets('the Profile screen shows the disclosure caption, not '
+        'the goals framing', (tester) async {
       await _pumpMain(tester, userContext: 'background notes');
       expect(find.text('Personal Context'), findsOneWidget);
       expect(

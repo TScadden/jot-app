@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'gem_service.dart';
+
 /// Gem Store cosmetics (founder-approved, Nov 27, 2026).
 ///
 /// Bandit is no longer one baked image: the chair, Bandit himself,
@@ -155,8 +157,8 @@ abstract final class StoreCopy {
 
   /// #55 freeze-card label (identical at cap — no at-cap wording).
   static String freezeLabel(int totalCover) =>
-      'Streak Freeze, 300 gems. Covers one missed day. '
-      'You have $totalCover.';
+      'Streak Freeze, ${GemCopy.freezePrice} gems. Covers one missed '
+      'day. You have $totalCover.';
 }
 
 /// The four cosmetic slots. The wire names are the API's `slot`

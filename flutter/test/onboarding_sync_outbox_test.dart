@@ -8,6 +8,7 @@ import 'package:tabs_lab/src/data/onboarding_sync_outbox.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/uuid_v4.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
+import 'package:tabs_lab/src/features/profile/profile_screen.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/onboarding/setup_loading_screen.dart';
 import 'package:tabs_lab/src/features/settings/account_actions.dart';
@@ -768,11 +769,13 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: SettingsScreen(
+            // CHEST SET package (Dec 22, 2026): the Personal
+            // Context editor, and with it the supersession these
+            // pins watch, moved to the Profile screen.
+            body: ProfileScreen(
               backend: backend,
               settingsStore: storeFor(storeMap),
               onboardingSyncOutbox: outbox,
-              notificationService: FakeReminderNotificationService(),
             ),
           ),
         ),
@@ -780,7 +783,7 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    testWidgets('(k) P4 wiring: a successful Settings clear of '
+    testWidgets('(k) P4 wiring: a successful Profile clear of '
         'userContext supersedes the staged field — a later '
         'flush does not resurrect it', (tester) async {
       final disk = _FakeDisk();
@@ -830,7 +833,7 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
 
-    testWidgets('(l) P4 (iv): a FAILED Settings push supersedes '
+    testWidgets('(l) P4 (iv): a FAILED Profile push supersedes '
         'nothing — the staged fields remain deliverable on the '
         'next flush', (tester) async {
       final disk = _FakeDisk();

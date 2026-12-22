@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 
+import '../../data/chest_service.dart';
+
 /// Flat vector chest art, painted instead of a sprite.
 ///
 /// The drawing follows the flat 2D language Tyson signed off on
@@ -48,7 +50,8 @@ class ChestPalette {
     plateIn: Color(0xFF2A1A6B),
   );
 
-  /// Gold frame over purple — the MEGA chest.
+  /// Gold frame over purple — the Milestone chest, and the legacy
+  /// MEGA tier.
   static const gold = ChestPalette(
     frame: Color(0xFFFFC93C),
     frameLo: Color(0xFFE0A81C),
@@ -58,10 +61,134 @@ class ChestPalette {
     plate: Color(0xFFFFF0B8),
     plateIn: Color(0xFF4A27AD),
   );
+
+  /// Hydration blues — the Water chest.
+  static const water = ChestPalette(
+    frame: Color(0xFF5DB3FF),
+    frameLo: Color(0xFF2F7FE0),
+    frameHi: Color(0xFF9AD3FF),
+    panel: Color(0xFF123A63),
+    rivet: Color(0xFFBFE4FF),
+    plate: Color(0xFFD6EEFF),
+    plateIn: Color(0xFF123A63),
+  );
+
+  /// Night indigo — the Sleep chest.
+  static const sleep = ChestPalette(
+    frame: Color(0xFF6C6AC9),
+    frameLo: Color(0xFF4B49A0),
+    frameHi: Color(0xFF9C9AE8),
+    panel: Color(0xFF1B1540),
+    rivet: Color(0xFFC3C1FF),
+    plate: Color(0xFFD9D8FF),
+    plateIn: Color(0xFF1B1540),
+  );
+
+  /// Heart red — the Heart chest.
+  static const heart = ChestPalette(
+    frame: Color(0xFFF2566F),
+    frameLo: Color(0xFFC93A52),
+    frameHi: Color(0xFFFF8D9E),
+    panel: Color(0xFF4A1030),
+    rivet: Color(0xFFFFC2CC),
+    plate: Color(0xFFFFD9E0),
+    plateIn: Color(0xFF4A1030),
+  );
+
+  /// Movement green — the Movement chest.
+  static const movement = ChestPalette(
+    frame: Color(0xFF4FC27A),
+    frameLo: Color(0xFF2F8F54),
+    frameHi: Color(0xFF8BE0AA),
+    panel: Color(0xFF0E3A24),
+    rivet: Color(0xFFBDF2D2),
+    plate: Color(0xFFD6F7E3),
+    plateIn: Color(0xFF0E3A24),
+  );
+
+  /// Lab teal — the Labs chest.
+  static const labs = ChestPalette(
+    frame: Color(0xFF3FB6C4),
+    frameLo: Color(0xFF26818C),
+    frameHi: Color(0xFF86DCE6),
+    panel: Color(0xFF0D333C),
+    rivet: Color(0xFFBBEEF4),
+    plate: Color(0xFFD4F4F8),
+    plateIn: Color(0xFF0D333C),
+  );
+
+  /// Warm amber — the Comeback chest, the one you get for showing up
+  /// again after a missed day.
+  static const comeback = ChestPalette(
+    frame: Color(0xFFF0A24B),
+    frameLo: Color(0xFFC87B22),
+    frameHi: Color(0xFFFFC98C),
+    panel: Color(0xFF4A2A0C),
+    rivet: Color(0xFFFFDFBB),
+    plate: Color(0xFFFFEBD2),
+    plateIn: Color(0xFF4A2A0C),
+  );
+
+  /// Deep violet — the Mystery chest, the rarest art in the set.
+  static const mystery = ChestPalette(
+    frame: Color(0xFFB06CFF),
+    frameLo: Color(0xFF7E3FD1),
+    frameHi: Color(0xFFD5A8FF),
+    panel: Color(0xFF2B0F52),
+    rivet: Color(0xFFE6CCFF),
+    plate: Color(0xFFEEDDFF),
+    plateIn: Color(0xFF2B0F52),
+  );
 }
 
 /// What sits in the middle of the lock plate.
-enum ChestEmblem { gem, crown }
+enum ChestEmblem { gem, crown, drop, moon, pulse, steps, flask, back, mystery }
+
+ChestPalette paletteForChest(ChestKind type) {
+  switch (type) {
+    case ChestKind.daily:
+      return ChestPalette.purple;
+    case ChestKind.water:
+      return ChestPalette.water;
+    case ChestKind.sleep:
+      return ChestPalette.sleep;
+    case ChestKind.heart:
+      return ChestPalette.heart;
+    case ChestKind.movement:
+      return ChestPalette.movement;
+    case ChestKind.labs:
+      return ChestPalette.labs;
+    case ChestKind.milestone:
+      return ChestPalette.gold;
+    case ChestKind.comeback:
+      return ChestPalette.comeback;
+    case ChestKind.mystery:
+      return ChestPalette.mystery;
+  }
+}
+
+ChestEmblem emblemForChest(ChestKind type) {
+  switch (type) {
+    case ChestKind.daily:
+      return ChestEmblem.gem;
+    case ChestKind.water:
+      return ChestEmblem.drop;
+    case ChestKind.sleep:
+      return ChestEmblem.moon;
+    case ChestKind.heart:
+      return ChestEmblem.pulse;
+    case ChestKind.movement:
+      return ChestEmblem.steps;
+    case ChestKind.labs:
+      return ChestEmblem.flask;
+    case ChestKind.milestone:
+      return ChestEmblem.crown;
+    case ChestKind.comeback:
+      return ChestEmblem.back;
+    case ChestKind.mystery:
+      return ChestEmblem.mystery;
+  }
+}
 
 class ChestArt extends StatelessWidget {
   const ChestArt({
@@ -397,6 +524,101 @@ class _ChestPainter extends CustomPainter {
           ..close();
         c.drawPath(crown, _fill(const Color(0xFFFFF0B8)));
         _rrect(c, -14, 8, 28, 4, 2, const Color(0xFFFFF0B8));
+      // The seven chests added with the set (Dec 22, 2026) draw
+      // their emblem in the palette's own frame colours, so each one
+      // reads against its plate without a per-emblem colour table.
+      case ChestEmblem.drop:
+        // A circle with a triangular cap: the flat way to draw a
+        // droplet without relying on arc maths.
+        c.drawCircle(const Offset(0, 4), 9, _fill(palette.frame));
+        c.drawPath(
+          Path()
+            ..moveTo(0, -14)
+            ..lineTo(8.6, 5)
+            ..lineTo(-8.6, 5)
+            ..close(),
+          _fill(palette.frame),
+        );
+        c.drawCircle(const Offset(-3, 5), 2.6, _fill(palette.frameHi, 0.9));
+      case ChestEmblem.moon:
+        final moon = Path()
+          ..addOval(Rect.fromCircle(center: Offset.zero, radius: 12))
+          ..addOval(Rect.fromCircle(center: const Offset(6, -4), radius: 10.5))
+          ..fillType = PathFillType.evenOdd;
+        c.drawPath(moon, _fill(palette.frame));
+      case ChestEmblem.pulse:
+        final line = Path()
+          ..moveTo(-14, 0)
+          ..lineTo(-6, 0)
+          ..lineTo(-2.5, -9)
+          ..lineTo(2.5, 9)
+          ..lineTo(6, 0)
+          ..lineTo(14, 0);
+        c.drawPath(
+          line,
+          Paint()
+            ..color = palette.frame
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 3.4
+            ..strokeJoin = StrokeJoin.round
+            ..strokeCap = StrokeCap.round
+            ..isAntiAlias = true,
+        );
+      case ChestEmblem.steps:
+        // Three bars stepping up to the right: movement, and it
+        // stays legible at the 26 px the plate gives it.
+        _rrect(c, -13, 2, 7, 11, 2.5, palette.frameLo);
+        _rrect(c, -3.5, -4, 7, 17, 2.5, palette.frame);
+        _rrect(c, 6, -11, 7, 24, 2.5, palette.frame);
+      case ChestEmblem.flask:
+        final flask = Path()
+          ..moveTo(-4, -13)
+          ..lineTo(4, -13)
+          ..lineTo(4, -4)
+          ..lineTo(12, 10)
+          ..lineTo(-12, 10)
+          ..lineTo(-4, -4)
+          ..close();
+        c.drawPath(flask, _fill(palette.frame));
+        _rrect(c, -7, 3, 14, 7, 2, palette.frameLo);
+      case ChestEmblem.back:
+        // A ring broken at the top left with an arrowhead on the
+        // open end: coming back round.
+        c.drawArc(
+          Rect.fromCircle(center: const Offset(0, 1), radius: 10),
+          -math.pi * 0.72,
+          math.pi * 1.62,
+          false,
+          Paint()
+            ..color = palette.frame
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 3.6
+            ..strokeCap = StrokeCap.round
+            ..isAntiAlias = true,
+        );
+        c.drawPath(
+          Path()
+            ..moveTo(-13, -10)
+            ..lineTo(-1.5, -9)
+            ..lineTo(-8, 0)
+            ..close(),
+          _fill(palette.frame),
+        );
+      case ChestEmblem.mystery:
+        // A question mark, drawn as shapes so it needs no font.
+        c.drawPath(
+          Path()
+            ..moveTo(-7, -7)
+            ..arcToPoint(const Offset(0.5, -0.5), radius: const Radius.circular(7))
+            ..lineTo(0, 3),
+          Paint()
+            ..color = palette.frame
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 3.6
+            ..strokeCap = StrokeCap.round
+            ..isAntiAlias = true,
+        );
+        c.drawCircle(const Offset(0, 10), 2.4, _fill(palette.frame));
     }
     c.restore();
   }

@@ -241,6 +241,12 @@ class SettingsScreen extends StatefulWidget {
   /// Back pops the route.
   final bool openMembership;
 
+  /// CHEST SET package (Dec 22, 2026) — open directly on the User
+  /// Profile page. The new Profile screen's "Health profile" row
+  /// pushes Settings this way, so the age/height/weight editors,
+  /// medications and conditions keep exactly one home.
+  final bool openUserProfile;
+
   const SettingsScreen({
     super.key,
     this.email,
@@ -268,6 +274,7 @@ class SettingsScreen extends StatefulWidget {
     this.openAiKnowledge = false,
     this.openProgressReports = false,
     this.openMembership = false,
+    this.openUserProfile = false,
   });
 
   @override
@@ -367,7 +374,6 @@ class _SettingsScreenState extends State<SettingsScreen>
   // disabling is honored as-is); the Appearance picker shows it
   // as the selection and writes taps through setThemeMode.
   String _themeMode = 'DARK';
-  bool _contextHidden = true;
   bool _checkInEnabled = true;
   // PostHog opt-out (Nov 28, 2026; Juno ruling §5): the Privacy
   // card's "Usage analytics" toggle, seeded from SettingsStore in
@@ -512,18 +518,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   bool _pastUpdatesExpanded = false;
   String? _deleteError;
 
-  final _contextController = TextEditingController();
-  bool _contextSeeded = false;
-  Timer? _contextDebounce;
 
-  // Workstream 3 — the dismissed state of the Personal Context
-  // medication-name hint, held as the signature (lowercased
-  // mentioned names, joined) of the mention set it was dismissed
-  // for. Dismissing hides the hint for THAT set only: if the
-  // text changes so a different set of entry names is mentioned,
-  // the hint returns. View state only — never persisted, never
-  // written to the profile.
-  String _contextMedHintDismissedKey = '';
 
   @override
   void initState() {
@@ -542,7 +537,9 @@ class _SettingsScreenState extends State<SettingsScreen>
                 ? _Page.progressReports
                 : widget.openMembership
                     ? _Page.membership
-                    : _Page.main;
+                    : widget.openUserProfile
+                        ? _Page.userProfile
+                        : _Page.main;
     // Analytics (Nov 28, 2026): the Settings screen becomes visible.
     Analytics.capture(AnalyticsEvent.screenViewed, properties: {
       'screen': AnalyticsScreen.settings.wireName,
@@ -639,13 +636,6 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// before C-08, dispose only cancelled the timer, so navigating
   /// away within 3 s of typing permanently lost the edit (the
   /// next Settings load repopulates the field from the server
-  /// pull, which never saw it).
-  Future<bool> _flushPendingContextEdit() async {
-    if (!(_contextDebounce?.isActive ?? false)) return false;
-    _contextDebounce!.cancel();
-    await _pushProfile({'userContext': _contextController.text});
-    return true;
-  }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -662,20 +652,9 @@ class _SettingsScreenState extends State<SettingsScreen>
     // RevenueCat service: only this screen's own subscription is
     // cancelled.
     unawaited(_rcSub?.cancel());
-    // C-08: flush a pending Personal Context edit instead of
-    // just cancelling its debounce (see _flushPendingContextEdit).
-    // dispose() cannot await, so the push runs fire-and-forget —
-    // its payload is captured synchronously before the controller
-    // is disposed, and _pushProfile's failure surfaces (snack /
-    // reload) already guard on mounted, so a failed flush after
-    // dispose degrades to the pre-fix outcome, never a crash.
-    // With no pending edit, the timer is cancelled as before.
-    if (_contextDebounce?.isActive ?? false) {
-      unawaited(_flushPendingContextEdit());
-    } else {
-      _contextDebounce?.cancel();
-    }
-    _contextController.dispose();
+    // CHEST SET package (Dec 22, 2026): the Personal Context editor
+    // and its C-08 flush-on-dispose moved to the Profile screen, so
+    // there is no pending edit of its own to flush here.
     super.dispose();
   }
 
@@ -737,7 +716,8 @@ class _SettingsScreenState extends State<SettingsScreen>
         _labsGateResolvedFresh = true;
       }
       _showNavLabels = results[1] as bool;
-      _contextHidden = results[2] as bool;
+      // results[2] (the context privacy flag) is read by the
+      // Profile screen now; Settings no longer renders the editor.
       _checkInEnabled = results[3] as bool;
       _lastSyncMs = results[4] as int;
       _navBarStyle = results[5] as NavBarStyle;
@@ -745,10 +725,6 @@ class _SettingsScreenState extends State<SettingsScreen>
       _themeMode = results[7] as String;
       _openingSound = results[8] as bool;
       _loaded = true;
-      if (!_contextSeeded) {
-        _contextController.text = data.userContext;
-        _contextSeeded = true;
-      }
     });
     // Analytics `premium` global (Nov 28, 2026): the wrapper reads
     // the verdict through this provider; it carries the boolean
@@ -1903,202 +1879,15 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   // ── MAIN ─────────────────────────────────────────────────────────
 
-  /// Workstream 3 — the Personal Context medication-name hint.
-  ///
-  /// Rebuilds off the context controller alone (a keystroke
-  /// rebuilds only this sliver, never the whole page), scanning
-  /// the LIVE editor text against the medication entries this
-  /// screen already holds (`_data.medications`, active ∪
-  /// archived) via [medicationNamesMentionedInContext] — known
-  /// names only, no lexicon, no fuzzy matching. Visible only
-  /// when at least one entry name is mentioned and the founder
-  /// has not dismissed the hint for exactly that mention set
-  /// (see [_contextMedHintDismissedKey]). UI hint only: it
-  /// never modifies the text, the entries, or any saved data.
-  Widget _contextMedNameHint() {
-    return ValueListenableBuilder<TextEditingValue>(
-      valueListenable: _contextController,
-      builder: (context, value, _) {
-        final entries = parseMedicationBlob(_data.medications);
-        final names =
-            medicationNamesMentionedInContext(value.text, entries);
-        if (names.isEmpty) return const SizedBox.shrink();
-        final signature = names.map((n) => n.toLowerCase()).join('|');
-        if (signature == _contextMedHintDismissedKey) {
-          return const SizedBox.shrink();
-        }
-        return Padding(
-          padding: const EdgeInsets.only(top: 8),
-          child: Container(
-            key: const ValueKey('personal_context_med_hint'),
-            decoration: BoxDecoration(
-              color: NotelColors.surfaceHigh,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                  color: NotelColors.warning.withValues(alpha: 0.45)),
-            ),
-            padding: const EdgeInsets.only(left: 10, top: 4, bottom: 4),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Icon(Icons.medication_outlined,
-                    size: 18, color: NotelColors.warning),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Medication names in this text: ${names.join(', ')}. '
-                    'For reports, your medication list wins over this '
-                    'text, so keep the two in sync.',
-                    style: TextStyle(
-                        color: NotelColors.textPrimary, fontSize: 12),
-                  ),
-                ),
-                IconButton(
-                  key: const ValueKey('personal_context_med_hint_dismiss'),
-                  icon: Icon(Icons.close,
-                      size: 18, color: NotelColors.textSecondary),
-                  tooltip: 'Dismiss',
-                  onPressed: () => setState(
-                      () => _contextMedHintDismissedKey = signature),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-
   List<Widget> _mainPage() {
     return [
-      // 1. Personal Context (native SettingsScreen.kt:915-993)
-      _card([
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text('Personal Context',
-                style: TextStyle(
-                    color: NotelColors.textPrimary,
-                    fontWeight: FontWeight.w600,
-                    fontSize: 15)),
-            IconButton(
-              icon: Icon(
-                  _contextHidden
-                      ? Icons.visibility_off
-                      : Icons.visibility,
-                  color: NotelColors.primary),
-              onPressed: () async {
-                final v = !_contextHidden;
-                setState(() => _contextHidden = v);
-                await _store.setUserContextHidden(v);
-                Analytics.capture(AnalyticsEvent.settingsChanged,
-                    properties: {
-                      'setting_key':
-                          AnalyticsSettingKey.userContextHidden.wireName,
-                    });
-              },
-            ),
-          ],
-        ),
-        // Workstream 3 — disclosure caption (replaces the old
-        // goals framing, "Tell Tabs about your goals (e.g.
-        // 'training for a marathon')"): this text is not a
-        // private goals note. It is quoted word for word as
-        // background in clinical reports and sent to the Health
-        // Coach with every message, and the medication list —
-        // not this text — is what reports treat as authoritative
-        // for medications.
-        Text(
-            'This text is quoted word for word as background in your '
-            'clinical reports and is sent to the Health Coach with '
-            'every message. Your medication list is authoritative '
-            'for reports, so keep any medications mentioned here in '
-            'sync with that list.',
-            key: ValueKey('personal_context_caption'),
-            style: TextStyle(color: NotelColors.textSecondary, fontSize: 12)),
-        const SizedBox(height: 8),
-        if (!_contextHidden || _data.userContext.isEmpty)
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              TextField(
-                key: const ValueKey('personal_context_field'),
-                controller: _contextController,
-                minLines: 2,
-                maxLines: 4,
-                // GAP-9 (Juno §1a/§2): 10,000-char cap, enforced
-                // by the formatter; the counter + at-cap line
-                // render below via CapCounter (the built-in
-                // counter is suppressed so the format is exactly
-                // Juno's). Typed text is never silently cut: a
-                // paste over the cap stops AT the cap with the
-                // counter full and the at-cap line showing.
-                maxLength: TextCaps.personalContext,
-                inputFormatters: [
-                  LengthLimitingTextInputFormatter(TextCaps.personalContext),
-                ],
-                style: TextStyle(
-                    color: NotelColors.textPrimary, fontSize: 13),
-                decoration: InputDecoration(
-                  hintText: 'Add background info here…',
-                  hintStyle: TextStyle(
-                      color: NotelColors.textSecondary, fontSize: 12),
-                  border: OutlineInputBorder(
-                      borderRadius: BorderRadius.all(Radius.circular(12))),
-                  counterText: '',
-                ),
-                onChanged: (text) {
-              // Native saves on every change and pushes debounced
-              // (SettingsViewModel.saveUserContext, 3 s debounce).
-              _contextDebounce?.cancel();
-              _contextDebounce = Timer(const Duration(seconds: 3), () {
-                _pushProfile({'userContext': text});
-              });
-            },
-              ),
-              CapCounter(
-                controller: _contextController,
-                cap: TextCaps.personalContext,
-              ),
-            ],
-          )
-        else
-          GestureDetector(
-            onTap: () async {
-              setState(() => _contextHidden = false);
-              await _store.setUserContextHidden(false);
-            },
-            child: Container(
-              width: double.infinity,
-              height: 80,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: NotelColors.surfaceHigh,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text('Hidden for your privacy',
-                      style: TextStyle(
-                          color: NotelColors.textPrimary,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 14)),
-                  SizedBox(height: 2),
-                  Text('Click eye icon or tap here to reveal',
-                      style: TextStyle(
-                          color: NotelColors.textSecondary, fontSize: 11)),
-                ],
-              ),
-            ),
-          ),
-        // Workstream 3 — known-names contradiction hint. Same
-        // visibility gate as the editor itself: while the
-        // context is privacy-hidden the hint stays hidden too,
-        // because its text names medications.
-        if (!_contextHidden || _data.userContext.isEmpty)
-          _contextMedNameHint(),
-      ]),
+      // 1. Personal Context MOVED (founder, Dec 22, 2026): it
+      // lives on the Profile screen now, opened from the Home
+      // side menu, together with the level and XP. It is not
+      // rendered here any more — the editor, its 3 s debounce
+      // push and its privacy toggle all moved with it
+      // (features/profile/profile_screen.dart), so there is
+      // exactly one of each.
       const SizedBox(height: 16),
       // 2. Grouped menu (native :998-1113)
       _card(
@@ -8185,7 +7974,6 @@ class _SettingsScreenState extends State<SettingsScreen>
         _themeMode = await _store.getThemeMode();
         ThemeModeController.instance.applyMode(_themeMode);
         _showNavLabels = await _store.getShowNavLabels();
-        _contextHidden = await _store.getUserContextHidden();
       } catch (_) {}
       await _reconcileAfterImport();
       if (!mounted) return;
@@ -8367,22 +8155,6 @@ class _SettingsScreenState extends State<SettingsScreen>
     unawaited(route.popped.whenComplete(failure.dispose));
     unawaited(navigator.push(route));
     try {
-      // Flush a Personal Context edit still inside its 3 s
-      // debounce before the wipe, or the edit would be lost on an
-      // immediate logout (R29b). Bounded (logout-sync fix): the
-      // push is best-effort before the wipe — its loss semantics
-      // are R29b's (a profile push that does not land is
-      // superseded by the next session's state) — so a stalled
-      // push must not hold sign-out hostage; on timeout the
-      // logout proceeds without it.
-      try {
-        await _flushPendingContextEdit().timeout(
-          const Duration(seconds: 2),
-          onTimeout: () => false,
-        );
-      } catch (_) {
-        // A failed flush never blocks logout.
-      }
       await _actions.logout();
       widget.onLogout?.call();
     } catch (_) {

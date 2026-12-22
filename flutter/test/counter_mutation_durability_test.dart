@@ -1159,7 +1159,7 @@ void main() {
       () {
     testWidgets(
         'failed first load, then a successful NON-counter save '
-        '(debounced Personal Context push): the counters chip '
+        '(a field-partial profile push): the counters chip '
         'still shows Not synced — a field-partial push confirms '
         'nothing about eventCounters, which were never pulled',
         (tester) async {
@@ -1179,24 +1179,28 @@ void main() {
       final pullsAfterFailedLoad = server.pullCount;
 
       // Step 2: connectivity returns — but NO reload/pull happens.
-      // The user instead saves a NON-counter field: the Personal
-      // Context text, whose debounced save routes through
-      // _pushProfile({'userContext': ...}).
+      // The user instead saves a NON-counter field. The CHEST SET
+      // package (Dec 22, 2026) moved the Personal Context editor to
+      // the Profile screen, so the field-partial push this pins now
+      // comes from a Notifications toggle, which routes through the
+      // same _pushProfile({'habitReminderEnabled': ...}).
       server.failAllPulls = false;
       await tester.tap(find.byIcon(Icons.arrow_back));
       await tester.pumpAndSettle();
-      final contextField =
-          find.byKey(const ValueKey('personal_context_field'));
-      await tester.ensureVisible(contextField);
-      await tester.enterText(contextField, 'Recovering well this week.');
-      await tester.pump(const Duration(seconds: 3));
+      await tester.tap(find.text('Notifications'));
+      await tester.pumpAndSettle();
+      final toggle =
+          find.byKey(const ValueKey('habit_reminder_toggle')).findSwitch();
+      await tester.ensureVisible(toggle);
+      await tester.tap(toggle);
       await tester.pumpAndSettle();
 
-      // The push landed, and it was field-partial: userContext
-      // only, no eventCounters — and still no pull has ever
-      // succeeded (no pull at all since the failed first load).
+      // The push landed, and it was field-partial: one field only,
+      // no eventCounters — and still no pull has ever succeeded (no
+      // pull at all since the failed first load).
       expect(server.pushes, hasLength(1));
-      expect(server.pushes.single.containsKey('userContext'), isTrue);
+      expect(
+          server.pushes.single.containsKey('habitReminderEnabled'), isTrue);
       expect(server.pushes.single.containsKey('eventCounters'),
           isFalse);
       expect(server.pullCount, pullsAfterFailedLoad,
@@ -1493,4 +1497,11 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
     });
   });
+}
+
+
+extension on Finder {
+  /// The Switch inside a keyed toggle row.
+  Finder findSwitch() =>
+      find.descendant(of: this, matching: find.byType(Switch));
 }
