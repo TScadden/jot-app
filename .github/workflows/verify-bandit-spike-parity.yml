@@ -1,0 +1,23 @@
+name: Verify Bandit spike parity (no publish)
+on:
+  push:
+    branches: [rusty/bandit-spike-parity]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze
+      - run: flutter test --reporter expanded test/bandit_spike_facts_test.dart test/bandit_concurrent_preparation_test.dart test/bandit_action_approval_guard_test.dart test/bandit_chat_history_test.dart test/coach_chat_design_test.dart test/tools_r55_test.dart test/tools_r57_coachsave_test.dart test/settings_r65_knowledge_test.dart test/spike_timing_trend_test.dart test/hr_spike_summary_test.dart
+      - run: TZ=America/Denver flutter test --reporter expanded test/bandit_spike_facts_test.dart test/spike_timing_trend_test.dart

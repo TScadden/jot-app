@@ -37,7 +37,7 @@ class CoachEvidence {
   Map<String, Object?> toJson() => {
     'source': source, 'status': status, 'startDate': startDate,
     'endDate': endDate, 'recordCount': recordCount, 'truncated': truncated,
-    'coverage': 'synced_records_only', 'dateBasis': dateBasis,
+    'coverage': source == 'device_heart_rate_spikes' ? 'device_records_only' : 'synced_records_only', 'dateBasis': dateBasis,
     if (coveredDays != null) 'coveredDays': coveredDays,
     if (requestedDays != null) 'requestedDays': requestedDays,
     if (latestRecordDate != null) 'latestRecordDate': latestRecordDate,
@@ -50,10 +50,13 @@ class CoachEvidence {
         'logs' => 'Log entries',
         'daily_scores' => 'Daily Score records',
         'heart_rate_spikes' => 'Heart-rate spikes',
+        'device_heart_rate_spikes' => 'Heart · on this device',
         _ => 'Records',
       };
 
-  String get summary => switch (status) {
+  String get summary => source == 'device_heart_rate_spikes'
+      ? (recordCount == null ? 'Count unavailable' : '$recordCount recorded spikes')
+      : switch (status) {
         'unavailable' => 'Source unavailable',
         'empty' => 'No synced records',
         _ => recordCount == null
@@ -84,10 +87,10 @@ class CoachEvidence {
       final window = row['requestedDays'];
       final latest = row['latestRecordDate'];
       if (source is! String ||
-          !const {'logs', 'daily_scores', 'heart_rate_spikes'}.contains(source) ||
+          !const {'logs', 'daily_scores', 'heart_rate_spikes', 'device_heart_rate_spikes'}.contains(source) ||
           status is! String ||
           !const {'available', 'empty', 'unavailable'}.contains(status) ||
-          row['coverage'] != 'synced_records_only' ||
+          row['coverage'] != (source == 'device_heart_rate_spikes' ? 'device_records_only' : 'synced_records_only') ||
           (basis != 'utc' && basis != 'local') ||
           start is! String ||
           end is! String ||
@@ -149,8 +152,10 @@ class BanditSourceCard extends StatelessWidget {
                         if (evidence.latestRecordDate case final latest?)
                           Text('Most recent record: $latest'),
                       const SizedBox(height: 12),
-                      const Text('This lookup only sees synced records. '
-                          'It does not include data still on your device.'),
+                      Text(evidence.source == 'device_heart_rate_spikes'
+                          ? 'This answer uses the recorded Heart or Health Connect data on this device, not the server’s synced summary.'
+                          : 'This lookup only sees synced records. '
+                            'It does not include data still on your device.'),
                       const SizedBox(height: 12),
                       TextButton(
                         onPressed: () => Navigator.of(context).pop(),

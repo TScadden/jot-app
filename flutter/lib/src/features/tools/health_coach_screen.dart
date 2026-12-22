@@ -7,6 +7,8 @@ import 'package:flutter_timezone/flutter_timezone.dart';
 import 'package:timezone/data/latest.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 import 'package:tabs_lab/src/data/coach_chat_metadata_store.dart';
+import 'package:tabs_lab/src/data/bandit_spike_facts.dart';
+import 'package:tabs_lab/src/data/heart_data_cache.dart';
 import 'package:tabs_lab/src/data/bandit_preference_store.dart';
 import 'package:tabs_lab/src/features/tools/bandit_saved_preferences_screen.dart';
 import 'package:tabs_lab/src/features/tools/bandit_preference_prompt.dart';
@@ -1015,6 +1017,7 @@ String buildCoachHealthContext({
   List<Map<String, dynamic>> categories = const [],
   CoachHealthSnapshot? health,
   String knowledgeDocumentsText = '',
+  bool includeSpikeCounts = true,
   required DateTime now,
 }) {
   final p = profile ?? const <String, dynamic>{};
@@ -1102,13 +1105,8 @@ String buildCoachHealthContext({
     if (tSleep != null) vitals.add('sleep last night ${_coachFmtMins(tSleep)}');
     final tHr = _coachPositiveInt(p['todayAvgHr']);
     if (tHr != null) vitals.add('daytime heart rate average $tHr bpm');
-    final tSpikesRaw = p['todaySpikes'];
-    final tSpikes = tSpikesRaw is num
-        ? tSpikesRaw.toInt()
-        : (tSpikesRaw is String ? int.tryParse(tSpikesRaw) : null);
-    if (tSpikes != null) {
-      vitals.add(tSpikes == 1 ? '1 heart rate spike today' : '$tSpikes heart rate spikes today');
-    }
+    // The undated legacy profile count can contradict the live Heart ring.
+    // Never use it as evidence for today's spike count.
     final tDebtRaw = p['todaySleepDebt'];
     final tDebt = tDebtRaw is num
         ? tDebtRaw.toInt()
@@ -1158,13 +1156,13 @@ String buildCoachHealthContext({
       if (hrParts.isNotEmpty) {
         sections.add('Heart: ${hrParts.join('; ')}.');
       }
-      if (health.spikesLast7Total != null || health.spikesToday != null) {
+      if (includeSpikeCounts && (health.spikesLast7Total != null || health.spikesToday != null)) {
         final parts = <String>[];
         if (health.spikesLast7Total != null) {
           parts.add('${health.spikesLast7Total} heart rate spikes in the last 7 days');
         }
         if (health.spikesToday != null) {
-          parts.add('${health.spikesToday} today');
+          parts.add('${health.spikesToday} heart rate spikes today (recorded count)');
         }
         sections.add('Heart rate spikes: ${parts.join('; ')}.');
       }
@@ -2565,6 +2563,7 @@ class CoachChatScreen extends StatefulWidget {
   /// context loader's historical numbers. Null in production
   /// (built from [healthConnectService]).
   final HealthHistoryQueries? historyQueries;
+  final Future<BanditSpikeFacts> Function(String owner, DateTime now, bool includeTrend)? spikeFactsLoader;
 
   /// Injectable coach-memory store (Round 55 Step 2). Null in
   /// production (the shared device-local instance is used).
@@ -2628,6 +2627,7 @@ class CoachChatScreen extends StatefulWidget {
     this.notificationService,
     this.healthConnectService,
     this.historyQueries,
+    this.spikeFactsLoader,
     this.coachMemoryStore,
     this.knowledgeStore,
     this.accountEmail,
@@ -3087,6 +3087,16 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
         if (spikeMap.isNotEmpty) {
           spikesTotal = spikeMap.values.fold<int>(0, (a, b) => a + b);
           spikesToday = spikeMap[todayStr];
+          final owner = (await _accountEmail())?.trim().toLowerCase();
+          final cache = HeartDataCache.instance;
+          if (owner != null && owner.isNotEmpty && cache.ownerEmail == owner) {
+            final day = cache.snapshot(todayStr);
+            if (day != null && day.samples.isNotEmpty) {
+              final canonical = day.spikesCard.spikeCount;
+              spikesTotal = spikesTotal - (spikesToday ?? 0) + canonical;
+              spikesToday = canonical;
+            }
+          }
         }
         if (attempt(bloodPressurePermissions)) {
           bpRecords = [
@@ -3202,6 +3212,7 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
       categories: widget.pullCategories,
       health: snapshot,
       knowledgeDocumentsText: knowledgeDocsText,
+      includeSpikeCounts: !widget.banditDesign,
       now: DateTime.now(),
     );
     _cachedBodyLoadHistory = buildCoachBodyLoadHistory(
@@ -3269,6 +3280,22 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
         ),
       ),
     );
+  }
+
+  Future<BanditSpikeFacts> _readBanditSpikeFacts(String owner, {
+    bool includeTrend = false,
+  }) async {
+    final now = DateTime.now();
+    try {
+      final loader = widget.spikeFactsLoader ??
+          (owner, now, includeTrend) => loadBanditSpikeFacts(
+            owner, now, includeTrend,
+            widget.healthConnectService ?? HealthConnectService());
+      return await loader(owner, now, includeTrend)
+          .timeout(const Duration(seconds: 8));
+    } catch (_) {
+      return BanditSpikeFacts(now: now);
+    }
   }
 
   Future<String?> _readChatTimeZone() async {
@@ -3388,11 +3415,15 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
     final timeZoneFuture = _pilot ? _readChatTimeZone() : Future<String?>.value(null);
     final preferenceText =
         widget.banditDesign ? banditPreferenceDraft(text) : null;
+    final previousUser = _messages.reversed.where((m) =>
+        m.role == 'user' && m.id != userMsg.id).firstOrNull?.content;
+    final spikeQuestion = widget.banditDesign && preferenceText == null
+        ? banditSpikeQuestion(text, previousUser: previousUser) : null;
     // Health context and history persistence are independent. Start both after
     // the existing consent gate without opening additional Health Connect work
     // for a device-local preference proposal.
     Future<void>? contextFuture;
-    if (widget.banditDesign && preferenceText == null) {
+    if (widget.banditDesign && preferenceText == null && spikeQuestion == null) {
       final pending = _ensureCoachContext();
       contextFuture = _pilot
           ? pending.timeout(const Duration(seconds: 3), onTimeout: () {})
@@ -3456,6 +3487,51 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
       return;
     }
 
+    // Explicit count/time questions are deterministic on-device reads, never
+    // a model's interpretation of an old profile, transcript, or top-five peaks.
+    if (spikeQuestion != null) {
+      final session = await _presentedActionSession;
+      if (!mounted) return;
+      if (session == null || await _captureActionSession() != session) {
+        _failTurn(userMsg, 'Could not verify this account. Try again.');
+        return;
+      }
+      final facts = await _readBanditSpikeFacts(session.owner,
+          includeTrend: spikeQuestion == BanditSpikeQuestion.usualTiming);
+      if (!mounted) return;
+      if (await _captureActionSession() != session) {
+        _failTurn(userMsg, 'Could not verify this account. Try again.');
+        return;
+      }
+      final reply = CoachChatMessage(
+        id: newUuid(), sessionId: _sessionId, role: 'coach',
+        content: facts.answer(spikeQuestion),
+        timestamp: DateTime.now().millisecondsSinceEpoch,
+      );
+      final evidence = CoachEvidence(
+        'device_heart_rate_spikes', facts.count == null ? 'unavailable' : 'available',
+        _coachDateStr(facts.now), _coachDateStr(facts.now), facts.count, false,
+        dateBasis: 'local',
+      );
+      setState(() {
+        _sending = false;
+        _sendPhase = '';
+        _messages = [
+          for (final m in _messages) if (!m.id.startsWith('loading-')) m,
+          reply,
+        ];
+        _evidenceByMessage[reply.id] = [evidence];
+      });
+      unawaited(_saveChatMetadata(reply.id, evidence: [evidence]).then<void>((_) {}));
+      final bumped = await TabsBackend.forSession(session.generation,
+          () => _persistSession(reply.timestamp));
+      final saved = await TabsBackend.forSession(session.generation,
+          () => _persistMessages([reply]));
+      if (!(bumped && saved) && mounted) _notifySyncFailure();
+      _scrollToBottom();
+      return;
+    }
+
     // CoachRequest body, matching JotApi.kt: messages, userContext
     // (native-enriched with the action-proposal instructions),
     // knowledgeBase, recentEntries (last 10 entry DTOs).
@@ -3491,10 +3567,27 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
         ? await _currentBanditPreferences(preferenceSession)
         : _cachedMemoryContext;
     if (!mounted) return;
+    var freshSpikeContext = '';
+    if (widget.banditDesign && preferenceSession != null &&
+        RegExp(r'\bspikes?\b', caseSensitive: false).hasMatch(text)) {
+      if (await _captureActionSession() != preferenceSession) {
+        _failTurn(userMsg, 'Could not verify this account. Try again.');
+        return;
+      }
+      final facts = await _readBanditSpikeFacts(preferenceSession.owner);
+      if (!mounted) return;
+      if (await _captureActionSession() != preferenceSession) {
+        _failTurn(userMsg, 'Could not verify this account. Try again.');
+        return;
+      }
+      freshSpikeContext = '\n\nCURRENT HEART SPIKES (device data; supersedes older chat and profile): '
+          '${facts.todayText} Only report this verified count/peak for today. '
+          'Do not infer spike timing, migraine associations, or thresholds from notes.';
+    }
     final contextText = coachEnrichedUserContext(
       widget.profile?['userContext']?.toString(),
       now: DateTime.now(),
-      healthContext: _cachedHealthContext ?? '',
+      healthContext: '${_cachedHealthContext ?? ''}$freshSpikeContext',
       memoryContext: preferenceContext,
       calendarConnected: widget.calendarConnected,
       calendarEventsContext: calendarEventsContext,
