@@ -144,6 +144,11 @@ class QuickLogScreen extends StatefulWidget {
   final LogEntryOutbox? outbox;
   final QuickLogTabDraft? tabDraft;
 
+  /// Keep-alive tabs (Dec 22, 2026) - fires when the shell shows
+  /// this already-mounted screen again, so the open-time loads
+  /// re-run behind the painted (cached) UI. Null outside the shell.
+  final Listenable? reentry;
+
   const QuickLogScreen({
     super.key,
     this.backend,
@@ -151,6 +156,7 @@ class QuickLogScreen extends StatefulWidget {
     this.voiceInput,
     this.outbox,
     this.tabDraft,
+    this.reentry,
   });
 
   @override
@@ -250,6 +256,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
   void initState() {
     super.initState();
     _outbox.addListener(_onOutboxChanged);
+    widget.reentry?.addListener(_onTabReentered);
     final draft = widget.tabDraft?._content;
     if (draft != null) {
       _manualController.text = draft.text;
@@ -338,8 +345,18 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
     setState(() {});
   }
 
+  /// Keep-alive tabs (Dec 22, 2026) - the shell showed this screen
+  /// again. This re-runs the same open-time loads `initState`
+  /// fires, which is what returning to this tab did back when
+  /// every visit built a brand new screen.
+  void _onTabReentered() {
+    if (!mounted) return;
+    _refresh();
+  }
+
   @override
   void dispose() {
+    widget.reentry?.removeListener(_onTabReentered);
     for (final cancel in _cancelMembershipCaptures.toList()) {
       cancel();
     }

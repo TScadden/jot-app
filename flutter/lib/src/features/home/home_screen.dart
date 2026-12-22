@@ -299,6 +299,11 @@ class HomeScreen extends StatefulWidget {
   /// while a window is live, and renders the band element.
   final MidnightGraceController? graceController;
 
+  /// Keep-alive tabs (Dec 22, 2026) — fires when the shell shows
+  /// this already-mounted screen again, so the open-time loads
+  /// re-run behind the painted (cached) UI. Null outside the shell.
+  final Listenable? reentry;
+
   /// Unified Report (Lane 2) test seam: the membership check
   /// behind the drawer's "Generate Weekly Report" entry.
   /// Production defaults to the Membership screen's own
@@ -341,7 +346,8 @@ class HomeScreen extends StatefulWidget {
       this.graceController,
       this.reportMembershipCheck,
       this.wrappedService,
-      this.onDrawerOpenChanged});
+      this.onDrawerOpenChanged,
+      this.reentry});
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -701,6 +707,23 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
+  /// Keep-alive tabs (Dec 22, 2026) - the shell showed this screen
+  /// again. The cached numbers are already painted; this re-runs the
+  /// same open-time loads `initState` fires, which is exactly what
+  /// returning to Home did when each visit built a new screen.
+  void _onTabReentered() {
+    if (!mounted) return;
+    unawaited(_resolveReportMembership());
+    unawaited(_loadWrapped());
+    unawaited(_refreshCosmeticsOnOpen());
+    _loadHealthData();
+    unawaited(_loadRingMetrics());
+    _loadCheckInState();
+    _loadCounters();
+    _loadDailyScore();
+    _queueSummaryCompletionEvaluation();
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // App resume is a D11 re-evaluation trigger (and a widget
@@ -728,6 +751,7 @@ class _HomeScreenState extends State<HomeScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    widget.reentry?.addListener(_onTabReentered);
     unawaited(_resolveReportMembership());
     unawaited(_loadWrapped());
     // Midnight Grace: register this Home's closing-day evaluator +
@@ -893,6 +917,7 @@ class _HomeScreenState extends State<HomeScreen>
 
   @override
   void dispose() {
+    widget.reentry?.removeListener(_onTabReentered);
     _cancelBatteryRetryTimer();
     final grace = _grace;
     if (grace != null) {

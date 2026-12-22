@@ -309,6 +309,11 @@ class ToolsScreen extends StatefulWidget {
   /// Injectable membership response for widget tests only.
   final Future<Map<String, dynamic>?> Function()? membershipReader;
 
+  /// Keep-alive tabs (Dec 22, 2026) - fires when the shell shows
+  /// this already-mounted screen again, so the open-time loads
+  /// re-run behind the painted (cached) UI. Null outside the shell.
+  final Listenable? reentry;
+
   const ToolsScreen({
     super.key,
     this.orderStore,
@@ -320,6 +325,7 @@ class ToolsScreen extends StatefulWidget {
     this.liveReads,
     this.wrappedService,
     this.membershipReader,
+    this.reentry,
   });
 
   @override
@@ -346,7 +352,13 @@ class _ToolsScreenState extends State<ToolsScreen>
   int _labsLiveGeneration = 0;
   late final Map<String, ToolsLiveRead> _liveReads;
   late final Map<String, ToolsLiveRead> _cachedReads;
-  late final Future<PatternsCacheEpoch?> _liveOwner;
+  // Keep-alive tabs (Dec 22, 2026): not `final` any more. A remount
+  // used to re-capture this epoch on every visit to the tab; the
+  // screen now survives the switch, so the reentry refresh
+  // re-captures it instead, and the staleness check in
+  // [_loadLiveGlance] keeps comparing against the CURRENT visit's
+  // epoch rather than the one from the session's first visit.
+  late Future<PatternsCacheEpoch?> _liveOwner;
 
   late final TextEditingController _search;
   late final ScrollController _scroll;
@@ -357,6 +369,7 @@ class _ToolsScreenState extends State<ToolsScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     final browse = widget.browseState;
+    widget.reentry?.addListener(_onTabReentered);
     _query = browse?._query ?? '';
     _search = TextEditingController(text: _query);
     _scroll = ScrollController(
@@ -420,6 +433,23 @@ class _ToolsScreenState extends State<ToolsScreen>
     if (mounted && request == _membershipRequest && free != _showPremiumOutlines) {
       setState(() => _showPremiumOutlines = free);
     }
+  }
+
+  /// Keep-alive tabs (Dec 22, 2026) - the shell showed this screen
+  /// again. This re-runs the same open-time loads `initState`
+  /// fires, which is what returning to this tab did back when
+  /// every visit built a brand new screen.
+  void _onTabReentered() {
+    if (!mounted) return;
+    if (widget.liveLoader == null) {
+      _liveOwner = _captureLiveOwner();
+      for (final id in _liveReads.keys) {
+        if (id != 'labs') unawaited(_loadLiveGlance(id));
+      }
+    }
+    _loadOrder();
+    _loadLabsGate();
+    unawaited(_loadMembership());
   }
 
   @override
@@ -555,6 +585,7 @@ class _ToolsScreenState extends State<ToolsScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    widget.reentry?.removeListener(_onTabReentered);
     _enter.dispose();
     _scroll.dispose();
     _search.dispose();

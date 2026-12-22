@@ -173,8 +173,14 @@ class HeartScreen extends StatefulWidget {
   /// clock by design — they measure real time, not a date key.
   final DateTime Function()? now;
 
+  /// Keep-alive tabs (Dec 22, 2026) - fires when the shell shows
+  /// this already-mounted screen again, so the open-time loads
+  /// re-run behind the painted (cached) UI. Null outside the shell.
+  final Listenable? reentry;
+
   const HeartScreen({
     super.key,
+    this.reentry,
     this.email,
     this.healthConnectService,
     this.cache,
@@ -482,6 +488,17 @@ class _HeartScreenState extends State<HeartScreen> {
     // HEART RIDER 3 (F6): a stale effective stamp at open fires
     // the foreground capture behind this first paint.
     _maybeTriggerStaleCapture();
+    widget.reentry?.addListener(_onTabReentered);
+    unawaited(_init());
+  }
+
+  /// Keep-alive tabs (Dec 22, 2026) - the shell showed this screen
+  /// again. This re-runs the same open-time loads `initState`
+  /// fires, which is what returning to this tab did back when
+  /// every visit built a brand new screen.
+  void _onTabReentered() {
+    if (!mounted) return;
+    _maybeTriggerStaleCapture();
     unawaited(_init());
   }
 
@@ -710,6 +727,7 @@ class _HeartScreenState extends State<HeartScreen> {
 
   @override
   void dispose() {
+    widget.reentry?.removeListener(_onTabReentered);
     for (final timer in _loadDeadlineTimers) {
       timer.cancel();
     }
