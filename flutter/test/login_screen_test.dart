@@ -205,7 +205,9 @@ void main() {
       if (call.method == 'read' &&
           (key == 'auth_token' ||
               key == 'onboarding_pre_account_in_progress' ||
-              key == 'onboarding_pre_account_last_activity')) {
+              key == 'onboarding_pre_account_last_activity' ||
+              key == 'onboarding_owner_email' ||
+              key == 'onboarding_step_v1')) {
         return Future<ByteData?>.value(codec.encodeSuccessEnvelope(null));
       }
       if (call.method == 'delete' && const {
