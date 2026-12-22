@@ -186,7 +186,9 @@ Future<BanditSpikeFacts> loadBanditSpikeFacts(
               if (row == null || !row.matchesLocalDay(date) ||
                   row.throughMs != row.dayEndMs ||
                   row.capturedAtMs > now.millisecondsSinceEpoch ||
-                  history[key]?.spikeCount != row.eventCount) continue;
+                  history[key]?.spikeCount != row.eventCount) {
+                continue;
+              }
               days++;
               for (var h = 0; h < 24; h++) {
                 hours[h] += row.hourStarts[h];
