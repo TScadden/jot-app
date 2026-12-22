@@ -20,6 +20,7 @@ import 'package:tabs_lab/src/features/home/intake_logging.dart';
 import 'package:tabs_lab/src/features/quicklog/history_screen.dart';
 
 import 'test_helpers.dart';
+import 'package:tabs_lab/src/features/quicklog/log_polish.dart';
 
 /// Phase 1 item 4 — salt & fluid tracking (spec §9 test plan).
 /// Numbers in test names map to the spec's §9 items.
@@ -1121,7 +1122,7 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
       }
-      await tester.tap(find.text('SYMPTOMS'));
+      await tester.tap(pickerChip('Symptoms'));
       await _pumpUntil(
         tester,
         () => server.entries.single['categoryId'] == 3,
@@ -1135,3 +1136,9 @@ void main() {
     });
   });
 }
+
+/// Log polish (Dec 19): category picker chips are sentence-case
+/// LogPills; scope the finder so the dialog's title row and the
+/// History card behind it never match.
+Finder pickerChip(String name) =>
+    find.descendant(of: find.byType(LogPill), matching: find.text(name));

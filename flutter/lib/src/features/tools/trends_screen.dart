@@ -10,6 +10,9 @@ import 'package:tabs_lab/src/features/home/flare_day_logging.dart'
     show flareTag;
 import 'package:tabs_lab/src/features/home/good_day_logging.dart'
     show goodDayTag;
+import 'package:tabs_lab/src/features/quicklog/log_polish.dart';
+import 'package:tabs_lab/src/features/tools/body_workout.dart'
+    show kSyncedWorkoutChip, kWorkoutChip;
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
 
@@ -200,6 +203,17 @@ class _TrendsScreenState extends State<TrendsScreen> {
     feelingCheckInTag.trim().toLowerCase(),
   };
 
+  static final Set<String> _nonSymptomChipKeys = {
+    kWorkoutChip.toLowerCase(),
+    kSyncedWorkoutChip.toLowerCase(),
+    'medication tab',
+  };
+
+  Set<String> get _categoryNameKeys => {
+        for (final c in _categories) c.name.trim().toLowerCase(),
+        for (final n in _categoryNames.values) n.trim().toLowerCase(),
+      };
+
   List<({String chip, int count})> get _topChips {
     final counts = <String, int>{};
     final firstSeen = <String, String>{};
@@ -207,6 +221,11 @@ class _TrendsScreenState extends State<TrendsScreen> {
       for (final chip in splitChips(e.chips)) {
         final key = chip.toLowerCase();
         if (_reservedChipKeys.contains(key)) continue;
+        // Log polish (Dec 19): source/system tags and category names
+        // are not symptoms (Tyson's list showed Workout, Health
+        // Connect, Medication Tab and "Symptoms" at the top).
+        if (_nonSymptomChipKeys.contains(key)) continue;
+        if (_categoryNameKeys.contains(key)) continue;
         firstSeen.putIfAbsent(key, () => chip);
         counts[key] = (counts[key] ?? 0) + 1;
       }
@@ -242,26 +261,34 @@ class _TrendsScreenState extends State<TrendsScreen> {
       appBar: AppBar(
         backgroundColor: NotelColors.palette.background,
         elevation: 0,
-        leading: IconButton(
-          icon: Icon(Icons.arrow_back,
-              color: NotelColors.textSecondary, semanticLabel: 'Back'),
-          onPressed: () => Navigator.of(context).pop(),
+        toolbarHeight: 64,
+        leadingWidth: 64,
+        // Log polish (Dec 19): "Trends" matches the Quick Log button
+        // that opens it; round glass header buttons.
+        leading: Padding(
+          padding: const EdgeInsets.only(left: 12),
+          child: LogRoundButton(
+            icon: Icons.arrow_back,
+            tooltip: 'Back',
+            onPressed: () => Navigator.of(context).pop(),
+          ),
         ),
         title: Text(
-          'Visual Trends',
+          'Trends',
           style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.bold,
+              fontSize: 26,
+              fontWeight: FontWeight.w900,
+              letterSpacing: -0.3,
               color: NotelColors.textPrimary),
         ),
         actions: [
-          IconButton(
-            icon: Icon(Icons.list,
-                color: NotelColors.textSecondary,
-                semanticLabel: 'Most Used Symptoms'),
+          LogRoundButton(
+            icon: Icons.list,
+            tooltip: 'Most Used Symptoms',
             onPressed: () =>
                 setState(() => _showSymptomsDialog = true),
           ),
+          const SizedBox(width: 12),
         ],
       ),
       body: Stack(
@@ -356,37 +383,38 @@ class _TrendsScreenState extends State<TrendsScreen> {
                 }
               }
             }),
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(20),
             child: Container(
               padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: _allTime
-                    ? NotelColors.primary.withValues(alpha: 0.12)
-                    : NotelColors.surface,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(
-                    color: _allTime
-                        ? NotelColors.primary
-                        : NotelColors.primary.withValues(alpha: 0.18),
-                    width: _allTime ? 1.5 : 1),
-              ),
+              decoration: logCardDecoration(radius: 20),
               child: Row(
                 children: [
-                  const Icon(Icons.trending_up,
-                      size: 32, color: NotelColors.primary),
-                  const SizedBox(width: 16),
+                  Container(
+                    width: 48,
+                    height: 48,
+                    decoration: BoxDecoration(
+                      color: NotelColors.primary.withValues(alpha: 0.18),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Icon(Icons.trending_up,
+                        size: 26, color: NotelColors.primaryText),
+                  ),
+                  const SizedBox(width: 14),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text('Log volume',
+                        Text(_allTime ? 'Log volume · all time' : 'Log volume',
                             style: TextStyle(
-                                fontSize: 13, color: NotelColors.primary)),
+                                fontSize: 13,
+                                color: NotelColors.textSecondary)),
+                        const SizedBox(height: 2),
                         Text('$totalLogs Total Entries',
                             style: TextStyle(
-                                fontSize: 20,
-                                fontWeight: FontWeight.bold,
+                                fontSize: 22,
+                                fontWeight: FontWeight.w900,
                                 color: NotelColors.textPrimary)),
+                        const SizedBox(height: 2),
                         Text(
                             _selectedHour != null || _selectedSymptom != null
                                 ? 'Tap to reset filter'
@@ -394,7 +422,8 @@ class _TrendsScreenState extends State<TrendsScreen> {
                                     ? 'Showing all time · tap to return to today'
                                     : 'Tap to view all time',
                             style: TextStyle(
-                                fontSize: 11,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
                                 color: NotelColors.primaryText)),
                       ],
                     ),
@@ -443,11 +472,22 @@ class _TrendsScreenState extends State<TrendsScreen> {
                 children: [
                   Text('Category Focus',
                       style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
+                          fontSize: 17,
+                          fontWeight: FontWeight.w700,
                           color: NotelColors.textPrimary)),
                   const SizedBox(height: 12),
-                  ..._categoryRows(),
+                  // Log polish (Dec 19): rows sit in one card.
+                  Builder(builder: (context) {
+                    final rows = _categoryRows();
+                    if (rows.length == 1 && rows.first is! _CategoryProgressRow) {
+                      return rows.first;
+                    }
+                    return Container(
+                      decoration: logCardDecoration(radius: 20),
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Column(children: rows),
+                    );
+                  }),
                 ],
               ),
             ),
@@ -626,28 +666,48 @@ class _TrendsScreenState extends State<TrendsScreen> {
     // Native iterates the category list (server order) and shows the
     // ones with entries; entries pointing at an unknown category id
     // still get a fallback row after the known ones.
+    // Log polish (Dec 19): rows are sorted by count (highest first);
+    // known categories still come before unknown-id fallbacks on a tie.
     final knownIds = <String>{};
+    final items = <_CategoryProgressRow>[];
     for (final cat in _categories) {
       knownIds.add(cat.id);
       final count = freq[cat.id] ?? 0;
       if (count <= 0) continue;
-      rows.add(_CategoryProgressRow(
+      items.add(_CategoryProgressRow(
         name: cat.name,
         count: count,
         total: total,
+        maxCount: 0,
         color: cat.color,
       ));
-      rows.add(const SizedBox(height: 12));
     }
     for (final entry in freq.entries) {
       if (entry.value <= 0 || knownIds.contains(entry.key)) continue;
-      rows.add(_CategoryProgressRow(
+      items.add(_CategoryProgressRow(
         name: resolveTrendsCategoryName(entry.key, _categoryNames),
         count: entry.value,
         total: total,
+        maxCount: 0,
         color: _categoryColors[entry.key] ?? NotelColors.primary,
       ));
-      rows.add(const SizedBox(height: 12));
+    }
+    final indexed = items.asMap().entries.toList()
+      ..sort((a, b) {
+        final c = b.value.count.compareTo(a.value.count);
+        return c != 0 ? c : a.key.compareTo(b.key);
+      });
+    final maxCount = indexed.isEmpty ? 1 : indexed.first.value.count;
+    for (final e in indexed) {
+      final r = e.value;
+      rows.add(_CategoryProgressRow(
+        name: r.name,
+        count: r.count,
+        total: r.total,
+        maxCount: maxCount,
+        color: r.color,
+        divider: rows.isNotEmpty,
+      ));
     }
     if (rows.isEmpty) {
       return [
@@ -673,12 +733,7 @@ class _TrendsScreenState extends State<TrendsScreen> {
         child: Container(
           width: double.infinity,
           padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: NotelColors.surface,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-                color: NotelColors.primary.withValues(alpha: 0.18)),
-          ),
+          decoration: logCardDecoration(radius: 16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -742,11 +797,11 @@ class _TrendsScreenState extends State<TrendsScreen> {
 
   Widget _sectionLabel(String text) {
     return Text(text.toUpperCase(),
-        style: const TextStyle(
+        style: TextStyle(
             fontSize: 12,
             fontWeight: FontWeight.bold,
-            letterSpacing: 0.8,
-            color: NotelColors.primary));
+            letterSpacing: 1.4,
+            color: NotelColors.textSecondary));
   }
 }
 
@@ -763,73 +818,130 @@ class _HourlyChart extends StatelessWidget {
     required this.onHourSelected,
   });
 
+  /// Log polish (Dec 19): all 24 hours fit the card width (no
+  /// sideways scroll), with faint gridlines, brighter bars for the
+  /// busiest hours, five axis labels and a one-line peak summary.
+  /// Each bar keeps a 48dp-tall tap target and its own semantics.
   @override
   Widget build(BuildContext context) {
     final maxVal = math.max(1, data.values.fold(0, math.max));
+    int? peak;
+    for (var h = 0; h < 24; h++) {
+      final c = data[h] ?? 0;
+      if (c > 0 && (peak == null || c > (data[peak] ?? 0))) peak = h;
+    }
+    const chartH = 140.0;
+    final grid = NotelColors.palette.chartGrid;
     return Container(
-      height: 220,
-      decoration: BoxDecoration(
-        color: NotelColors.surface,
-        borderRadius: BorderRadius.circular(16),
-        border:
-            Border.all(color: NotelColors.primary.withValues(alpha: 0.18)),
-      ),
-      child: ListView.builder(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
-        itemCount: 24,
-        itemBuilder: (context, hour) {
-          final count = data[hour] ?? 0;
-          final isSelected = selectedHour == hour;
-          final barH = (count / maxVal) * 120;
-          return InkWell(
-            onTap: () => onHourSelected(hour),
-            child: SizedBox(
-              width: 48,
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  if (count > 0)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 4),
-                      child: Text('$count',
-                          style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.bold,
-                              color: isSelected
-                                  ? NotelColors.primaryText
-                                  : NotelColors.textSecondary)),
-                    ),
-                  Container(
-                    width: 12,
-                    height: math.max(2, barH),
-                    decoration: BoxDecoration(
-                      color: isSelected
-                          ? NotelColors.primary
-                          : NotelColors.primary.withValues(
-                              alpha: count > 0 ? 0.55 : 0.12),
-                      borderRadius: const BorderRadius.only(
-                        topLeft: Radius.circular(4),
-                        topRight: Radius.circular(4),
-                      ),
-                    ),
+      padding: const EdgeInsets.fromLTRB(14, 16, 14, 12),
+      decoration: logCardDecoration(radius: 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            height: chartH,
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      for (var i = 0; i < 3; i++)
+                        Container(height: 1, color: grid),
+                    ],
                   ),
-                  const SizedBox(height: 8),
-                  Text(_hourLabel(hour),
-                      style: TextStyle(
-                          fontSize: 10,
-                          fontWeight: isSelected
-                              ? FontWeight.bold
-                              : FontWeight.w500,
-                          color: isSelected
-                              ? NotelColors.primaryText
-                              : NotelColors.textSecondary),
-                      maxLines: 1),
-                ],
+                ),
+                Positioned.fill(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      for (var hour = 0; hour < 24; hour++)
+                        Expanded(child: _bar(hour, maxVal, chartH)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              for (final l in const ['12a', '6a', '12p', '6p', '11p'])
+                Text(l,
+                    style: TextStyle(
+                        fontSize: 12, color: NotelColors.textSecondary)),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text.rich(
+            TextSpan(
+              style: TextStyle(fontSize: 14, color: NotelColors.textSecondary),
+              children: selectedHour != null
+                  ? [
+                      TextSpan(text: '${data[selectedHour] ?? 0} at '),
+                      TextSpan(
+                          text: _formatHour(selectedHour!),
+                          style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              color: NotelColors.textPrimary)),
+                    ]
+                  : peak == null
+                      ? const [TextSpan(text: 'Nothing logged in this view')]
+                      : [
+                          const TextSpan(text: 'Most active around '),
+                          TextSpan(
+                              text: _formatHour(peak),
+                              style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  color: NotelColors.textPrimary)),
+                        ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _bar(int hour, int maxVal, double chartH) {
+    final count = data[hour] ?? 0;
+    final isSelected = selectedHour == hour;
+    final ratio = count / maxVal;
+    final barH = math.max(3.0, ratio * (chartH - 4));
+    final Color color;
+    if (isSelected) {
+      color = NotelColors.primaryText;
+    } else if (selectedHour != null) {
+      color = NotelColors.primary.withValues(alpha: count > 0 ? 0.35 : 0.12);
+    } else if (count == 0) {
+      color = NotelColors.primary.withValues(alpha: 0.12);
+    } else {
+      color = ratio >= 0.55
+          ? NotelColors.primaryText
+          : NotelColors.primary.withValues(alpha: 0.45);
+    }
+    return Semantics(
+      button: true,
+      label: '${_hourLabel(hour)}, $count logs',
+      excludeSemantics: true,
+      child: GestureDetector(
+        key: ValueKey('trends_hour_$hour'),
+        behavior: HitTestBehavior.opaque,
+        onTap: () => onHourSelected(hour),
+        child: Container(
+          alignment: Alignment.bottomCenter,
+          padding: const EdgeInsets.symmetric(horizontal: 1.5),
+          child: Container(
+            height: barH,
+            decoration: BoxDecoration(
+              color: color,
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(4),
+                bottom: Radius.circular(2),
               ),
             ),
-          );
-        },
+          ),
+        ),
       ),
     );
   }
@@ -855,60 +967,80 @@ class _CategoryProgressRow extends StatelessWidget {
   final String name;
   final int count;
   final int total;
+  final int maxCount;
   final Color color;
+  final bool divider;
 
   const _CategoryProgressRow({
     required this.name,
     required this.count,
     required this.total,
+    required this.maxCount,
     required this.color,
+    this.divider = false,
   });
 
   @override
   Widget build(BuildContext context) {
-    final pct = total > 0 ? count / total : 0.0;
-    return Column(
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Flexible(
-              child: Text(name,
-                  style: TextStyle(
-                      fontSize: 14, color: NotelColors.textPrimary),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis),
-            ),
-            Text('$count',
-                style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.bold,
-                    color: color)),
-          ],
-        ),
-        const SizedBox(height: 6),
-        Stack(
-          children: [
-            Container(
-              height: 8,
-              decoration: BoxDecoration(
-                color: NotelColors.surfaceHigh,
-                borderRadius: BorderRadius.circular(4),
+    // Bars scale to the biggest category so the top row is full.
+    final pct = maxCount > 0 ? count / maxCount : 0.0;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      decoration: divider
+          ? BoxDecoration(
+              border: Border(
+                  top: BorderSide(color: NotelColors.legacyDarkHairlineFaint)))
+          : null,
+      child: Column(
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 8,
+                height: 8,
+                decoration:
+                    BoxDecoration(color: color, shape: BoxShape.circle),
               ),
-            ),
-            FractionallySizedBox(
-              widthFactor: pct.clamp(0.0, 1.0),
-              child: Container(
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(name,
+                    style: TextStyle(
+                        fontSize: 15, color: NotelColors.textPrimary),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis),
+              ),
+              const SizedBox(width: 8),
+              Text('$count',
+                  style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      color: NotelColors.textPrimary)),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Stack(
+            children: [
+              Container(
                 height: 8,
                 decoration: BoxDecoration(
-                  color: color,
+                  color: NotelColors.surfaceHigh,
                   borderRadius: BorderRadius.circular(4),
                 ),
               ),
-            ),
-          ],
-        ),
-      ],
+              FractionallySizedBox(
+                widthFactor: pct.clamp(0.0, 1.0),
+                child: Container(
+                  height: 8,
+                  decoration: BoxDecoration(
+                    color: color,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }
@@ -928,115 +1060,170 @@ class _SymptomsDialog extends StatelessWidget {
     required this.onClose,
   });
 
+  /// Log polish (Dec 19): a bottom sheet with a ranked list (number,
+  /// name, count, bar) instead of a centred cloud of chips. Header
+  /// and Close stay pinned; only the list scrolls (Round 20b rule),
+  /// capped at ~80% of the screen.
   @override
   Widget build(BuildContext context) {
+    final top = chips.isEmpty ? 1 : chips.first.count;
     return Material(
       color: Colors.black54,
-      child: Center(
-        child: Container(
-          margin: const EdgeInsets.all(32),
-          padding: const EdgeInsets.all(24),
-          // Round 20b: cap the dialog at ~80% of screen height and
-          // scroll ONLY the chip area — with ~20 chips the old fixed
-          // layout cut the bottom chips off with no way to reach them.
-          // Header and Close stay pinned outside the scroll view.
-          constraints: BoxConstraints(
-              maxHeight: MediaQuery.sizeOf(context).height * 0.8),
-          decoration: BoxDecoration(
-            color: NotelColors.surface,
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(
-                color: NotelColors.primary.withValues(alpha: 0.25)),
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onClose,
+            ),
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text('MOST USED SYMPTOMS',
-                  style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: 0.8,
-                      color: NotelColors.primary)),
-              const SizedBox(height: 16),
-              if (chips.isEmpty)
-                Text('No symptoms logged yet.',
-                    style: TextStyle(
-                        fontSize: 14, color: NotelColors.textSecondary))
-              else
-                Flexible(
-                  child: SingleChildScrollView(
-                    child: Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        for (final c in chips)
-                          InkWell(
-                            onTap: () => onSelect(c.chip),
-                            borderRadius: BorderRadius.circular(10),
-                            // R53 T3: 48dp hit area; visual chip (h12/v6,
-                            // r10) centered inside, unchanged.
-                            child: SizedBox(
-                              height: 48,
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 12, vertical: 6),
-                              decoration: BoxDecoration(
-                                color: selected == c.chip
-                                    ? NotelColors.primary
-                                    : NotelColors.surfaceHigh,
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(
-                                    color: NotelColors.primary.withValues(
-                                        alpha:
-                                            selected == c.chip ? 1.0 : 0.25)),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(c.chip,
-                                      style: TextStyle(
-                                          fontSize: 13,
-                                          color: selected == c.chip
-                                              ? NotelColors.onPrimary
-                                              : NotelColors.textPrimary)),
-                                  const SizedBox(width: 6),
-                                  Text('${c.count}',
-                                      style: TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.bold,
-                                          color: selected == c.chip
-                                              ? NotelColors.onPrimary
-                                              : NotelColors.primary)),
-                                ],
-                              ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                      ],
+          Align(
+            alignment: Alignment.bottomCenter,
+            child: Container(
+              width: double.infinity,
+              padding: EdgeInsets.fromLTRB(
+                  20, 10, 20, 16 + MediaQuery.paddingOf(context).bottom),
+              constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(context).height * 0.8),
+              decoration: BoxDecoration(
+                color: NotelColors.surface,
+                borderRadius:
+                    const BorderRadius.vertical(top: Radius.circular(28)),
+                border: Border.all(color: NotelColors.cardBorder),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: NotelColors.legacyDarkDivider,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
                     ),
                   ),
-                ),
-              const SizedBox(height: 24),
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  onPressed: onClose,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: NotelColors.surfaceHigh,
-                    foregroundColor: NotelColors.textPrimary,
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12)),
+                  const SizedBox(height: 16),
+                  Text('Most used symptoms',
+                      style: TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.w700,
+                          color: NotelColors.textPrimary)),
+                  const SizedBox(height: 4),
+                  Text('All time · tap one to see its logs',
+                      style: TextStyle(
+                          fontSize: 13, color: NotelColors.textSecondary)),
+                  const SizedBox(height: 12),
+                  if (chips.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      child: Text('No symptoms logged yet.',
+                          style: TextStyle(
+                              fontSize: 14,
+                              color: NotelColors.textSecondary)),
+                    )
+                  else
+                    Flexible(
+                      child: SingleChildScrollView(
+                        child: Column(
+                          children: [
+                            for (var i = 0; i < chips.length; i++)
+                              _row(i, chips[i], top),
+                          ],
+                        ),
+                      ),
+                    ),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 48,
+                    child: TextButton(
+                      onPressed: onClose,
+                      style: TextButton.styleFrom(
+                        backgroundColor: NotelColors.surfaceHigh,
+                        foregroundColor: NotelColors.textPrimary,
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            side: BorderSide(
+                                color: NotelColors.legacyDarkHairline)),
+                      ),
+                      child: const Text('Close',
+                          style: TextStyle(
+                              fontSize: 15, fontWeight: FontWeight.w600)),
+                    ),
                   ),
-                  child: const Text('Close'),
-                ),
+                ],
               ),
-            ],
+            ),
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _row(int i, ({String chip, int count}) c, int top) {
+    final isSel = selected == c.chip;
+    return InkWell(
+      onTap: () => onSelect(c.chip),
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 48),
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        decoration: i == 0
+            ? null
+            : BoxDecoration(
+                border: Border(
+                    top: BorderSide(
+                        color: NotelColors.legacyDarkHairlineFaint))),
+        child: Row(
+          children: [
+            SizedBox(
+              width: 26,
+              child: Text('${i + 1}',
+                  style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: NotelColors.textSecondary)),
+            ),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(c.chip,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                fontSize: 15,
+                                fontWeight:
+                                    isSel ? FontWeight.w700 : FontWeight.w500,
+                                color: NotelColors.textPrimary)),
+                      ),
+                      Text('${c.count}',
+                          style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                              color: NotelColors.primaryText)),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(3),
+                    child: LinearProgressIndicator(
+                      value: (c.count / top).clamp(0.0, 1.0),
+                      minHeight: 6,
+                      backgroundColor: NotelColors.surfaceHigh,
+                      color: NotelColors.primary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );

@@ -10,6 +10,7 @@ import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/quicklog/history_screen.dart';
 
 import 'test_helpers.dart';
+import 'package:tabs_lab/src/features/quicklog/log_polish.dart';
 
 /// Round 42 — History entry editing (port of native
 /// `EntryDetailScreen` / `EntryDetailViewModel`):
@@ -344,7 +345,7 @@ void main() {
       await tester.tap(find.text('Brain fog all morning'));
       await tester.pumpAndSettle();
       // Picker chips are the uppercase native-style labels.
-      await tester.tap(find.text('GENERAL'));
+      await tester.tap(pickerChip('General'));
       await tester.pumpAndSettle();
 
       expect(server.capturedPosts, hasLength(1));
@@ -455,7 +456,7 @@ void main() {
 
       await tester.tap(find.text('Brain fog all morning'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('GENERAL'));
+      await tester.tap(pickerChip('General'));
       await tester.pumpAndSettle();
 
       // No inline error: the change saved locally. The dialog title
@@ -472,3 +473,9 @@ void main() {
     });
   });
 }
+
+/// Log polish (Dec 19): category picker chips are sentence-case
+/// LogPills; scope the finder so the dialog's title row and the
+/// History card behind it never match.
+Finder pickerChip(String name) =>
+    find.descendant(of: find.byType(LogPill), matching: find.text(name));

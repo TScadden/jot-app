@@ -82,11 +82,16 @@ class CapCounter extends StatelessWidget {
   final int cap;
   final bool labelStyle;
 
+  /// Hide the counter line until the text reaches this length
+  /// (0 = always show). The at-cap message is unaffected.
+  final int showFrom;
+
   const CapCounter({
     super.key,
     required this.controller,
     required this.cap,
     this.labelStyle = false,
+    this.showFrom = 0,
   });
 
   @override
@@ -100,7 +105,7 @@ class CapCounter extends StatelessWidget {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (counter.isNotEmpty)
+            if (counter.isNotEmpty && len >= showFrom)
               Text(
                 counter,
                 textAlign: TextAlign.right,

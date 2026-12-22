@@ -97,7 +97,7 @@ void main() {
 
         await tester.tap(find.byIcon(Icons.list));
         await tester.pump();
-        expect(find.text('MOST USED SYMPTOMS'), findsOneWidget);
+        expect(find.text('Most used symptoms'), findsOneWidget);
 
         // No reserved tag renders, in stored or variant casing.
         expect(find.text('Flare Day'), findsNothing);
@@ -110,7 +110,17 @@ void main() {
         // Ordinary chips on those same entries still count, merged
         // across casings exactly as before: Nausea 1 + 1 + 1 = 3.
         expect(find.text('Nausea'), findsOneWidget);
-        expect(find.text('3'), findsOneWidget);
+        // Log polish (Dec 19): the sheet is a ranked list, so a bare
+        // '3' is also the third row's rank number — scope the count
+        // to the row that carries the name.
+        expect(
+          find.descendant(
+            of: find.ancestor(
+                of: find.text('Nausea'), matching: find.byType(Row)).last,
+            matching: find.text('3'),
+          ),
+          findsOneWidget,
+        );
         expect(find.text('Severe'), findsOneWidget);
         expect(find.text('Migraine'), findsOneWidget);
         expect(find.text('Energy'), findsOneWidget);

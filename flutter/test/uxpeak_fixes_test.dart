@@ -203,8 +203,14 @@ void main() {
       tester,
     ) async {
       await _pumpHistory(tester, _entries());
-      expect(find.text('TODAY · 2'), findsOneWidget);
-      expect(find.text('ALL · 4'), findsOneWidget);
+      // Log polish (Dec 19): the pills are roomier, so the whole
+      // filter row needs a wider surface to build every chip.
+      tester.view.physicalSize = const Size(1200, 1600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      await tester.pumpAndSettle();
+      expect(find.text('Today · 2'), findsOneWidget);
+      expect(find.text('All · 4'), findsOneWidget);
       expect(find.text('Symptoms · 2'), findsOneWidget);
       expect(find.text('Medications · 2'), findsOneWidget);
       expect(find.text('Mood · 0'), findsOneWidget);
@@ -213,8 +219,8 @@ void main() {
       await tester.pumpAndSettle();
       // The live count line moved; the chip counts did not.
       expect(find.text('1 entry'), findsOneWidget);
-      expect(find.text('TODAY · 2'), findsOneWidget);
-      expect(find.text('ALL · 4'), findsOneWidget);
+      expect(find.text('Today · 2'), findsOneWidget);
+      expect(find.text('All · 4'), findsOneWidget);
       expect(find.text('Symptoms · 2'), findsOneWidget);
       expect(find.text('Mood · 0'), findsOneWidget);
     });

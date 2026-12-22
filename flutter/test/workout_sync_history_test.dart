@@ -11,6 +11,7 @@ import 'package:tabs_lab/src/data/workout_sync_store.dart';
 import 'package:tabs_lab/src/features/quicklog/history_screen.dart';
 
 import 'test_helpers.dart';
+import 'package:tabs_lab/src/features/quicklog/log_polish.dart';
 
 /// Workout sync — History surface pins (DESIGN §7): the synced
 /// card marker + detail provenance banner (Juno-ruled strings),
@@ -394,9 +395,9 @@ void main() {
       expect(find.text('SYNCED FROM HEALTH CONNECT'), findsOneWidget);
       // The category picker keeps the REAL category: Symptoms is
       // listed (and selected) in the picker.
-      expect(find.text('SYMPTOMS'), findsOneWidget);
-      expect(find.text('GENERAL'), findsOneWidget);
-      expect(find.text('EXERCISE'), findsOneWidget);
+      expect(pickerChip('Symptoms'), findsOneWidget);
+      expect(pickerChip('General'), findsOneWidget);
+      expect(pickerChip('Exercise'), findsOneWidget);
     });
 
     testWidgets('synced detail: picker lists the real category '
@@ -416,8 +417,8 @@ void main() {
         findsOneWidget,
       );
       // Real category (General, id 7) is the picker's selection.
-      expect(find.text('GENERAL'), findsOneWidget);
-      expect(find.text('SYMPTOMS'), findsOneWidget);
+      expect(pickerChip('General'), findsOneWidget);
+      expect(pickerChip('Symptoms'), findsOneWidget);
     });
 
     testWidgets('manual entry unchanged: category label on the '
@@ -435,12 +436,14 @@ void main() {
 
       await tester.tap(find.text('Felt tired after lunch'));
       await tester.pumpAndSettle();
+      // Log polish (Dec 19): the sheet names the category above the
+      // entry text as well as in the picker.
       expect(
         find.descendant(
           of: find.byType(Dialog),
           matching: find.text('General'),
         ),
-        findsOneWidget,
+        findsNWidgets(2),
       );
       expect(find.text('SYNCED FROM HEALTH CONNECT'), findsNothing);
     });
@@ -454,7 +457,7 @@ void main() {
 
       await tester.tap(find.text('Walking · 34 min'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('SYMPTOMS'));
+      await tester.tap(pickerChip('Symptoms'));
       await tester.pumpAndSettle();
 
       // The shipped category-edit semantics apply (chips replaced
@@ -475,3 +478,9 @@ void main() {
     });
   });
 }
+
+/// Log polish (Dec 19): category picker chips are sentence-case
+/// LogPills; scope the finder so the dialog's title row and the
+/// History card behind it never match.
+Finder pickerChip(String name) =>
+    find.descendant(of: find.byType(LogPill), matching: find.text(name));

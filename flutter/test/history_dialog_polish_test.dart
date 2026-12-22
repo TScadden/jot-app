@@ -10,6 +10,7 @@ import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/quicklog/history_screen.dart';
 
 import 'test_helpers.dart';
+import 'package:tabs_lab/src/features/quicklog/log_polish.dart';
 
 /// Founder package (Nov 12, 2026, approved mock v1): History entry
 /// detail dialog polish —
@@ -249,20 +250,20 @@ void main() {
 
       // Every category chip is present…
       const labels = [
-        'GENERAL',
-        'SYMPTOMS',
-        'FOOD & EATING',
-        'MEDICATIONS',
-        'SLEEP & RECOVERY',
-        'MOOD & ENERGY',
+        'General',
+        'Symptoms',
+        'Food & Eating',
+        'Medications',
+        'Sleep & Recovery',
+        'Mood & Energy',
       ];
       for (final label in labels) {
-        expect(find.text(label), findsOneWidget, reason: label);
+        expect(pickerChip(label), findsOneWidget, reason: label);
       }
       // …inside the dialog's bounds (no chip clipped at its edge)…
       final dialogRect = tester.getRect(find.byType(Dialog));
       for (final label in labels) {
-        final rect = tester.getRect(find.text(label));
+        final rect = tester.getRect(pickerChip(label));
         expect(rect.left, greaterThanOrEqualTo(dialogRect.left),
             reason: '$label left');
         expect(rect.right, lessThanOrEqualTo(dialogRect.right),
@@ -272,7 +273,7 @@ void main() {
       }
       // …wrapped onto more than one row…
       final rowTops = {
-        for (final label in labels) tester.getTopLeft(find.text(label)).dy,
+        for (final label in labels) tester.getTopLeft(pickerChip(label)).dy,
       };
       expect(rowTops.length, greaterThan(1));
       // …and the current category carries the check mark.
@@ -290,10 +291,10 @@ void main() {
         'food',
       );
       await tester.pumpAndSettle();
-      expect(find.text('FOOD & EATING'), findsOneWidget);
-      expect(find.text('SYMPTOMS'), findsNothing);
-      expect(find.text('MOOD & ENERGY'), findsNothing);
-      expect(find.text('GENERAL'), findsNothing);
+      expect(pickerChip('Food & Eating'), findsOneWidget);
+      expect(pickerChip('Symptoms'), findsNothing);
+      expect(pickerChip('Mood & Energy'), findsNothing);
+      expect(pickerChip('General'), findsNothing);
 
       // Clearing the query restores every chip.
       await tester.enterText(
@@ -301,8 +302,8 @@ void main() {
         '',
       );
       await tester.pumpAndSettle();
-      expect(find.text('SYMPTOMS'), findsOneWidget);
-      expect(find.text('MOOD & ENERGY'), findsOneWidget);
+      expect(pickerChip('Symptoms'), findsOneWidget);
+      expect(pickerChip('Mood & Energy'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -311,7 +312,7 @@ void main() {
       final server = _FakeServer([_entry()]);
       await _openDialogAt360(tester, server);
 
-      await tester.tap(find.text('GENERAL'));
+      await tester.tap(pickerChip('General'));
       await tester.pumpAndSettle();
 
       expect(server.capturedPosts, hasLength(1));
@@ -321,3 +322,9 @@ void main() {
     });
   });
 }
+
+/// Log polish (Dec 19): category picker chips are sentence-case
+/// LogPills; scope the finder so the dialog's title row and the
+/// History card behind it never match.
+Finder pickerChip(String name) =>
+    find.descendant(of: find.byType(LogPill), matching: find.text(name));

@@ -128,11 +128,13 @@ void main() {
             matching: find.textContaining('Migraine attack — 45 min.')),
         findsOneWidget,
       );
+      // Log polish (Dec 19): the sheet names the category above the
+      // entry text as well as in the picker below.
       expect(
         find.descendant(
             of: dialog,
             matching: find.text('Migraine Symptoms & Triggers')),
-        findsOneWidget,
+        findsNWidgets(2),
       );
     });
 

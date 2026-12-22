@@ -25,6 +25,7 @@ import 'package:tabs_lab/src/features/home/intake_logging.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
 import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
+import 'log_polish.dart';
 
 // ── Round 42 — entry editing (pure helpers, ports of native
 // `EntryDetailViewModel` in EntryDetailScreen.kt) ────────────────────
@@ -241,7 +242,8 @@ class LogEntrySyncBadge extends StatelessWidget {
           'Syncing',
           NotelColors.primary,
         ),
-      null => (Icons.cloud_done, 'Synced', NotelColors.primary),
+      // Log polish (Dec 19): the healthy state is quiet grey.
+      null => (Icons.cloud_done, 'Synced', NotelColors.textSecondary),
     };
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -1129,12 +1131,17 @@ class _HistoryScreenState extends State<HistoryScreen> {
       appBar: AppBar(
         backgroundColor: NotelColors.palette.background,
         elevation: 0,
-        leading: IconButton(
-          onPressed: () => Navigator.of(context).pop(),
-          // Audit 6d (Oct 27, 2026) — house label.
-          tooltip: 'Back',
-          icon: const Icon(Icons.arrow_back),
-          color: NotelColors.textSecondary,
+        toolbarHeight: 64,
+        leadingWidth: 64,
+        // Log polish (Dec 19): round glass header buttons.
+        leading: Padding(
+          padding: const EdgeInsets.only(left: 12),
+          child: LogRoundButton(
+            onPressed: () => Navigator.of(context).pop(),
+            // Audit 6d (Oct 27, 2026) — house label.
+            tooltip: 'Back',
+            icon: Icons.arrow_back,
+          ),
         ),
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1143,8 +1150,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
               'History',
               style: TextStyle(
                 color: NotelColors.textPrimary,
-                fontWeight: FontWeight.bold,
-                fontSize: 20,
+                fontWeight: FontWeight.w900,
+                letterSpacing: -0.3,
+                fontSize: 26,
               ),
             ),
             Text(
@@ -1157,7 +1165,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                       : 'Saved locally',
               style: TextStyle(
                 color: NotelColors.textSecondary,
-                fontSize: 11,
+                fontSize: 12,
               ),
             ),
           ],
@@ -1169,12 +1177,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
           // (Founder addendum #4, Oct 12 2026: the manual sync button
           // that sat next to this was removed — sync runs automatically
           // in the background; only the button/wiring went away.)
-          IconButton(
+          LogRoundButton(
             onPressed: _repeatLastEntry,
-            icon: const Icon(Icons.replay),
+            icon: Icons.replay,
             tooltip: 'Repeat last entry',
-            color: NotelColors.primary,
           ),
+          const SizedBox(width: 12),
         ],
       ),
       body: _loading
@@ -1300,7 +1308,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
       child: TextField(
         controller: _searchController,
         onChanged: (v) => setState(() => _searchQuery = v),
-        style: TextStyle(color: NotelColors.textPrimary, fontSize: 14),
+        style: TextStyle(color: NotelColors.textPrimary, fontSize: 16),
         decoration: InputDecoration(
           hintText: 'Search symptoms, meds, notes…',
           hintStyle: TextStyle(color: NotelColors.textSecondary),
@@ -1326,16 +1334,14 @@ class _HistoryScreenState extends State<HistoryScreen> {
           fillColor: NotelColors.surface,
           contentPadding: const EdgeInsets.symmetric(
             horizontal: 16,
-            vertical: 12,
+            vertical: 14,
           ),
           enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: BorderSide(
-              color: NotelColors.primary.withValues(alpha: 0.25),
-            ),
+            borderRadius: BorderRadius.circular(18),
+            borderSide: BorderSide(color: NotelColors.cardBorder),
           ),
           focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(18),
             borderSide: const BorderSide(color: NotelColors.primary),
           ),
         ),
@@ -1362,30 +1368,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
               child: SizedBox(
                 height: 48,
                 child: Center(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 8,
-                    ),
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(12),
-                      color: on ? NotelColors.primary : NotelColors.surface,
-                      border: Border.all(
-                        color: on
-                            ? NotelColors.primary
-                            : NotelColors.primary.withValues(alpha: 0.25),
-                      ),
-                    ),
-                    child: Text(
-                      'TODAY · $_todayEntryCount',
-                      style: TextStyle(
-                        color: on ? _chipInk : NotelColors.textSecondary,
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 0.8,
-                      ),
-                    ),
+                  child: LogPill(
+                    label: 'Today · $_todayEntryCount',
+                    selected: on,
                   ),
                 ),
               ),
@@ -1400,33 +1385,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
               child: SizedBox(
                 height: 48,
                 child: Center(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 8,
-                    ),
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(12),
-                      color: allSelected
-                          ? NotelColors.primary
-                          : NotelColors.surface,
-                      border: Border.all(
-                        color: allSelected
-                            ? NotelColors.primary
-                            : NotelColors.primary.withValues(alpha: 0.25),
-                      ),
-                    ),
-                    child: Text(
-                      'ALL · ${_entries.length}',
-                      style: TextStyle(
-                        color:
-                            allSelected ? _chipInk : NotelColors.textSecondary,
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 0.8,
-                      ),
-                    ),
+                  child: LogPill(
+                    label: 'All · ${_entries.length}',
+                    selected: allSelected,
                   ),
                 ),
               ),
@@ -1443,29 +1404,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
             child: SizedBox(
               height: 48,
               child: Center(
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 8,
-                  ),
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(12),
-                    color: selected ? catColor : NotelColors.surface,
-                    border: Border.all(
-                      color: selected
-                          ? catColor
-                          : catColor.withValues(alpha: 0.35),
-                    ),
-                  ),
-                  child: Text(
-                    '${cat.name} · ${_categoryEntryCount(cat.id)}',
-                    style: TextStyle(
-                      color: selected ? _chipInk : NotelColors.textSecondary,
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
+                child: LogPill(
+                  label: '${cat.name} · ${_categoryEntryCount(cat.id)}',
+                  dotColor: catColor,
+                  selected: selected,
+                  selectedColor: catColor,
+                  selectedInk: _chipInk,
                 ),
               ),
             ),
@@ -1483,12 +1427,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
   Widget _buildEntryCountLine() {
     final n = _filtered.length;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 2, 16, 0),
+      padding: const EdgeInsets.fromLTRB(18, 4, 18, 2),
       child: Align(
         alignment: Alignment.centerLeft,
         child: Text(
           n == 1 ? '1 entry' : '$n entries',
-          style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 13),
         ),
       ),
     );
@@ -1590,16 +1534,13 @@ class _HistoryScreenState extends State<HistoryScreen> {
     final chipLabelColorValue = chipLabelColor(chipColor);
     return GestureDetector(
       onTap: () => _showEntryDetail(entry),
+      // Log polish (Dec 19): one neutral border for every card; the
+      // category colour lives in the tag's dot. Tighter padding so
+      // about five cards fit on screen instead of two and a half.
       child: Container(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(16),
-          color: NotelColors.surface,
-          border: Border.all(color: accent.withValues(alpha: 0.20)),
-        ),
+        decoration: logCardDecoration(radius: 18),
         child: Padding(
-            // R49 HI6: vertical card padding 14→16 (the right-4
-            // delete-button inset is construction; kept).
-            padding: const EdgeInsets.fromLTRB(16, 16, 4, 16),
+            padding: const EdgeInsets.fromLTRB(16, 8, 4, 12),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1611,23 +1552,39 @@ class _HistoryScreenState extends State<HistoryScreen> {
                               alignment: Alignment.centerLeft,
                               child: Container(
                                 padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 3,
+                                  horizontal: 10,
+                                  vertical: 4,
                                 ),
                                 decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(8),
-                                  color: chipColor.withValues(alpha: 0.15),
-                                  border: Border.all(
-                                    color: chipColor.withValues(alpha: 0.45),
-                                  ),
+                                  borderRadius: BorderRadius.circular(999),
+                                  color: NotelColors.isLight
+                                      ? chipColor.withValues(alpha: 0.12)
+                                      : const Color(0xFF1D1D24),
                                 ),
-                                child: Text(
-                                  chipLabel,
-                                  style: TextStyle(
-                                    color: chipLabelColorValue,
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.bold,
-                                  ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Container(
+                                      width: 7,
+                                      height: 7,
+                                      decoration: BoxDecoration(
+                                        color: chipColor,
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      chipLabel,
+                                      style: TextStyle(
+                                        color: NotelColors.isLight
+                                            ? chipLabelColorValue
+                                            : NotelColors.textPrimary
+                                                .withValues(alpha: 0.85),
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                             )
@@ -1645,22 +1602,24 @@ class _HistoryScreenState extends State<HistoryScreen> {
                         // (destructive action; top of the Low list).
                         tooltip: 'Delete entry',
                         icon: const Icon(Icons.delete, size: 18),
-                        color: NotelColors.textSecondary,
+                        color: NotelColors.textSecondary.withValues(alpha: 0.7),
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 10),
-                Text(
+                Padding(
+                  padding: const EdgeInsets.only(right: 12),
+                  child: Text(
                   entry.body,
                   style: TextStyle(
                     color: NotelColors.textPrimary,
-                    fontSize: 15,
+                    fontSize: 17,
                     fontWeight: FontWeight.w500,
-                    height: 1.45,
+                    height: 1.35,
                   ),
                   maxLines: 4,
                   overflow: TextOverflow.ellipsis,
+                ),
                 ),
                 // Workout sync (Nov 27, 2026): the provenance
                 // marker for entries synced from Health Connect
@@ -1689,26 +1648,31 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     ],
                   ),
                 ],
-                const SizedBox(height: 10),
-                Row(
+                const SizedBox(height: 8),
+                Padding(
+                  padding: const EdgeInsets.only(right: 12),
+                  child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      _formatDateTime(entry.timestamp),
-                      style: const TextStyle(
-                        // R49 HI3: full-opacity primary = 4.82:1
-                        // on surface (was α0.55 = 2.32:1).
-                        color: NotelColors.primary,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w500,
-                        letterSpacing: 0.3,
+                    Flexible(
+                      child: Text(
+                        _formatDateTime(entry.timestamp),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          // Log polish (Dec 19): grey, not purple.
+                          color: NotelColors.textSecondary,
+                          fontSize: 13,
+                        ),
                       ),
                     ),
+                    const SizedBox(width: 8),
                     // Honest per-entry status from the outbox:
                     // Synced only when no unconfirmed local
                     // version of this row exists.
                     _entrySyncBadge(entry),
                   ],
+                ),
                 ),
               ],
             ),
@@ -1909,10 +1873,10 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
     // side by side. Layout only: sections, labels, the category
     // save-on-tap path and Edit behaviour are unchanged.
     final sectionLabelStyle = TextStyle(
-      color: NotelColors.primaryText,
+      color: NotelColors.textSecondary,
       fontSize: 12,
-      fontWeight: FontWeight.w800,
-      letterSpacing: 2.2,
+      fontWeight: FontWeight.w700,
+      letterSpacing: 1.4,
     );
     return Dialog(
       backgroundColor: NotelColors.surface,
@@ -1940,26 +1904,23 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
                   ),
                 ),
               ),
-              const SizedBox(height: 18),
-              // Title row: the category's colour dot + its name.
+              const SizedBox(height: 16),
+              // Log polish (Dec 19): the entry itself leads the sheet
+              // (category tag, text, time), with Edit / Close right
+              // under it — no more scrolling past every category to
+              // reach Edit. The picker follows.
               Row(
                 children: [
                   if (_category != null) ...[
                     Container(
-                      width: 11,
-                      height: 11,
+                      width: 9,
+                      height: 9,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
                         color: _category!.color,
-                        boxShadow: [
-                          BoxShadow(
-                            color: _category!.color.withValues(alpha: 0.14),
-                            spreadRadius: 4,
-                          ),
-                        ],
                       ),
                     ),
-                    const SizedBox(width: 11),
+                    const SizedBox(width: 8),
                   ],
                   Expanded(
                     child: Text(
@@ -1971,16 +1932,123 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
                           ? kWorkoutChip
                           : _category?.name ?? 'Entry',
                       style: TextStyle(
-                        color: NotelColors.textPrimary,
-                        fontSize: 27,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 0.2,
+                        color: NotelColors.textSecondary,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 26),
+              const SizedBox(height: 8),
+              Text(
+                entryCombinedText(_entry),
+                style: TextStyle(
+                  color: NotelColors.textPrimary,
+                  fontSize: 22,
+                  height: 1.3,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Icon(
+                    Icons.access_time,
+                    size: 16,
+                    color: NotelColors.textSecondary,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      widget.formatDateTime(_entry.timestamp),
+                      style: TextStyle(
+                        color: NotelColors.textSecondary,
+                        fontSize: 14,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            if (_error != null) ...[
+              const SizedBox(height: 12),
+              Text(
+                _error!,
+                style: TextStyle(color: NotelColors.error, fontSize: 13),
+              ),
+            ],
+            // Actions (approved mock): filled purple Edit + quiet
+            // ghost Close, side by side, equal width. Same handlers
+            // as before — Edit opens the text editor (or the intake
+            // sheet), Close pops the dialog.
+            const SizedBox(height: 18),
+            Row(
+              children: [
+                if (!_isCheckIn && !_isWaterMirror) ...[
+                  Expanded(
+                    child: ElevatedButton(
+                      onPressed: _saving ? null : _editText,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: NotelColors.primary,
+                        disabledBackgroundColor:
+                            NotelColors.primary.withValues(alpha: 0.5),
+                        foregroundColor: Colors.white,
+                        elevation: 0,
+                        minimumSize: const Size(0, 52),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.edit, size: 16, color: Colors.white),
+                          SizedBox(width: 6),
+                          Text(
+                            'Edit',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 11),
+                ],
+                Expanded(
+                  child: TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    style: TextButton.styleFrom(
+                      backgroundColor: NotelColors.legacyDarkHairlineFaint,
+                      foregroundColor: NotelColors.textPrimary,
+                      minimumSize: const Size(0, 52),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                        side: BorderSide(
+                          color: NotelColors.legacyDarkHairline,
+                        ),
+                      ),
+                    ),
+                    child: const Text(
+                      'Close',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 20),
+            Divider(
+              height: 1,
+              thickness: 1,
+              color: NotelColors.legacyDarkHairlineFaint,
+            ),
+            const SizedBox(height: 20),
             if (_isCheckIn)
               // Native locked note in place of every edit affordance.
               Row(
@@ -2097,10 +2165,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
                   ),
                   enabledBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(14),
-                    borderSide: BorderSide(
-                      color: NotelColors.primary.withValues(alpha: 0.35),
-                      width: 1.5,
-                    ),
+                    borderSide: BorderSide(color: NotelColors.cardBorder),
                   ),
                   focusedBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(14),
@@ -2120,8 +2185,8 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
               // their subtle per-category tinted borders. A tap still
               // saves immediately via _changeCategory — unchanged.
               Wrap(
-                spacing: 9,
-                runSpacing: 9,
+                spacing: 8,
+                runSpacing: 8,
                 children: [
                   for (final cat in pickerCats)
                     Builder(
@@ -2130,57 +2195,12 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
                         final color = cat.color;
                         return GestureDetector(
                           onTap: _saving ? null : () => _changeCategory(cat),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 13,
-                              vertical: 10,
-                            ),
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(12),
-                              color: selected
-                                  ? NotelColors.primary
-                                  : NotelColors.surfaceHigh,
-                              border: Border.all(
-                                color: selected
-                                    ? NotelColors.primary
-                                    : color.withValues(alpha: 0.35),
-                                width: 1.5,
-                              ),
-                              boxShadow: selected
-                                  ? [
-                                      BoxShadow(
-                                        color: NotelColors.primary
-                                            .withValues(alpha: 0.35),
-                                        blurRadius: 18,
-                                        offset: const Offset(0, 6),
-                                      ),
-                                    ]
-                                  : null,
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (selected) ...[
-                                  const Icon(
-                                    Icons.check,
-                                    size: 14,
-                                    color: Colors.white,
-                                  ),
-                                  const SizedBox(width: 6),
-                                ],
-                                Text(
-                                  cat.name.toUpperCase(),
-                                  style: TextStyle(
-                                    color: selected
-                                        ? Colors.white
-                                        : NotelColors.textSecondary,
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.bold,
-                                    letterSpacing: 0.6,
-                                  ),
-                                ),
-                              ],
-                            ),
+                          child: LogPill(
+                            label: cat.name,
+                            dotColor: color,
+                            selected: selected,
+                            icon: selected ? Icons.check : null,
+                            height: 38,
                           ),
                         );
                       },
@@ -2188,45 +2208,8 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
                 ],
               ),
             ],
-            // Divider between the picker and the entry body (mock).
-            const SizedBox(height: 24),
-            Divider(
-              height: 1,
-              thickness: 1,
-              color: NotelColors.legacyDarkHairlineFaint,
-            ),
-            const SizedBox(height: 20),
-            Text(
-              entryCombinedText(_entry),
-              style: TextStyle(
-                color: NotelColors.textPrimary,
-                fontSize: 21,
-                height: 1.35,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            const SizedBox(height: 9),
-            Row(
-              children: [
-                Icon(
-                  Icons.access_time,
-                  size: 16,
-                  color: NotelColors.textSecondary,
-                ),
-                const SizedBox(width: 7),
-                Expanded(
-                  child: Text(
-                    'Logged on ${widget.formatDateTime(_entry.timestamp)}',
-                    style: TextStyle(
-                      color: NotelColors.textSecondary,
-                      fontSize: 14,
-                    ),
-                  ),
-                ),
-              ],
-            ),
             if (chips.isNotEmpty) ...[
-              SizedBox(height: 22),
+              SizedBox(height: 24),
               Text('ASSOCIATED TILES', style: sectionLabelStyle),
               const SizedBox(height: 12),
               Wrap(
@@ -2282,78 +2265,6 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
                 ),
               ],
             ],
-            if (_error != null) ...[
-              const SizedBox(height: 12),
-              Text(
-                _error!,
-                style: TextStyle(color: NotelColors.error, fontSize: 13),
-              ),
-            ],
-            // Actions (approved mock): filled purple Edit + quiet
-            // ghost Close, side by side, equal width. Same handlers
-            // as before — Edit opens the text editor (or the intake
-            // sheet), Close pops the dialog.
-            const SizedBox(height: 28),
-            Row(
-              children: [
-                if (!_isCheckIn && !_isWaterMirror) ...[
-                  Expanded(
-                    child: ElevatedButton(
-                      onPressed: _saving ? null : _editText,
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: NotelColors.primary,
-                        disabledBackgroundColor:
-                            NotelColors.primary.withValues(alpha: 0.5),
-                        foregroundColor: Colors.white,
-                        elevation: 0,
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                      ),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.edit, size: 16, color: Colors.white),
-                          SizedBox(width: 6),
-                          Text(
-                            'Edit',
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 11),
-                ],
-                Expanded(
-                  child: TextButton(
-                    onPressed: () => Navigator.pop(context),
-                    style: TextButton.styleFrom(
-                      backgroundColor: NotelColors.legacyDarkHairlineFaint,
-                      foregroundColor: NotelColors.textPrimary,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                        side: BorderSide(
-                          color: NotelColors.legacyDarkHairline,
-                        ),
-                      ),
-                    ),
-                    child: const Text(
-                      'Close',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
             ],
           ),
         ),
