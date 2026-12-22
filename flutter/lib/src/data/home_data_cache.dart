@@ -4,8 +4,11 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/health_repository.dart';
+import 'package:tabs_lab/src/data/weekly_snapshot.dart';
 import 'package:tabs_lab/src/data/widget_sync.dart';
 import 'package:tabs_lab/src/features/settings/settings_profile.dart';
+
+typedef HomeRingReading = ({int? value, bool canonical});
 
 /// Round 16 — stale-while-revalidate cache for the home screen's numbers
 /// (vitals strip + streak pills).
@@ -93,6 +96,9 @@ class HomeDataCache {
   void debugReset() => _resetMemory();
 
   void _resetMemory() {
+    _ringGeneration++;
+    _ringDate = null;
+    _ringReadings.clear();
     _vitals = null;
     _vitalsLoaded = false;
     _currentStreak = null;
@@ -156,7 +162,7 @@ class HomeDataCache {
   Future<bool> clearIfOwnerMismatch(String? email) async {
     final expected = _normalizeEmail(email);
     if (expected == null) return false;
-    final hasData = _vitalsLoaded || _streakLoaded || _countersLoaded;
+    final hasData = _hasLoaded;
     if (_ownerEmail == expected) return false;
     if (_ownerEmail == null && !hasData) {
       _ownerEmail = expected;
@@ -165,6 +171,44 @@ class HomeDataCache {
     await clear();
     _ownerEmail = expected;
     return true;
+  }
+
+  // Owner/date-qualified ring records, separate from legacy active calories.
+  int _ringGeneration = 0;
+  int get ringGeneration => _ringGeneration;
+  String? _ringDate;
+  final _ringReadings = <SnapshotMetric, HomeRingReading>{};
+
+  HomeRingReading? peekRing(SnapshotMetric metric, String date, String? owner) {
+    final email = _normalizeEmail(owner);
+    if (email == null || email != _ownerEmail || date != _ringDate) return null;
+    return _ringReadings[metric];
+  }
+
+  void applyRing(SnapshotMetric metric, String date, String? owner,
+      int generation, HomeRingReading reading) {
+    final email = _normalizeEmail(owner);
+    if ((metric != SnapshotMetric.calories && metric != SnapshotMetric.hrSpikes) ||
+        generation != _ringGeneration ||
+        email == null ||
+        email != (_ownerEmail ?? _expectedOwnerEmail) ||
+        date != _dayString(DateTime.now())) {
+      return;
+    }
+    final previous = peekRing(metric, date, owner);
+    if (!reading.canonical &&
+        (reading.value == null ||
+            (previous?.canonical == true && previous?.value != null))) {
+      return;
+    }
+    _ownerEmail = email;
+    if (date != _ringDate) {
+      _ringDate = date;
+      _ringReadings.clear();
+    }
+    if (previous == reading) return;
+    _ringReadings[metric] = reading;
+    unawaited(persist(publishWidget: false));
   }
 
   TodayVitals? _vitals;
@@ -252,10 +296,20 @@ class HomeDataCache {
   /// in-memory snapshot changed.
   bool applyVitals(TodayVitals vitals,
       {DateTime? now, String? ownerEmail}) {
-    final changed = !_vitalsLoaded || !_vitalsEqual(_vitals, vitals);
-    _vitals = vitals;
+    final at = now ?? DateTime.now();
+    final previous = _vitals;
+    final sameDay = _fetchedAt != null && _dayString(_fetchedAt!) == _dayString(at);
+    final expected = ownerEmail?.trim().toLowerCase();
+    final sameOwner = expected == null || expected == _ownerEmail;
+    final next = !vitals.logCountKnown && sameDay && sameOwner && previous?.logCountKnown == true
+        ? TodayVitals(heartRate: vitals.heartRate, activeCalories: vitals.activeCalories,
+            sleepMinutes: vitals.sleepMinutes, logCountToday: previous!.logCountToday,
+            coreReadWedged: vitals.coreReadWedged)
+        : vitals;
+    final changed = !_vitalsLoaded || !_vitalsEqual(_vitals, next);
+    _vitals = next;
     _vitalsLoaded = true;
-    _fetchedAt = now ?? DateTime.now();
+    _fetchedAt = at;
     bindToAccount(ownerEmail);
     return changed;
   }
@@ -368,15 +422,18 @@ class HomeDataCache {
   /// a reset no section is loaded anymore, so the write below is
   /// re-gated on a section still being loaded: persist never writes
   /// an empty (or mixed) blob over the delete.
-  Future<void> persist() async {
-    if (!_vitalsLoaded && !_streakLoaded && !_countersLoaded) return;
+  bool get _hasLoaded =>
+      _vitalsLoaded || _streakLoaded || _countersLoaded || _ringReadings.isNotEmpty;
+
+  Future<void> persist({bool publishWidget = true}) async {
+    if (!_hasLoaded) return;
     if (!_warmed) {
       await warmFromDisk(
           currentEmail: _expectedOwnerEmail ?? _ownerEmail);
       if (!_warmed) return;
       // A foreign-blob reset inside the ensured warm wiped every
       // section (reset+delete): do not resurrect a write over it.
-      if (!_vitalsLoaded && !_streakLoaded && !_countersLoaded) return;
+      if (!_hasLoaded) return;
     }
     try {
       await _write(storageKey, jsonEncode(_toJson()));
@@ -392,7 +449,7 @@ class HomeDataCache {
     // signed-in; the signed-out widget state is owned exclusively
     // by clear(). Fire-and-forget; WidgetSync never throws and
     // never blocks Home.
-    unawaited(WidgetSync.pushSnapshot(snapshot, signedIn: true));
+    if (publishWidget) unawaited(WidgetSync.pushSnapshot(snapshot, signedIn: true));
   }
 
   /// Cold-start warm: reads the disk blob into memory, applying the
@@ -489,11 +546,22 @@ class HomeDataCache {
     // streak adoption below).
     final streakAt =
         DateTime.tryParse(map['streakFetchedAt'] as String? ?? '');
-    if (fetchedAt == null && countersAt == null && streakAt == null) {
-      return;
-    }
     final rawOwner = map['ownerEmail'];
     if (rawOwner is String) _ownerEmail = _normalizeEmail(rawOwner);
+    final date = map['ringDate'];
+    final readings = map['ringReadings'];
+    if (date is String && date == _dayString(at) && readings is Map &&
+        _ringDate == null && _ownerEmail != null) {
+      _ringDate = date;
+      for (final metric in [SnapshotMetric.calories, SnapshotMetric.hrSpikes]) {
+        final raw = readings[metric.stableKey];
+        if (raw is! Map || raw['canonical'] is! bool) continue;
+        final value = raw['value'];
+        if (value != null && (value is! int || value < 0)) continue;
+        _ringReadings[metric] =
+            (value: value as int?, canonical: raw['canonical'] as bool);
+      }
+    }
 
     // Vitals are date-bound: only today's cache applies.
     var vitalsAdopted = false;
@@ -507,6 +575,7 @@ class HomeDataCache {
         activeCalories: v?['activeCalories'] as int?,
         sleepMinutes: v?['sleepMinutes'] as int?,
         logCountToday: (v?['logCountToday'] as int?) ?? 0,
+        logCountKnown: v?['logCountKnown'] != false,
       );
       _vitalsLoaded = true;
       vitalsAdopted = true;
@@ -563,6 +632,14 @@ class HomeDataCache {
 
   Map<String, dynamic> _toJson() => {
         'ownerEmail': _ownerEmail,
+        'ringDate': _ringDate,
+        'ringReadings': {
+          for (final entry in _ringReadings.entries)
+            entry.key.stableKey: {
+              'value': entry.value.value,
+              'canonical': entry.value.canonical,
+            },
+        },
         'fetchedAt': _fetchedAt?.toIso8601String(),
         'vitalsLoaded': _vitalsLoaded,
         'vitals': _vitals == null
@@ -572,6 +649,7 @@ class HomeDataCache {
                 'activeCalories': _vitals!.activeCalories,
                 'sleepMinutes': _vitals!.sleepMinutes,
                 'logCountToday': _vitals!.logCountToday,
+                'logCountKnown': _vitals!.logCountKnown,
               },
         'streakLoaded': _streakLoaded,
         'currentStreak': _currentStreak,
@@ -588,7 +666,7 @@ class HomeDataCache {
     return a.heartRate == b.heartRate &&
         a.activeCalories == b.activeCalories &&
         a.sleepMinutes == b.sleepMinutes &&
-        a.logCountToday == b.logCountToday;
+        a.logCountToday == b.logCountToday && a.logCountKnown == b.logCountKnown;
   }
 
   static String _dayString(DateTime dt) {

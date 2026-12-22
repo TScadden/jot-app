@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/notification_service.dart';
 import 'package:tabs_lab/src/data/reminder_alarm_sync.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
+import 'package:tabs_lab/src/data/offline_sync.dart';
+import 'package:tabs_lab/src/features/tools/tool_profile_read.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
@@ -487,7 +489,9 @@ class RemindersScreen extends StatefulWidget {
   final TabsBackend? backend;
   final ReminderNotificationService? notificationService;
 
-  const RemindersScreen({super.key, this.backend, this.notificationService});
+  final OfflineSyncSnapshot? snapshot;
+
+  const RemindersScreen({super.key, this.backend, this.notificationService, this.snapshot});
 
   @override
   State<RemindersScreen> createState() => _RemindersScreenState();
@@ -497,10 +501,15 @@ class _RemindersScreenState extends State<RemindersScreen> {
   late final TabsBackend _backend;
   late final ReminderNotificationService _notifs;
   bool _loading = true;
+  bool _fetching = false;
+  bool _readOnly = false;
+  bool get _canWrite => !_writing && !_readOnly && !_loading && !_failed && !_loadFailed;
   bool _failed = false;
   bool _loadFailed = false; // profile itself was null (auth/network)
   bool _writing = false; // a whole-list push is in flight (Vera B3)
   ReminderDocument _doc = ReminderDocument.empty;
+  ToolProfileRead? _alarmProfileRead;
+  bool _confirmedAlarmRows = false;
 
   /// Toggle-wedge fix (Nov 21, 2026) — the serial queue all alarm
   /// work runs on, separate from the write serializer: tasks run
@@ -558,37 +567,70 @@ class _RemindersScreenState extends State<RemindersScreen> {
   }
 
   Future<void> _load({bool reconcile = true}) async {
+    if (_fetching) return;
+    _alarmSyncGeneration++;
+    _alarmProfileRead = null;
+    _confirmedAlarmRows = false;
     setState(() {
+      _fetching = true;
       _loading = true;
+      _readOnly = false;
       _failed = false;
       _loadFailed = false;
+        _doc = ReminderDocument.empty;
     });
+    void show(Object? value, {required bool cached}) {
+      setState(() {
+        _doc = ReminderDocument.fromRawRows(TabsBackend.decodeProfileList(value));
+        _loading = false;
+        _readOnly = cached;
+      });
+    }
+
+    ToolProfileRead? read;
     try {
-      final profile = await _backend.fetchProfile();
+      read = await ToolProfileRead.start(_backend, snapshot: widget.snapshot);
       if (!mounted) return;
-      if (profile == null) {
+      final saved = read.cached;
+      if (ToolProfileRead.hasSavedList(saved, 'reminders') && await read.isCurrent) {
+        if (!mounted) return;
+        show(saved!['reminders'], cached: true);
+      }
+      final profile = await read.fetch();
+      final current = await read.isCurrent;
+      if (!mounted) return;
+      if (!current) {
         setState(() {
+        _doc = ReminderDocument.empty;
+          _readOnly = false;
           _loading = false;
           _loadFailed = true;
         });
         return;
       }
-      final rows =
-          TabsBackend.decodeProfileList(profile['reminders']);
-      // A load replaces the doc wholesale: any in-flight alarm
-      // reconcile is now working from a superseded snapshot.
+      if (profile == null || !profile.containsKey('reminders') ||
+          decodeConfirmedUserLists(profile['reminders']) == null) {
+        throw StateError('Profile unavailable');
+      }
+      // Only a fresh server list may cause alarm reconciliation.
       _alarmSyncGeneration++;
-      setState(() {
-        _doc = ReminderDocument.fromRawRows(rows);
-        _loading = false;
-      });
+      _alarmProfileRead = read;
+      _confirmedAlarmRows = confirmedReminderModels(profile) != null;
+      show(profile['reminders'], cached: false);
       if (reconcile) _queueAlarmSync(notifyOnFailure: false);
     } catch (_) {
+      final current = read == null ? false : await read.isCurrent;
       if (!mounted) return;
       setState(() {
+        if (!current) {
+        _doc = ReminderDocument.empty;
+          _readOnly = false;
+        }
         _loading = false;
-        _failed = true;
+        _loadFailed = !_readOnly;
       });
+    } finally {
+      if (mounted) setState(() => _fetching = false);
     }
   }
 
@@ -604,15 +646,27 @@ class _RemindersScreenState extends State<RemindersScreen> {
   /// compares that generation against the live counter, so the
   /// moment a newer push or load lands, this reconcile loses the
   /// right to schedule (it aborts at the next check instead).
-  Future<bool> _reconcileAlarms(int generation) {
-    return reconcileReminderAlarms(
-      _notifs,
-      [
-        for (final i in _doc.visibleIndices)
-          if (_doc.modelAt(i) != null) _doc.modelAt(i)!,
-      ],
+  Future<bool> _reconcileAlarms(int generation) async {
+    final models = [
+      for (final i in _doc.visibleIndices)
+        if (_doc.modelAt(i) != null) _doc.modelAt(i)!,
+    ];
+    final read = _alarmProfileRead;
+    var cleanupOk = true;
+    if (_confirmedAlarmRows && read != null) {
+      try {
+        await pruneConfirmedOrphanedReminderAlarms(_notifs, models,
+            isStillCurrent: () async =>
+                generation == _alarmSyncGeneration && await read.isCurrent);
+      } catch (_) {
+        cleanupOk = false;
+      }
+    }
+    final reconciled = await reconcileReminderAlarms(
+      _notifs, models,
       isStillCurrent: () => generation == _alarmSyncGeneration,
     );
+    return cleanupOk && reconciled;
   }
 
   /// Runs [body] as the next holder of the plugin-work lock: it
@@ -657,6 +711,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
     int? cancelledReminderId,
     required bool notifyOnFailure,
   }) async {
+    if (_readOnly || _loading || _loadFailed) return;
     final generation = _alarmSyncGeneration;
     var alarmsOk = true;
     try {
@@ -713,7 +768,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
     ReminderDocument newDoc, {
     int? cancelledReminderId,
   }) async {
-    if (_writing) return;
+    if (!_canWrite) return;
     _writing = true;
     if (mounted) setState(() => _doc = newDoc);
     try {
@@ -724,6 +779,8 @@ class _RemindersScreenState extends State<RemindersScreen> {
         // still running from an older snapshot is superseded and
         // loses the right to schedule (generation guard).
         _alarmSyncGeneration++;
+        _confirmedAlarmRows = _confirmedAlarmRows &&
+            confirmedReminderModels({'reminders': newDoc.encode()}) != null;
         _backend.invalidateSyncPull();
         // A notification failure NEVER fails the save — and a
         // slow or stalled one never wedges the screen: the alarm
@@ -741,14 +798,14 @@ class _RemindersScreenState extends State<RemindersScreen> {
   }
 
   Future<void> _toggleReminder(int rawIndex, bool enabled) async {
-    if (_writing) return;
+    if (!_canWrite) return;
     final newDoc = _doc.toggledAt(rawIndex, enabled);
     if (identical(newDoc, _doc)) return;
     await _applyAndPush(newDoc);
   }
 
   Future<void> _deleteReminder(int rawIndex) async {
-    if (_writing) return;
+    if (!_canWrite) return;
     final id = _doc.modelAt(rawIndex)?.id ??
         reminderRowId(_doc.rawRows[rawIndex]);
     final newDoc = _doc.removedAt(rawIndex);
@@ -778,7 +835,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
   /// (Juno minor). Taps are dropped while a write is in flight
   /// (Vera B3).
   Future<void> _openEditor({ReminderModel? initial, int? rawIndex}) async {
-    if (_writing) return;
+    if (!_canWrite) return;
     if (rawIndex == null) {
       final granted = await _runCreatePermissionGate();
       if (!granted || !mounted) return;
@@ -830,14 +887,19 @@ class _RemindersScreenState extends State<RemindersScreen> {
       ),
       floatingActionButton: FloatingActionButton.extended(
         backgroundColor: NotelColors.primary,
-        onPressed: _writing ? null : () => _openEditor(),
+        onPressed: !_canWrite ? null : () => _openEditor(),
         icon: const Icon(Icons.add, color: Colors.white),
         label: const Text(
           'New Reminder',
           style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
         ),
       ),
-      body: _buildBody(),
+      body: _readOnly
+          ? Column(children: [
+              SavedToolBanner(refreshing: _fetching, onRetry: () => _load()),
+              Expanded(child: _buildBody()),
+            ])
+          : _buildBody(),
     );
   }
 
@@ -947,7 +1009,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
       color: Colors.transparent,
       child: InkWell(
         borderRadius: BorderRadius.circular(20),
-        onTap: _writing
+        onTap: !_canWrite
             ? null
             : () => _openEditor(initial: r, rawIndex: rawIndex),
         child: Container(
@@ -1007,7 +1069,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
                 value: r.isEnabled,
                 activeThumbColor: NotelColors.primary,
                 onChanged:
-                    _writing ? null : (v) => _toggleReminder(rawIndex, v),
+                    !_canWrite ? null : (v) => _toggleReminder(rawIndex, v),
               ),
               IconButton(
                 icon: Icon(
@@ -1016,7 +1078,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
                   size: 18,
                   semanticLabel: 'Delete reminder',
                 ),
-                onPressed: _writing ? null : () => _deleteReminder(rawIndex),
+                onPressed: !_canWrite ? null : () => _deleteReminder(rawIndex),
               ),
             ],
           ),

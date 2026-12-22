@@ -279,10 +279,11 @@ void main() {
           findsOneWidget);
       expect(find.text('Compare'), findsOneWidget);
       // Dec 9, 2026 (free-tier audit): the compare table's rows
-      // are the nine headline free pillars + nine Premium rows;
+      // are the six headline free pillars + ten Premium rows;
       // the old combined both-tiers row and the feature tiles are
       // gone (full row set pinned in paywall_tier_table_test.dart).
-      expect(find.text('Daily tracking'), findsOneWidget);
+      expect(find.text('Daily logging'), findsOneWidget);
+      expect(find.text('Health Tracking'), findsOneWidget);
       expect(find.text('Daily tracking, streaks & gems'), findsNothing);
       expect(find.text('AI Coach'), findsOneWidget);
       // Juno, Dec 11, 2026: the 'Clinician report' row is out.

@@ -7,6 +7,8 @@ import 'package:tabs_lab/src/data/hc_availability.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
+import 'package:tabs_lab/src/data/offline_sync.dart';
+import 'package:tabs_lab/src/features/tools/tool_profile_read.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
 import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
@@ -796,6 +798,7 @@ class BloodPressureToolScreen extends StatefulWidget {
   final TabsBackend? backend;
   final HealthConnectService? healthConnect;
   final CsvFilePicker? csvFilePicker;
+  final OfflineSyncSnapshot? snapshot;
 
   const BloodPressureToolScreen({
     super.key,
@@ -803,6 +806,7 @@ class BloodPressureToolScreen extends StatefulWidget {
     this.backend,
     this.healthConnect,
     this.csvFilePicker,
+    this.snapshot,
   });
 
   @override
@@ -819,6 +823,9 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
   bool _loading = true;
   bool _refreshing = false;
   bool _writing = false;
+  bool _readOnly = false;
+  bool _networkLoading = false;
+  bool get _canWrite => !_loading && !_networkLoading && !_readOnly && _error == null && !_writing;
 
   /// Perf fix — generation counter for [_load]: its two chains now
   /// complete asynchronously, so a superseded load's late HC result
@@ -845,6 +852,8 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
           _loading = true;
         }
         _error = null;
+        _readOnly = false;
+        _networkLoading = true;
       });
     }
     // Perf fix: the profile pull (network — its body carries the
@@ -859,6 +868,8 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
     final loadGen = ++_loadGen;
     var profileLanded = false;
     var profileThrew = false;
+    var networkLanded = false;
+    var profileConfirmed = false;
     Map<String, dynamic>? profile;
     var hcLanded = false;
     List<BpRecord> hcRecords = const [];
@@ -874,6 +885,8 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
       setState(() {
         _hcRecords = hcRecords;
         _hcNotice = notice;
+        _readOnly = profile != null && !profileConfirmed;
+        _networkLoading = !networkLanded;
         if (profile == null) {
           // Honest failure — never render an outage as "no data".
           _manualRows = const [];
@@ -881,6 +894,7 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
           _error = 'Could not load your data. We could not pull your latest '
               'readings. Check your connection and try again.';
         } else {
+          _error = null;
           _manualRows =
               decodeBpLogsRaw(profile['manualBloodPressureLogs']);
           _records = mergeBpUiRecords(
@@ -892,7 +906,7 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
         _loading = false;
         // The refresh affordance stays busy until both chains are
         // in, as before (it gates re-entry into _load).
-        if (hcLanded) _refreshing = false;
+        if (hcLanded && networkLanded) _refreshing = false;
       });
     }
 
@@ -952,19 +966,46 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
       apply();
     }));
 
+    ToolProfileRead? read;
     try {
-      profile = await _backend.fetchProfile();
-    } catch (e) {
-      profileThrew = true;
+      read = await ToolProfileRead.start(_backend, snapshot: widget.snapshot);
+      if (!mounted || loadGen != _loadGen) return;
+      final saved = read.cached;
+      if (ToolProfileRead.hasSavedList(saved, 'manualBloodPressureLogs') &&
+          await read.isCurrent) {
+        if (!mounted || loadGen != _loadGen) return;
+        profile = saved;
+        profileLanded = true;
+        apply();
+      }
+      final fresh = await read.fetch();
+      if (!await read.isCurrent) {
+        profile = null;
+        profileThrew = true;
+        hcRecords = const [];
+      } else if (fresh != null &&
+          decodeConfirmedUserLists(fresh['manualBloodPressureLogs']) != null) {
+        profile = fresh;
+        profileConfirmed = true;
+      }
+    } catch (_) {
+      final current = read == null ? false : await read.isCurrent;
+      if (!current) {
+        profile = null;
+        hcRecords = const [];
+      }
+      if (profile == null) profileThrew = true;
     }
+    networkLanded = true;
     profileLanded = true;
-    if (loadGen != _loadGen) return; // a newer load superseded this one
+    if (!mounted || loadGen != _loadGen) return;
     if (profileThrew) {
-      // The old serial code never reached the HC chain when the
-      // pull threw: the error state is final and a late HC result
-      // must not merge over it (apply() above also guards this).
-      if (!mounted) return;
       setState(() {
+        _manualRows = const [];
+        _records = const [];
+        _hcRecords = const [];
+        _readOnly = false;
+        _networkLoading = false;
         _error = 'Could not load your data. We could not pull your latest '
             'readings. Check your connection and try again.';
         _loading = false;
@@ -988,7 +1029,7 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
   /// landed; on failure the error is shown and state reloads.
   Future<bool> _mutateManual(
       List<dynamic>? Function(List<dynamic> freshRows) splice) async {
-    if (_writing) return false;
+    if (!_canWrite) return false;
     setState(() => _writing = true);
     try {
       _backend.invalidateSyncPull();
@@ -1033,7 +1074,7 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
   }
 
   Future<void> _showAddDialog() async {
-    if (_writing) return;
+    if (!_canWrite) return;
     await showDialog<bool>(
       context: context,
       builder: (_) => _AddBpDialog(
@@ -1051,7 +1092,7 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
   }
 
   Future<void> _confirmDelete(BpUiRecord item) async {
-    if (_writing) return;
+    if (!_canWrite) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -1086,7 +1127,7 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
   // ── CSV import flow ──────────────────────────────────────────────
 
   Future<void> _startCsvImport() async {
-    if (_writing) return;
+    if (!_canWrite) return;
     String? text;
     try {
       text = await _csvPicker.pickCsvText();
@@ -1188,7 +1229,7 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
         ],
       ),
       floatingActionButton: FloatingActionButton(
-        onPressed: _writing ? null : _showAddDialog,
+        onPressed: !_canWrite ? null : _showAddDialog,
         backgroundColor: NotelColors.primary,
         foregroundColor: Colors.white,
         child: const Icon(Icons.add, semanticLabel: 'Log Blood Pressure'),
@@ -1215,6 +1256,7 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
                 children: [
+                  if (_readOnly) SavedToolBanner(refreshing: _networkLoading, onRetry: () => _load(isRefresh: true)),
                   if (_hcNotice != null) _noticeBanner(_hcNotice!),
                   _latestCard(latest),
                   if (averageLine != null) ...[
@@ -1237,7 +1279,7 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
                             color: NotelColors.textPrimary),
                       ),
                       TextButton.icon(
-                        onPressed: _writing ? null : _startCsvImport,
+                        onPressed: !_canWrite ? null : _startCsvImport,
                         icon: const Icon(Icons.upload_file,
                             size: 16, color: NotelColors.primary),
                         label: const Text('Import CSV',
@@ -1343,7 +1385,7 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
                     fontSize: 13, color: NotelColors.textSecondary)),
             const SizedBox(height: 8),
             FilledButton(
-              onPressed: _writing ? null : _showAddDialog,
+              onPressed: !_canWrite ? null : _showAddDialog,
               style: FilledButton.styleFrom(
                   backgroundColor: NotelColors.primary),
               child: const Text('Log Reading'),
@@ -1406,7 +1448,7 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
         borderRadius: BorderRadius.circular(16),
         // Native: tapping a manual row opens the delete confirm;
         // Health Connect rows are not tappable.
-        onTap: isManual && !_writing ? () => _confirmDelete(item) : null,
+        onTap: isManual && _canWrite ? () => _confirmDelete(item) : null,
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Row(
@@ -1460,7 +1502,7 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
                           minWidth: 24, minHeight: 24),
                       padding: EdgeInsets.zero,
                       onPressed:
-                          _writing ? null : () => _confirmDelete(item),
+                          !_canWrite ? null : () => _confirmDelete(item),
                     ),
                   ],
                 ],

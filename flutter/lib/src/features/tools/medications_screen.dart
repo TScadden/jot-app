@@ -7,6 +7,8 @@ import 'package:tabs_lab/src/data/med_scan.dart';
 import 'package:tabs_lab/src/data/medication_change_events.dart';
 import 'package:tabs_lab/src/data/medications.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
+import 'package:tabs_lab/src/data/offline_sync.dart';
+import 'package:tabs_lab/src/features/tools/tool_profile_read.dart';
 import 'package:tabs_lab/src/features/tools/med_scan_confirm_sheet.dart';
 import 'package:tabs_lab/src/features/tools/med_scan_screen.dart';
 import 'package:tabs_lab/src/features/tools/med_scan_strings.dart';
@@ -109,8 +111,9 @@ class MedicationsScreen extends StatefulWidget {
   /// The app-owned billing service, threaded from Tools and
   /// forwarded to the (premium) medication timeline screen.
   final BillingService? billingService;
+  final OfflineSyncSnapshot? snapshot;
 
-  const MedicationsScreen({super.key, this.backend, this.billingService});
+  const MedicationsScreen({super.key, this.backend, this.billingService, this.snapshot});
 
   @override
   State<MedicationsScreen> createState() => _MedicationsScreenState();
@@ -119,6 +122,10 @@ class MedicationsScreen extends StatefulWidget {
 class _MedicationsScreenState extends State<MedicationsScreen> {
   late final TabsBackend _backend;
   bool _loading = true;
+  bool _fetching = false;
+  bool _readOnly = false;
+  bool _loadFailed = false;
+  bool get _canWrite => !_writing && !_readOnly && !_loading && !_loadFailed;
 
   /// The FULL blob as a [MedicationDocument] — raw rows retained
   /// (including unparseable rows and deleted tombstones, which the
@@ -156,23 +163,63 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
   }
 
   Future<void> _load() async {
+    if (_fetching) return;
+    setState(() {
+      _fetching = true;
+      _loading = true;
+      _readOnly = false;
+      _loadFailed = false;
+      _doc = MedicationDocument.empty;
+    });
+    ToolProfileRead? read;
     try {
-      final profile = await _backend.fetchProfile();
-      final decoded =
-          TabsBackend.decodeProfileList(profile?['medications']);
-      final doc = MedicationDocument.fromRawRows(decoded);
+      read = await ToolProfileRead.start(_backend, snapshot: widget.snapshot);
       if (!mounted) return;
+      final saved = read.cached;
+      if (ToolProfileRead.hasSavedList(saved, 'medications') && await read.isCurrent) {
+        if (!mounted) return;
+        setState(() {
+          _doc = MedicationDocument.fromRawRows(
+              TabsBackend.decodeProfileList(saved!['medications']));
+          _loading = false;
+          _readOnly = true;
+        });
+      }
+      final profile = await read.fetch();
+      final current = await read.isCurrent;
+      if (!mounted) return;
+      if (!current) {
+        setState(() {
+          _doc = MedicationDocument.empty;
+          _readOnly = false;
+          _loading = false;
+          _loadFailed = true;
+        });
+        return;
+      }
+      if (profile == null || decodeConfirmedUserLists(profile['medications']) == null) {
+        throw StateError('Profile unavailable');
+      }
+      final doc = MedicationDocument.fromRawRows(
+          TabsBackend.decodeProfileList(profile['medications']));
       setState(() {
         _doc = doc;
         _loading = false;
+        _readOnly = false;
       });
     } catch (_) {
+      final current = read == null ? false : await read.isCurrent;
       if (!mounted) return;
-      // Honest empty on any failure — nothing is invented.
       setState(() {
-        _doc = MedicationDocument.empty;
+        if (!current) {
+          _doc = MedicationDocument.empty;
+          _readOnly = false;
+        }
+        _loadFailed = !_readOnly;
         _loading = false;
       });
+    } finally {
+      if (mounted) setState(() => _fetching = false);
     }
   }
 
@@ -182,7 +229,7 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
   /// ([MedicationDocument.resolveFreshEntry]), never spliced
   /// into the load-time snapshot (Vera F1).
   Future<void> _setArchived(MedicationEntry med, bool archive) async {
-    if (_writing) return;
+    if (!_canWrite) return;
     final hint = _rawIndexHint(med);
     final now = DateTime.now();
     await _mutateDoc((fresh) {
@@ -218,7 +265,7 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
   /// archive. The op targets the exact entry instance this screen
   /// rendered (identity, Vera Finding 1) — never a name match.
   Future<void> _showEditDialog(MedicationEntry med) async {
-    if (_writing) return;
+    if (!_canWrite) return;
     final result = await showDialog<_MedicationEditResult>(
       context: context,
       builder: (_) => _MedicationEditDialog(med: med),
@@ -257,7 +304,7 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
   /// the shared model's dose-logging trace).
   Future<void> _takeMeds(List<MedicationEntry> meds,
       {required bool all}) async {
-    if (_writing || meds.isEmpty) return;
+    if (!_canWrite || meds.isEmpty) return;
     _writing = true;
     if (mounted) setState(() {});
     try {
@@ -338,7 +385,7 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
   /// serialized splice-back path as archive/edit.
   Future<void> _showAddMedicationDialog(
       {String? prefillName, String? prefillDose}) async {
-    if (_writing) return;
+    if (!_canWrite) return;
     final result = await showDialog<_MedicationEditResult>(
       context: context,
       builder: (_) => _MedicationEditDialog.add(
@@ -371,7 +418,7 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
   /// (same as [_showEditDialog]). Not identified → the normal
   /// manual add dialog, prefilled with any usable OCR text.
   Future<void> _startMedScan() async {
-    if (_writing) return;
+    if (!_canWrite) return;
     final result = await Navigator.of(context).push<MedScanFlowResult>(
       SlidePageRoute(
         reducedMotion: animationsDisabled(context),
@@ -432,7 +479,7 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
   /// row (identity-targeted); the push is the shared serialized
   /// splice-back path, with the same honest failure + reload.
   Future<void> _deleteMedication(MedicationEntry med) async {
-    if (_writing) return;
+    if (!_canWrite) return;
     final hint = _rawIndexHint(med);
     await _mutateDoc((fresh) {
       final target = fresh.resolveFreshEntry(med, rawIndexHint: hint);
@@ -465,7 +512,7 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
   /// so the reload can never race a push still in flight.
   Future<void> _mutateDoc(
       MedicationDocument? Function(MedicationDocument fresh) splice) async {
-    if (_writing) return;
+    if (!_canWrite) return;
     _writing = true;
     if (mounted) setState(() {});
     try {
@@ -580,9 +627,15 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
               ),
             ),
           )
+          : _loadFailed
+              ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  const Text('Could not load medications'),
+                  TextButton(onPressed: _load, child: const Text('Try again')),
+                ]))
           : ListView(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 110),
               children: [
+                if (_readOnly) SavedToolBanner(refreshing: _fetching, onRetry: _load),
                 Text(
                   'Manage your active prescriptions and log doses to track body side-effects in real time.',
                   style: TextStyle(
@@ -679,7 +732,7 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
     // dose AND a started date — [isDoseValid]).
     final allValid =
         activeMeds.isNotEmpty && activeMeds.every(isDoseValid);
-    final canTakeAll = allValid && !_writing;
+    final canTakeAll = allValid && _canWrite;
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
@@ -779,7 +832,7 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
               Expanded(
                 child: ElevatedButton(
                   key: const ValueKey('add_medication'),
-                  onPressed: _writing ? null : _showAddMedicationDialog,
+                  onPressed: !_canWrite ? null : _showAddMedicationDialog,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: NotelColors.surfaceHigh,
                     disabledBackgroundColor: NotelColors.surfaceHigh,
@@ -821,7 +874,7 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
               Expanded(
                 child: OutlinedButton(
                   key: const ValueKey('scan_medication'),
-                  onPressed: _writing ? null : _startMedScan,
+                  onPressed: !_canWrite ? null : _startMedScan,
                   style: OutlinedButton.styleFrom(
                     padding: const EdgeInsets.symmetric(horizontal: 8),
                     shape: RoundedRectangleBorder(
@@ -921,7 +974,7 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
           key: ValueKey('edit_med_at_$rawIndex'),
           borderRadius: BorderRadius.circular(20),
           // Disabled while a write push is in flight (Round 48).
-          onTap: _writing ? null : () => _showEditDialog(med),
+          onTap: !_canWrite ? null : () => _showEditDialog(med),
           child: Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
@@ -1060,7 +1113,7 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
               // flight (Round 48 serialization).
               ElevatedButton(
                 key: ValueKey('took_med_at_$rawIndex'),
-                onPressed: (_writing || !valid)
+                onPressed: (!_canWrite || !valid)
                     ? null
                     : () => _takeMeds([med], all: false),
                 style: ElevatedButton.styleFrom(
@@ -1078,7 +1131,7 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.bold,
-                    color: (valid && !_writing)
+                    color: (valid && _canWrite)
                         ? Colors.white
                         : NotelColors.textSecondary,
                   ),
@@ -1090,7 +1143,7 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
                     size: 20, color: NotelColors.textSecondary),
                 tooltip: 'Archive',
                 onPressed:
-                    _writing ? null : () => _setArchived(med, true),
+                    !_canWrite ? null : () => _setArchived(med, true),
               ),
             ],
             if (isArchived) ...[
@@ -1100,7 +1153,7 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
                     size: 20, color: NotelColors.textSecondary),
                 tooltip: 'Restore',
                 onPressed:
-                    _writing ? null : () => _setArchived(med, false),
+                    !_canWrite ? null : () => _setArchived(med, false),
               ),
               // Native archived-card delete: permanent, immediate
               // (no confirmation dialog in native).
@@ -1110,7 +1163,7 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
                     size: 20, color: NotelColors.textSecondary),
                 tooltip: 'Delete permanently',
                 onPressed:
-                    _writing ? null : () => _deleteMedication(med),
+                    !_canWrite ? null : () => _deleteMedication(med),
               ),
             ],
             ],

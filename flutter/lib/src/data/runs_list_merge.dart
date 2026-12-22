@@ -16,9 +16,9 @@ const String kRunSourceFileChip = 'File import';
 /// 56 (Running), 57 (Treadmill Running), 79 (Walking).
 const Set<int> kRunsAutoExerciseTypes = {56, 57, 79};
 
-/// Tier-3 overlap window grace (+/- 10 minutes) for suppressing an auto row
-/// that matches an already-imported file run.
-const int kRunsAutoWindowGraceMs = 600000;
+/// A near-identical window must substantially overlap and have close endpoints.
+/// A later separate run must not disappear simply because it began nearby.
+const int kRunsAutoWindowGraceMs = 5 * 60 * 1000;
 
 /// One row in the merged Runs list (either a file-imported run or a Health
 /// Connect auto-surfaced summary).
@@ -71,9 +71,8 @@ bool _isWalkSummary(WorkoutSessionSummary summary) =>
 ///   1. `summary.exerciseType` is in [kRunsAutoExerciseTypes];
 ///   2. `links[key]` exists and is not tombstoned;
 ///   3. No record has `record.entryId != null` equal to `summary.entryId`;
-///   4. No record has `record.startMs` within
-///      `[summary.startMs - kRunsAutoWindowGraceMs, summary.endMs + kRunsAutoWindowGraceMs]`
-///      with the same type class (walk vs. run).
+///   4. No same-type record has near-identical start and end times
+///      and at least 80% overlap with the longer workout.
 /// - Sorted by [RunsListRow.startMs] descending, with [FileRunsRow] before
 ///   [AutoRunsRow] on equal timestamps, and deterministic input order beyond.
 List<RunsListRow> mergeRunsList({
@@ -104,15 +103,22 @@ List<RunsListRow> mergeRunsList({
     // Rule 1: suppress when a file run already links to the same History entry.
     if (recordEntryIds.contains(summary.entryId)) continue;
 
-    // Rule 2: suppress when a file run of the same type class starts within
-    // the summary's window plus/minus grace.
-    final windowStart = summary.startMs - kRunsAutoWindowGraceMs;
-    final windowEnd = summary.endMs + kRunsAutoWindowGraceMs;
+    // Rule 2: both endpoints must be close and the windows must
+    // substantially overlap. Two back-to-back workouts are distinct.
     final summaryIsWalk = _isWalkSummary(summary);
-    final overlapped = records.any((record) =>
-        record.startMs >= windowStart &&
-        record.startMs <= windowEnd &&
-        _isWalkRecord(record) == summaryIsWalk);
+    final overlapped = records.any((record) {
+      if (_isWalkRecord(record) != summaryIsWalk) return false;
+      final recordDuration = record.endMs - record.startMs;
+      final summaryDuration = summary.endMs - summary.startMs;
+      if (recordDuration <= 0 || summaryDuration <= 0) return false;
+      final intersectionStart = record.startMs > summary.startMs ? record.startMs : summary.startMs;
+      final intersectionEnd = record.endMs < summary.endMs ? record.endMs : summary.endMs;
+      final overlap = intersectionEnd - intersectionStart;
+      final longerDuration = recordDuration > summaryDuration ? recordDuration : summaryDuration;
+      return (record.startMs - summary.startMs).abs() <= kRunsAutoWindowGraceMs &&
+        (record.endMs - summary.endMs).abs() <= kRunsAutoWindowGraceMs &&
+        overlap >= longerDuration * 0.8;
+    });
     if (overlapped) continue;
 
     indexed.add((

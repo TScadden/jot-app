@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
+import 'package:tabs_lab/src/data/spike_timing_trend.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/home/feeling_checkin_card.dart'
     show feelingCheckInTag;
@@ -24,7 +25,9 @@ import 'package:tabs_lab/src/theme/skeleton.dart';
 /// Honest empty states per section: "No logs yet" when there are no
 /// entries, "No symptoms logged yet."
 ///
-/// Round 20c: the "Heart rate over time" section is gone.
+/// Round 20c: the "Heart rate over time" section is gone. The saved
+/// spike timing card is separate from the log chart and reads only
+/// the owner-bound health history summary, never a new biometric scan.
 ///
 /// Round 20b: the Patterns (insights) section is gone. The Log volume
 /// card is now a view toggle: with no filter active, tapping it switches
@@ -37,8 +40,14 @@ import 'package:tabs_lab/src/theme/skeleton.dart';
 class TrendsScreen extends StatefulWidget {
   final TabsBackend? backend;
   final void Function(String entryId)? onNavigateToEntry;
+  final Future<SpikeTimingTrend?> Function()? spikeTimingLoader;
 
-  const TrendsScreen({super.key, this.backend, this.onNavigateToEntry});
+  const TrendsScreen({
+    super.key,
+    this.backend,
+    this.onNavigateToEntry,
+    this.spikeTimingLoader,
+  });
 
   @override
   State<TrendsScreen> createState() => _TrendsScreenState();
@@ -77,6 +86,8 @@ class _TrendsScreenState extends State<TrendsScreen> {
 
   bool _loading = true;
   String? _error;
+  SpikeTimingTrend? _spikeTiming;
+  int _timingRequest = 0;
   List<TrendsEntry> _entries = const [];
   List<TrendsCategory> _categories = const [];
   Map<String, String> _categoryNames = const {};
@@ -96,6 +107,22 @@ class _TrendsScreenState extends State<TrendsScreen> {
   void initState() {
     super.initState();
     _load();
+    _loadSpikeTiming();
+  }
+
+  Future<void> _loadSpikeTiming() async {
+    final reader = widget.spikeTimingLoader ??
+        (widget.backend == null ? loadSavedSpikeTimingTrend : null);
+    if (reader == null) return;
+    final request = ++_timingRequest;
+    SpikeTimingTrend? timing;
+    try {
+      timing = await reader();
+    } catch (_) {
+      timing = null;
+    }
+    if (!mounted || request != _timingRequest) return;
+    setState(() => _spikeTiming = timing);
   }
 
   Future<void> _load() async {
@@ -312,11 +339,22 @@ class _TrendsScreenState extends State<TrendsScreen> {
   }
 
   Widget _buildBody() {
+    final timing = _spikeTiming;
     if (_loading) {
+      if (timing != null) {
+        return ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            _SpikeTimingCard(trend: timing),
+            const SizedBox(height: 24),
+            const SkeletonGroup(child: SkeletonBox(height: 128, radius: 16)),
+          ],
+        );
+      }
       return _buildLoadingSkeleton();
     }
     if (_error != null) {
-      return Center(
+      final errorPanel = Center(
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 32),
           child: Column(
@@ -339,6 +377,7 @@ class _TrendsScreenState extends State<TrendsScreen> {
                     _error = null;
                   });
                   _load();
+                  _loadSpikeTiming();
                 },
                 style: ElevatedButton.styleFrom(
                   backgroundColor: NotelColors.primary,
@@ -352,6 +391,15 @@ class _TrendsScreenState extends State<TrendsScreen> {
           ),
         ),
       );
+      if (timing == null) return errorPanel;
+      return ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          _SpikeTimingCard(trend: timing),
+          const SizedBox(height: 24),
+          errorPanel,
+        ],
+      );
     }
 
     final totalLogs = _entries.length;
@@ -361,6 +409,8 @@ class _TrendsScreenState extends State<TrendsScreen> {
     // whole column at once (founder scroll-lag report).
     return CustomScrollView(
       slivers: [
+        if (timing != null)
+          _section(top: 16, child: _SpikeTimingCard(trend: timing)),
         // Log volume card — also the day/all-time view toggle.
         // Interaction rule (Round 20b): if an hour or symptom filter
         // is active, a tap clears the filter only (no mode change);
@@ -802,6 +852,106 @@ class _TrendsScreenState extends State<TrendsScreen> {
             fontWeight: FontWeight.bold,
             letterSpacing: 1.4,
             color: NotelColors.textSecondary));
+  }
+}
+
+/// The label is deliberately the source's actual subset, not a claim
+/// about all spikes or about a cause. This card remains useful offline.
+class _SpikeTimingCard extends StatelessWidget {
+  final SpikeTimingTrend trend;
+
+  const _SpikeTimingCard({required this.trend});
+
+  @override
+  Widget build(BuildContext context) {
+    final start = trend.repeatedWindowStartHour;
+    final String headline;
+    final String detail;
+    if (start != null) {
+      headline = '${_formatHour(start)}–'
+          '${_formatHour((start + trend.repeatedWindowHours) % 24)}';
+      detail = 'A recorded spike started in this window on '
+          '${trend.repeatedWindowDates} different dates.';
+    } else if (trend.daysWithTiming == 0) {
+      headline = 'Waiting for saved spike times';
+      detail = 'No dated spike summary is available in this window yet.';
+    } else {
+      headline = 'No repeated window shown yet';
+      detail = 'A window is shown when retained events occur on at '
+          'least three different dates.';
+    }
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: NotelColors.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: NotelColors.primary.withValues(alpha: 0.18)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Saved heart-rate spike timing',
+            style: TextStyle(fontSize: 13, color: NotelColors.primary)),
+          const SizedBox(height: 8),
+          Text(headline,
+              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold,
+                  color: NotelColors.textPrimary)),
+          const SizedBox(height: 6),
+          Text(detail, style: TextStyle(fontSize: 13,
+              color: NotelColors.textPrimary)),
+          if (trend.repeatedWindows.length > 1)
+            Material(
+              color: Colors.transparent,
+              child: ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              childrenPadding: EdgeInsets.zero,
+              title: Text('Other repeated windows',
+                  style: TextStyle(fontSize: 13, color: NotelColors.primaryText)),
+              children: [
+                for (final window in trend.repeatedWindows.skip(1))
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Row(
+                      children: [
+                        Expanded(child: Text(
+                          '${_formatHour(window.startHour)}–'
+                          '${_formatHour((window.startHour + window.hours) % 24)}',
+                          style: TextStyle(color: NotelColors.textPrimary),
+                        )),
+                        Text('${window.dates} dates',
+                            style: TextStyle(color: NotelColors.textSecondary)),
+                      ],
+                    ),
+                  ),
+              ],
+              ),
+            ),
+          const SizedBox(height: 8),
+          Text(trend.cleanReadDays == 0
+              ? 'Last 30 days · ${trend.daysWithTiming} dated summaries · '
+                  '${trend.retainedEventCount} retained starts'
+              : 'Last 30 days · ${trend.cleanReadDays} clean-read dates · '
+                  '${trend.cleanReadEventCount} detected starts · '
+                  '${trend.daysWithTiming - trend.cleanReadDays} '
+                  'retained-only dates · ${trend.retainedEventCount} retained starts',
+              style: TextStyle(fontSize: 12,
+                  color: NotelColors.textSecondary)),
+          const SizedBox(height: 8),
+          Text(trend.cleanReadDays == 0
+              ? 'Uses up to five highest-peak events per day (≥100 bpm), '
+                'in device-local time. Missing events or incomplete coverage '
+                'do not tell us whether a spike happened. This describes '
+                'recorded timing, not a medical finding or cause.'
+              : 'Clean reads include all events detected in that saved read '
+                '(≥100 bpm); older summaries retain up to five highest-peak '
+                'events per day. Times are device-local. Missing events '
+                'do not prove absence of a spike or uninterrupted tracking. '
+                'This describes recorded timing, not a medical finding.',
+              style: TextStyle(fontSize: 12, height: 1.4,
+                  color: NotelColors.textSecondary)),
+        ],
+      ),
+    );
   }
 }
 

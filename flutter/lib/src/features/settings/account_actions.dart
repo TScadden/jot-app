@@ -1,7 +1,9 @@
 import 'dart:async';
 
 import 'package:tabs_lab/src/data/offline_sync.dart';
+import 'package:tabs_lab/src/data/bandit_preference_store.dart';
 import 'package:tabs_lab/src/data/coach_memory_store.dart';
+import 'package:tabs_lab/src/data/coach_chat_metadata_store.dart';
 import 'package:tabs_lab/src/data/daily_score_refresh_owner.dart';
 import 'package:tabs_lab/src/data/daily_score_sync.dart';
 import 'package:tabs_lab/src/data/energy_battery_store.dart';
@@ -17,12 +19,14 @@ import 'package:tabs_lab/src/data/push_token_service.dart';
 import 'package:tabs_lab/src/data/heart_data_cache.dart';
 import 'package:tabs_lab/src/data/home_data_cache.dart';
 import 'package:tabs_lab/src/data/quick_log_cache.dart';
+import 'package:tabs_lab/src/data/run_store.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/data/weekly_snapshot_cache.dart';
+import 'package:tabs_lab/src/data/workout_sync_store.dart';
 
 /// Logout's bool reports the server revoke. This error reports an incomplete
 /// local teardown, including when its confirmation deadline expires.
@@ -94,6 +98,8 @@ class AccountActions {
   final TabsBackend _backend;
   final SessionStore _sessionStore;
   final SettingsStore _settingsStore;
+  final RunStore _runStore;
+  final WorkoutSyncStore _workoutSyncStore;
   final Future<void> Function() _clearCaches;
 
   /// Whether the cache wipe is the production funnel. The F2
@@ -105,10 +111,14 @@ class AccountActions {
     TabsBackend? backend,
     SessionStore? sessionStore,
     SettingsStore? settingsStore,
+    RunStore? runStore,
+    WorkoutSyncStore? workoutSyncStore,
     Future<void> Function()? clearCaches,
   })  : _backend = backend ?? TabsBackend(),
         _sessionStore = sessionStore ?? SessionStore(),
         _settingsStore = settingsStore ?? SettingsStore(),
+        _runStore = runStore ?? RunStore.instance,
+        _workoutSyncStore = workoutSyncStore ?? WorkoutSyncStore.instance,
         _usesDefaultCaches = clearCaches == null,
         _clearCaches = clearCaches ?? _clearDefaultCaches;
 
@@ -199,6 +209,7 @@ class AccountActions {
     // Round 55: coach memory is account-bound device-local data —
     // the same wipe covers it.
     await _bounded(CoachMemoryStore.instance.clear(), cacheStepTimeout);
+    await _bounded(BanditPreferenceStore.instance.clearDevice(), cacheStepTimeout);
     // Audit 4e (Oct 27, 2026): migraine attack records are
     // account-bound device-local health data — the same wipe
     // covers them, the in-progress attack included.
@@ -322,6 +333,7 @@ class AccountActions {
     try {
       WeeklySnapshotCache.instance.clear();
     } catch (_) {}
+    await _bounded(CoachChatMetadataStore.instance.clear(), cacheStepTimeout);
     // Round 65: cached extracted document text is account-bound
     // device-local medical text — the same wipe covers it.
     await _bounded(
@@ -577,6 +589,14 @@ class AccountActions {
   Future<bool> deleteAccount() async {
     final generation = await _departingGeneration();
     if (generation == null) return false;
+    final String? owner;
+    try {
+      owner = await _sessionStore.readEmail().timeout(wipeLegTimeout);
+    } catch (_) {
+      return false;
+    }
+    if (await _departingGeneration() != generation) return false;
+    final deletionOwner = owner?.trim();
     var ok = false;
     try {
       ok = await _backend.deleteAccount();
@@ -587,6 +607,26 @@ class AccountActions {
     // Native restartOnboarding also revokes via /api/auth/logout
     // before deleting; after a successful delete the token is dead,
     // so a revoke attempt is skipped and the local wipe proceeds.
-    return _clearEverything(generation);
+    if (await _departingGeneration() != generation) return false;
+    // Only confirmed account deletion wipes owner-bound workout data.
+    // Ordinary sign-out deliberately retains it for the same account.
+    Future<bool> complete(Future<bool> wipe) async {
+      try {
+        return await wipe.timeout(wipeLegTimeout, onTimeout: () => false);
+      } catch (_) {
+        return false;
+      }
+    }
+    final results = await Future.wait([
+      // A partially completed credential teardown may already have removed
+      // the email. That retry can finish clearing its remaining credentials,
+      // but it must never select a local store for erasure without an owner.
+      if (deletionOwner != null && deletionOwner.isNotEmpty) ...[
+        complete(_runStore.eraseDeletedAccount(deletionOwner)),
+        complete(_workoutSyncStore.eraseDeletedAccount(deletionOwner)),
+      ],
+      _clearEverything(generation),
+    ]);
+    return results.every((result) => result);
   }
 }

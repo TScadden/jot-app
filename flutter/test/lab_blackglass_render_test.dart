@@ -507,10 +507,14 @@ void main() {
       tester.getRect(find.text('SS-31 Peptide')).top,
       greaterThanOrEqualTo(0),
     );
-    expect(
-      tester.getRect(find.text('7.5mg · Daily')).bottom,
-      lessThan(800),
+    // A Daily dose gets an "Overdue · " prefix after 18:00 local
+    // time. Keep checking the exact dose/slot and its visible bounds
+    // in either legitimate state, independent of the CI runner clock.
+    final doseLabel = find.textContaining(
+      RegExp(r'^(?:Overdue · )?7\.5mg · Daily$'),
     );
+    expect(doseLabel, findsOneWidget);
+    expect(tester.getRect(doseLabel).bottom, lessThan(800));
 
     Future<void> captureRootAs(String frame, String fileStem) async {
       final boundary =

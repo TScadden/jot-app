@@ -78,7 +78,9 @@ TabsBackend _delayedBackend({
   required void Function() onPull,
   Duration pullDelay = const Duration(milliseconds: 150),
 }) {
-  final store = FakeSessionStore()..token = 'fake-token';
+  final store = FakeSessionStore()
+    ..token = 'fake-token'
+    ..email = 'launch-perf@example.test';
   final client = MockClient((request) async {
     if (request.url.path == '/api/sync/pull') {
       onPull();
@@ -362,6 +364,7 @@ void main() {
       expect(vitals.activeCalories, 300);
       expect(vitals.sleepMinutes, 420);
       expect(vitals.logCountToday, 1);
+      expect(vitals.logCountKnown, isTrue);
       expect(pulls, 1);
       expect(elapsed.elapsed, lessThan(budget),
           reason: 'vitals must complete within 75% of the four serial reads');
@@ -387,6 +390,7 @@ void main() {
       expect(vitals.activeCalories, 300);
       expect(vitals.sleepMinutes, isNull);
       expect(vitals.logCountToday, 1);
+      expect(vitals.logCountKnown, isTrue);
     });
 
     test('biometric 0 in the parallel path is a failed read → null',

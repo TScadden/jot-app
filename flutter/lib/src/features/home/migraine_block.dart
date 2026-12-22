@@ -43,6 +43,7 @@ const String migraineLoggedHint = 'Tap to view in History';
 /// controller (Lab `updateActiveAttack` semantics).
 class MigraineBlock extends StatelessWidget {
   final MigraineController controller;
+  final bool showIdleStart;
 
   /// Fix 1: tapping the completion line opens that attack's entry
   /// in History; the card wires this to push HistoryScreen with
@@ -54,6 +55,7 @@ class MigraineBlock extends StatelessWidget {
     super.key,
     required this.controller,
     this.onOpenLoggedEntry,
+    this.showIdleStart = true,
   });
 
   @override
@@ -78,6 +80,7 @@ class MigraineBlock extends StatelessWidget {
               _IdleContent(
                 controller: controller,
                 onOpenLoggedEntry: onOpenLoggedEntry,
+                showIdleStart: showIdleStart,
               )
             else
               _ActiveContent(
@@ -95,7 +98,9 @@ class MigraineBlock extends StatelessWidget {
 class _IdleContent extends StatelessWidget {
   final MigraineController controller;
   final ValueChanged<String>? onOpenLoggedEntry;
-  const _IdleContent({required this.controller, this.onOpenLoggedEntry});
+  final bool showIdleStart;
+  const _IdleContent({required this.controller, this.onOpenLoggedEntry,
+    required this.showIdleStart});
 
   @override
   Widget build(BuildContext context) {
@@ -106,44 +111,46 @@ class _IdleContent extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SizedBox(
-          height: 56,
-          child: FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: NotelColors.primary,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
+        if (showIdleStart) ...[
+          SizedBox(
+            height: 56,
+            child: FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: NotelColors.primary,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
               ),
-            ),
-            onPressed: () => unawaited(controller.startAttack()),
-            child: const Text(
-              'Start attack',
-              style: TextStyle(
-                fontSize: 17,
-                fontWeight: FontWeight.bold,
-                color: Colors.white,
+              onPressed: () => unawaited(controller.startAttack()),
+              child: const Text(
+                'Start attack',
+                style: TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.white,
+                ),
               ),
             ),
           ),
-        ),
-        if (controller.startError != null) ...[
+          if (controller.startError != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              controller.startError!,
+              style: TextStyle(
+                fontSize: 13,
+                color: NotelColors.error,
+              ),
+            ),
+          ],
           const SizedBox(height: 8),
           Text(
-            controller.startError!,
+            'One tap. Pressure attaches automatically.',
             style: TextStyle(
-              fontSize: 13,
-              color: NotelColors.error,
+              fontSize: 12,
+              color: NotelColors.textSecondary,
             ),
           ),
         ],
-        const SizedBox(height: 8),
-        Text(
-          'One tap. Pressure attaches automatically.',
-          style: TextStyle(
-            fontSize: 12,
-            color: NotelColors.textSecondary,
-          ),
-        ),
         if (logged != null) ...[
           const SizedBox(height: 12),
           _LoggedCompletionLine(

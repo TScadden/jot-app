@@ -630,6 +630,23 @@ class AuthApiClient {
     // against a non-200 body: a 500 carrying {"error":"invalid
     // token"} is a server blip, not a dead session (native gates
     // the keyword check to successful responses).
+    if (response.statusCode == 429) {
+      // Both the per-minute refresh limiter AND the 15-minute auth
+      // limiter may reject this exchange. Prefer the actual Retry-After;
+      // with no usable header, give the longer limiter time to reset.
+      final raw = response.headers['retry-after']?.trim() ?? '';
+      final seconds = int.tryParse(raw);
+      Duration? retryAfter;
+      if (seconds != null && seconds >= 0) {
+        retryAfter = Duration(seconds: seconds.clamp(1, 86400).toInt());
+      } else if (raw.isNotEmpty) {
+        try {
+          final delay = HttpDate.parse(raw).difference(DateTime.now().toUtc());
+          if (delay > Duration.zero) retryAfter = delay;
+        } catch (_) {}
+      }
+      return RefreshRateLimited(retryAfter ?? const Duration(minutes: 15));
+    }
     if (response.statusCode != 200) {
       return const RefreshTemporaryFailure();
     }
@@ -794,6 +811,13 @@ class RefreshAlreadyRotated extends RefreshResult {
 /// session MUST be preserved — never log the user out on this.
 class RefreshTemporaryFailure extends RefreshResult {
   const RefreshTemporaryFailure();
+}
+
+/// A server-throttled refresh is temporary, not an expired session.
+/// The authenticated transport shares this retry hold across callers.
+class RefreshRateLimited extends RefreshTemporaryFailure {
+  final Duration retryAfter;
+  const RefreshRateLimited(this.retryAfter);
 }
 
 enum LoginFailureKind {

@@ -21,6 +21,16 @@ String buildMigraineTrendsBody(MigraineAttack attack) {
   var durationMin = (endMs - attack.startTimestamp) ~/ 60000;
   if (durationMin < 0) durationMin = 0;
   final durationText = formatElapsedDuration(durationMin);
+  if (attack.isGuided) {
+    final meds = attack.medsTaken.isNotEmpty ? attack.medsTaken
+        : attack.guidedMedsReported ? 'none taken' : 'not logged';
+    final relief = attack.guidedReliefScore == null
+        ? 'Relief not rated.'
+        : 'Relief ${attack.guidedReliefScore}/10.';
+    return 'Migraine attack — $durationText. '
+        'Starting pain ${attack.guidedInitialPain}/10. Meds: $meds. $relief '
+        'Started ${formatAttackTimestamp(attack.startTimestamp)}.';
+  }
   final auraText = attack.auraPhase.toUpperCase() != 'NONE'
       ? 'Aura: ${attack.auraPhase.toLowerCase()}. '
       : '';

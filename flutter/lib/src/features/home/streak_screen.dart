@@ -2165,16 +2165,17 @@ class _StreakScreenState extends State<StreakScreen> {
     // with no distinct visual treatment today (their set only
     // suppresses gem earnings), so they join bars exactly like any
     // counted day. Freeze-covered days keep the
-    // StreakFreezeDayCircle treatment ON the bar.
+    // StreakFreezeDayCircle treatment ON the bar. Today is a distinct
+    // marker, never a second circle painted over a completed-day bar.
+    bool joinsRun(DateTime? day) => day != null && streakDayStr(day) != todayStr &&
+        state.countedDays.contains(streakDayStr(day));
     final runs = <({int start, int len})>[];
     var i = 0;
     while (i < 7) {
       final day = week[i];
-      if (day != null && state.countedDays.contains(streakDayStr(day))) {
+      if (joinsRun(day)) {
         var j = i;
-        while (j < 7 &&
-            week[j] != null &&
-            state.countedDays.contains(streakDayStr(week[j]!))) {
+        while (j < 7 && joinsRun(week[j])) {
           j++;
         }
         runs.add((start: i, len: j - i));
@@ -2199,6 +2200,7 @@ class _StreakScreenState extends State<StreakScreen> {
                     width: run.len * colW - 2,
                     height: 31,
                     child: DecoratedBox(
+                      key: Key('streakRun-${streakDayStr(week[run.start]!)}-${run.len}'),
                       decoration: BoxDecoration(
                         color: bright ? null : _duoBarDark,
                         gradient: bright
@@ -2255,21 +2257,27 @@ class _StreakScreenState extends State<StreakScreen> {
       );
     }
     if (isToday) {
-      return SizedBox(
-        height: 39,
-        child: Center(
-          child: Container(
-            width: 33,
-            height: 33,
-            decoration: const BoxDecoration(
-              shape: BoxShape.circle,
-              color: _duoPrimary,
-            ),
-            child: Center(
-              child: Text('${day.day}', style: _duo(17.5, 900, _duoOnBright)),
+      return Semantics(
+        container: true,
+        label: '${StreakScreen._monthNames[day.month - 1]} ${day.day}, today, ${counted ? "completed" : "not yet completed"}',
+        child: ExcludeSemantics(child: SizedBox(
+          height: 39,
+          child: Center(
+            child: Container(
+              key: Key('streakTodayMarker-$ds'),
+              width: 33,
+              height: 33,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: counted ? _duoPrimary : Colors.transparent,
+                border: counted ? null : Border.all(color: _duoPrimary, width: 1.6),
+              ),
+              child: Center(
+                child: Text('${day.day}', style: _duo(17.5, 900, counted ? _duoOnBright : _duoPrimary)),
+              ),
             ),
           ),
-        ),
+        )),
       );
     }
     return SizedBox(

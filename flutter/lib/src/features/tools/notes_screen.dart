@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
+import 'package:tabs_lab/src/data/offline_sync.dart';
 import 'package:tabs_lab/src/data/text_caps.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
@@ -17,10 +18,9 @@ import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 /// string `"title_||_body_||_timestampMs"`), pushed whole via
 /// `POST /api/sync/profile` (`SyncManager.pushProfileData`).
 ///
-/// - Actions (native parity): add a note (title optional + body,
-///   from the compose card at the top), edit a note (tap a card →
-///   native's edit dialog; the original timestamp is preserved),
-///   delete a note (the card's ✕, immediate like native).
+/// - Actions: search and sort notes, create and edit in a full-screen
+///   editor (original timestamps preserved), and confirm deletion through
+///   the note's options menu. The storage format is unchanged.
 /// - Item parse mirrors native: 3 parts → (title, body, timestamp);
 ///   2 parts → ("New Note", parts[0], parts[1] as timestamp);
 ///   otherwise ("New Note", whole text, no timestamp). Sorted by
@@ -78,9 +78,9 @@ int? parseNoteTimestamp(String raw) {
   final trimmed = raw.trim();
   if (trimmed.isEmpty) return null;
   final asInt = int.tryParse(trimmed);
-  if (asInt != null) return asInt;
+  if (asInt != null) return asInt.abs() <= 8640000000000000 ? asInt : null;
   final asDouble = double.tryParse(trimmed);
-  if (asDouble != null) return asDouble.toInt();
+  if (asDouble != null) return asDouble.isFinite && asDouble.abs() <= 8640000000000000 ? asDouble.toInt() : null;
   return DateTime.tryParse(trimmed)?.millisecondsSinceEpoch;
 }
 
@@ -240,7 +240,9 @@ int? _firstNotesRowIndex(List<dynamic> rows) {
 /// else returns null so the caller aborts instead of touching the
 /// wrong note.
 (int, int)? _locateNote(List<dynamic> rows, NoteEntry note) {
-  if (note.listRowIndex >= 0 && note.listRowIndex < rows.length) {
+  if (note.listRowIndex >= 0 && note.listRowIndex < rows.length &&
+      rows[note.listRowIndex] is Map &&
+      (rows[note.listRowIndex] as Map)['name'] == userNotesListName) {
     final items = _rawRowItems(rows[note.listRowIndex]);
     if (note.itemIndex >= 0 &&
         note.itemIndex < items.length &&
@@ -345,343 +347,449 @@ String formatNoteDate(int timestampMs) {
 /// a mock client; production defaults to a real [TabsBackend].
 class NotesScreen extends StatefulWidget {
   final TabsBackend? backend;
+  final OfflineSyncSnapshot? snapshot;
 
-  const NotesScreen({super.key, this.backend});
+  const NotesScreen({super.key, this.backend, this.snapshot});
 
   @override
   State<NotesScreen> createState() => _NotesScreenState();
 }
 
+typedef _NotesSession = ({String owner, int generation});
+
+enum NotesSaveOutcome { saved, retry, stale, sessionChanged }
+
+enum _NoteSort { newest, oldest, title }
+
 class _NotesScreenState extends State<NotesScreen> {
   late final TabsBackend _backend;
-  final TextEditingController _titleController = TextEditingController();
-  final TextEditingController _bodyController = TextEditingController();
+  final _search = TextEditingController();
   bool _loading = true;
   bool _failed = false;
-  bool _loadFailed = false; // profile itself was null (auth/network)
+  bool _loadFailed = false;
+  bool _syncing = false;
+  bool _readOnly = false;
   bool _writing = false;
+  bool _editorOpen = false;
+  _NotesSession? _notesSession;
   List<dynamic> _rows = const [];
-
-  List<NoteEntry> get _notes => parseUserNotesFromRaw(_rows);
-  bool get _canAdd =>
-      _titleController.text.trim().isNotEmpty ||
-      _bodyController.text.trim().isNotEmpty;
+  _NoteSort _sort = _NoteSort.newest;
 
   @override
   void initState() {
     super.initState();
     _backend = widget.backend ?? TabsBackend();
-    _titleController.addListener(_onComposeChanged);
-    _bodyController.addListener(_onComposeChanged);
     _load();
   }
 
   @override
   void dispose() {
-    _titleController.dispose();
-    _bodyController.dispose();
+    _search.dispose();
     super.dispose();
   }
 
-  void _onComposeChanged() {
-    if (mounted) setState(() {});
-  }
-
   Future<void> _load() async {
+    if (_syncing) return;
     setState(() {
-      _loading = true;
+      _syncing = true;
+      _loading = !_readOnly;
       _failed = false;
       _loadFailed = false;
     });
     try {
-      final profile = await _backend.fetchProfile();
+      final session = await _backend.captureCoachActionSession();
       if (!mounted) return;
-      if (profile == null) {
+      if (session == null) {
+        _discardOldSessionView();
+        return;
+      }
+      // Paint a same-account encrypted snapshot without waiting for the
+      // entire sync pull. It is explicitly read-only until a fresh answer.
+      List<dynamic>? cached;
+      try {
+        cached = await _backend.readNotesSnapshot(
+          owner: session.owner, generation: session.generation,
+          snapshot: widget.snapshot,
+        );
+      } catch (_) {
+        // An unavailable local cache must never prevent the live read.
+      }
+      final ownerAfterCache = await _backend.captureCoachActionSession();
+      if (!mounted) return;
+      if (ownerAfterCache != session) {
+        _discardOldSessionView();
+        return;
+      }
+      if (_notesSession != null && _notesSession != session) {
+        setState(() {
+          _rows = const [];
+          _notesSession = null;
+          _readOnly = false;
+          _loading = true;
+        });
+      }
+      final savedRows = cached;
+      if (savedRows != null) {
+        setState(() {
+          _rows = savedRows;
+          _notesSession = session;
+          _readOnly = true;
+          _loading = false;
+        });
+      }
+      Map<String, dynamic>? profile;
+      List<dynamic>? rows;
+      for (var attempt = 0; attempt < 2; attempt++) {
+        profile = await TabsBackend.forSession(session.generation, _backend.fetchProfile);
+        final current = await _backend.captureCoachActionSession();
+        if (!mounted) return;
+        if (current != session) {
+          _discardOldSessionView();
+          return;
+        }
+        if (profile != null && profile.containsKey('userLists')) {
+          rows = decodeConfirmedUserLists(profile['userLists']);
+        }
+        if (rows != null) break;
+        // Retry once, not an endless network loop. A null pull is not
+        // cached; an invalid blob needs a genuinely fresh response.
+        if (profile != null) _backend.invalidateSyncPull();
+      }
+      final confirmedRows = rows;
+      if (confirmedRows == null) {
         setState(() {
           _loading = false;
-          _loadFailed = true;
+          _loadFailed = !_readOnly;
         });
         return;
       }
-      // Real notes live in the "__user_notes__" pseudo-list(s) of the
-      // userLists blob — never in sync-pull log entries.
       setState(() {
-        _rows = decodeUserNotesRaw(profile['userLists']);
+        _rows = confirmedRows;
+        _notesSession = session;
+        _readOnly = false;
         _loading = false;
       });
+      await _remember(confirmedRows, session);
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _failed = true;
+        _failed = !_readOnly;
       });
+    } finally {
+      if (mounted) setState(() => _syncing = false);
     }
   }
 
-  void _showSaveError() {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        duration: kAppSnackBarDuration,
-        content: Text(
-            'Could not save that change. Check your connection and try again.')));
+  Future<void> _remember(List<dynamic> rows, _NotesSession session) async {
+    try {
+      await _backend.saveNotesSnapshot(rows, owner: session.owner,
+        generation: session.generation, snapshot: widget.snapshot);
+    } catch (_) {
+      // Readability and a confirmed save never depend on disk cache I/O.
+    }
   }
 
-  /// Identity-safe write: re-pull the freshest blob, splice the
-  /// change into it, push the WHOLE blob back. On any failure the
-  /// error is shown and the screen reloads from the server.
-  Future<bool> _mutate(
-      List<dynamic>? Function(List<dynamic> freshRows) splice) async {
-    if (_writing) return false;
+  void _discardOldSessionView() {
+    if (!mounted) return;
+    setState(() {
+      _notesSession = null;
+      _rows = const [];
+      _readOnly = false;
+      _loading = false;
+      _search.clear();
+      _loadFailed = true;
+    });
+  }
+
+  // New, edited and deleted notes all use the same owner/generation fence.
+  // Re-read the raw profile and splice only the intended note.
+  Future<NotesSaveOutcome> _mutate(
+      _NotesSession session,
+      List<dynamic>? Function(List<dynamic> rows) splice) async {
+    if (!mounted) return NotesSaveOutcome.sessionChanged;
+    if (_writing || _readOnly) return NotesSaveOutcome.retry;
     setState(() => _writing = true);
     try {
-      _backend.invalidateSyncPull();
-      final profile = await _backend.fetchProfile();
-      if (profile == null) {
-        _showSaveError();
-        await _load();
-        return false;
+      final current = await _backend.captureCoachActionSession();
+      if (!mounted || current != session || _notesSession != session) {
+        _discardOldSessionView();
+        return NotesSaveOutcome.sessionChanged;
       }
-      final fresh = decodeUserNotesRaw(profile['userLists']);
-      final next = splice(fresh);
-      if (next == null) {
-        _showSaveError();
-        if (mounted) setState(() => _rows = fresh);
-        return false;
-      }
-      final ok = await _backend
-          .postSyncProfile({'userLists': jsonEncode(next)});
-      if (!mounted) return false;
-      if (ok) {
+      final result = await TabsBackend.forSession(session.generation, () async {
         _backend.invalidateSyncPull();
-        setState(() => _rows = next);
-        return true;
+        final profile = await _backend.fetchProfile();
+        final beforeWrite = await _backend.captureCoachActionSession();
+        if (!mounted || beforeWrite != session || _notesSession != session) {
+          return (outcome: NotesSaveOutcome.sessionChanged, rows: null);
+        }
+        if (profile == null || !profile.containsKey('userLists')) {
+          return (outcome: NotesSaveOutcome.retry, rows: null);
+        }
+        final fresh = decodeConfirmedUserLists(profile['userLists']);
+        if (fresh == null) {
+          return (outcome: NotesSaveOutcome.retry, rows: null);
+        }
+        final next = splice(fresh);
+        if (next == null) {
+          return (outcome: NotesSaveOutcome.stale, rows: fresh);
+        }
+        final ok = await _backend
+            .postSyncProfile({'userLists': jsonEncode(next)});
+        return (
+          outcome: ok ? NotesSaveOutcome.saved : NotesSaveOutcome.retry,
+          rows: ok ? next : null
+        );
+      });
+      final latest = await _backend.captureCoachActionSession();
+      if (!mounted || latest != session ||
+          result.outcome == NotesSaveOutcome.sessionChanged) {
+        _discardOldSessionView();
+        return NotesSaveOutcome.sessionChanged;
       }
-      _showSaveError();
-      await _load();
-      return false;
+      final rows = result.rows;
+      if (rows != null) {
+        setState(() => _rows = rows);
+        await _remember(rows, session);
+      }
+      if (result.outcome == NotesSaveOutcome.saved) {
+        _backend.invalidateSyncPull();
+      }
+      return result.outcome;
+    } catch (_) {
+      return NotesSaveOutcome.retry;
     } finally {
       if (mounted) setState(() => _writing = false);
     }
   }
 
-  Future<void> _addNote() async {
-    final title = _titleController.text;
-    final body = _bodyController.text;
-    if (title.trim().isEmpty && body.trim().isEmpty) return;
-    final ok = await _mutate((fresh) => notesWithAddedNote(
-        fresh, title, body, DateTime.now().millisecondsSinceEpoch));
-    if (ok && mounted) {
-      _titleController.clear();
-      _bodyController.clear();
+  Future<_NotesSession?> _verifiedSession() async {
+    final session = _notesSession;
+    final current = await _backend.captureCoachActionSession();
+    if (!mounted) return null;
+    if (session == null || current != session) {
+      _discardOldSessionView();
+      return null;
+    }
+    return session;
+  }
+
+  Future<void> _openEditor(NoteEntry? note) async {
+    if (_editorOpen || _writing || (_readOnly && note == null)) return;
+    _editorOpen = true;
+    try {
+      final session = await _verifiedSession();
+      if (!mounted || session == null) return;
+      final creationTime = DateTime.now().millisecondsSinceEpoch;
+      await Navigator.of(context).push<void>(MaterialPageRoute(
+        builder: (_) => NotesEditorScreen(
+          note: note,
+          readOnly: _readOnly,
+          onSave: (title, body) => _mutate(session, (fresh) => note == null
+              ? notesWithAddedNote(fresh, title, body, creationTime)
+              : notesWithEditedNote(fresh, note, title, body, creationTime)),
+        ),
+      ));
+    } catch (_) {
+      _showError('Could not open this note. Try again.');
+    } finally {
+      _editorOpen = false;
     }
   }
 
-  Future<void> _showEditDialog(NoteEntry note) async {
-    final result = await showDialog<(String, String)>(
-      context: context,
-      builder: (_) => _EditNoteDialog(
-        // Native pre-fills a blank title for legacy notes whose
-        // stored title is the placeholder.
-        initialTitle: note.title == 'New Note' &&
-                note.rawText.split(noteFieldSeparator).length < 3
-            ? ''
-            : note.title,
-        initialBody: note.text,
-      ),
-    );
-    if (result == null || !mounted) return;
-    await _mutate((fresh) => notesWithEditedNote(fresh, note, result.$1,
-        result.$2, DateTime.now().millisecondsSinceEpoch));
+  void _showError(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      duration: kAppSnackBarDuration, content: Text(message),
+    ));
+  }
+
+  Future<void> _confirmDelete(NoteEntry note) async {
+    if (_writing || _editorOpen || _readOnly) return;
+    _editorOpen = true;
+    try {
+      final session = await _verifiedSession();
+      if (!mounted || session == null) return;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Delete note?'),
+          content: const Text('This will permanently remove this note.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context, false),
+                child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(context, true),
+                style: FilledButton.styleFrom(backgroundColor: NotelColors.error),
+                child: const Text('Delete')),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+      final result = await _mutate(session, (fresh) => notesWithoutNote(fresh, note));
+      if (result == NotesSaveOutcome.retry) {
+        _showError('Could not delete this note. Try again.');
+      } else if (result == NotesSaveOutcome.stale) {
+        _showError('This note changed or was removed elsewhere.');
+      }
+    } catch (_) {
+      _showError('Could not delete this note. Try again.');
+    } finally {
+      _editorOpen = false;
+    }
+  }
+
+  List<NoteEntry> _filteredNotes(List<NoteEntry> notes) {
+    final query = _search.text.trim().toLowerCase();
+    final filtered = notes.where((note) =>
+      note.title.toLowerCase().contains(query) ||
+      note.text.toLowerCase().contains(query)).toList();
+    switch (_sort) {
+      case _NoteSort.newest:
+        break;
+      case _NoteSort.oldest:
+        filtered.sort((a, b) {
+          if (a.timestampMs == null || b.timestampMs == null) {
+            return _noteSortCompare(a, b);
+          }
+          return -_noteSortCompare(a, b);
+        });
+      case _NoteSort.title:
+        filtered.sort((a, b) {
+          final title = a.title.toLowerCase().compareTo(b.title.toLowerCase());
+          return title != 0 ? title : _noteSortCompare(a, b);
+        });
+    }
+    return filtered;
   }
 
   @override
   Widget build(BuildContext context) {
+    final available = !_loading && !_failed && !_loadFailed && !_readOnly && _notesSession != null;
     return Scaffold(
       backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
         backgroundColor: NotelColors.palette.background,
         elevation: 0,
         leading: IconButton(
-          icon: Icon(
-            Icons.arrow_back,
-            color: NotelColors.textPrimary,
-            semanticLabel: 'Back',
-          ),
+          icon: Icon(Icons.arrow_back, color: NotelColors.textPrimary,
+              semanticLabel: 'Back'),
           onPressed: () => Navigator.of(context).pop(),
         ),
-        title: Text(
-          'Notes',
-          style: TextStyle(
-            fontSize: 20,
-            fontWeight: FontWeight.bold,
-            color: NotelColors.textPrimary,
-          ),
-        ),
+        title: Text('Notes', style: TextStyle(fontSize: 22,
+            fontWeight: FontWeight.bold, color: NotelColors.textPrimary)),
       ),
+      floatingActionButton: available ? FloatingActionButton.extended(
+        onPressed: _writing ? null : () => _openEditor(null),
+        backgroundColor: NotelColors.primary,
+        foregroundColor: const Color(0xFF101014),
+        icon: const Icon(Icons.add),
+        label: const Text('New note', style: TextStyle(
+            fontWeight: FontWeight.bold, fontSize: 16)),
+      ) : null,
       body: _buildBody(),
     );
   }
 
   Widget _buildBody() {
     if (_loading) {
-      return const SkeletonGroup(
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(16, 16, 16, 110),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SkeletonBox(height: 120, radius: 16),
-              SizedBox(height: 16),
-              SkeletonBox(height: 84, radius: 16),
-              SizedBox(height: 16),
-              SkeletonBox(height: 84, radius: 16),
-            ],
-          ),
-        ),
-      );
+      return const SkeletonGroup(child: Padding(
+        padding: EdgeInsets.fromLTRB(16, 16, 16, 110),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          SkeletonBox(height: 56, radius: 22),
+          SizedBox(height: 20),
+          SkeletonBox(height: 124, radius: 18),
+          SizedBox(height: 12),
+          SkeletonBox(height: 124, radius: 18),
+        ]),
+      ));
     }
-    if (_failed || _loadFailed) {
-      return _failureState();
-    }
-    final notes = _notes;
-    return Column(
-      children: [
+    if (_failed || _loadFailed) return _failureState();
+    final all = parseUserNotesFromRaw(_rows);
+    final notes = _filteredNotes(all);
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      if (_readOnly)
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-          child: _composeCard(),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+          child: Row(children: [
+            Expanded(child: Text(_syncing ? 'Syncing notes… Showing last synced notes.' :
+                'Showing last synced notes. Reconnect to edit.',
+                style: TextStyle(color: NotelColors.textSecondary, fontSize: 13))),
+            if (!_syncing) TextButton(onPressed: _load, child: const Text('Retry')),
+          ]),
         ),
-        const SizedBox(height: 20),
-        Expanded(
-          child: notes.isEmpty
-              ? Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text('📝', style: TextStyle(fontSize: 48)),
-                      SizedBox(height: 16),
-                      Text(
-                        'No notes yet',
-                        style: TextStyle(
-                          color: NotelColors.textPrimary,
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      SizedBox(height: 8),
-                      Text(
-                        'Write your first note above',
-                        style: TextStyle(
-                          color: NotelColors.textSecondary,
-                          fontSize: 13,
-                          height: 1.5,
-                        ),
-                        textAlign: TextAlign.center,
-                      ),
-                    ],
-                  ),
-                )
-              : ListView.separated(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 110),
-                  itemCount: notes.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 10),
-                  itemBuilder: (context, i) => _noteCard(notes[i]),
-                ),
-        ),
-      ],
-    );
-  }
-
-  /// Native compose card: optional title, body, round add button
-  /// (enabled when either field has text, exactly like native).
-  Widget _composeCard() {
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(18),
-        color: NotelColors.surfaceHigh.withValues(alpha: 0.05),
-        border: Border.all(color: NotelColors.legacyDarkHairlineFaint),
-      ),
-      child: Column(
-        children: [
-          TextField(
-            controller: _titleController,
-            enabled: !_writing,
-            textCapitalization: TextCapitalization.words,
-            // GAP-9 (Juno §1d): note title cap 200, label
-            // counter rules (CapCounter under the body field
-            // carries both fields' counters).
-            maxLength: TextCaps.noteTitle,
-            inputFormatters: [
-              LengthLimitingTextInputFormatter(TextCaps.noteTitle),
-            ],
-            style: TextStyle(
-                color: NotelColors.textPrimary, fontSize: 14),
-            decoration: InputDecoration(
-              hintText: 'Title (optional)...',
-              hintStyle:
-                  TextStyle(color: NotelColors.textSecondary, fontSize: 14),
-              border: InputBorder.none,
-              contentPadding:
-                  EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              counterText: '',
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 18),
+        child: TextField(
+          controller: _search,
+          onChanged: (_) => setState(() {}),
+          textInputAction: TextInputAction.search,
+          decoration: InputDecoration(
+            prefixIcon: const Icon(Icons.search),
+            suffixIcon: _search.text.isEmpty ? null : IconButton(
+              tooltip: 'Clear search',
+              onPressed: () => setState(_search.clear),
+              icon: const Icon(Icons.close),
             ),
+            hintText: 'Search notes',
+            filled: true,
+            fillColor: NotelColors.surface,
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(22),
+              borderSide: BorderSide(color: NotelColors.legacyDarkHairlineFaint)),
+            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(22),
+              borderSide: BorderSide(color: NotelColors.legacyDarkHairlineFaint)),
           ),
-          CapCounter(
-            controller: _titleController,
-            cap: TextCaps.noteTitle,
-            labelStyle: true,
-          ),
-          const SizedBox(height: 6),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _bodyController,
-                  enabled: !_writing,
-                  textCapitalization: TextCapitalization.sentences,
-                  maxLines: 4,
-                  // GAP-9 (Juno §1c3): note body cap 10,000,
-                  // prose counter rules.
-                  maxLength: TextCaps.noteBody,
-                  inputFormatters: [
-                    LengthLimitingTextInputFormatter(TextCaps.noteBody),
-                  ],
-                  style: TextStyle(
-                      color: NotelColors.textPrimary, fontSize: 14),
-                  decoration: InputDecoration(
-                    hintText: 'Write a note...',
-                    hintStyle: TextStyle(
-                        color: NotelColors.textSecondary, fontSize: 14),
-                    border: InputBorder.none,
-                    contentPadding:
-                        EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    counterText: '',
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              FilledButton(
-                onPressed: (_canAdd && !_writing) ? _addNote : null,
-                style: FilledButton.styleFrom(
-                  backgroundColor: NotelColors.primary,
-                  disabledBackgroundColor:
-                      NotelColors.surfaceHigh.withValues(alpha: 0.3),
-                  shape: const CircleBorder(),
-                  padding: const EdgeInsets.all(11),
-                ),
-                child: const Icon(Icons.add,
-                    size: 20, semanticLabel: 'Add Note'),
-              ),
-            ],
-          ),
-          CapCounter(
-            controller: _bodyController,
-            cap: TextCaps.noteBody,
-          ),
-        ],
+        ),
       ),
-    );
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 18),
+        child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+          Expanded(child: Text('${notes.length} ${notes.length == 1 ? "NOTE" : "NOTES"}',
+            style: TextStyle(color: NotelColors.textSecondary, fontWeight: FontWeight.w700,
+                fontSize: 12, letterSpacing: 1.4))),
+          PopupMenuButton<_NoteSort>(
+            tooltip: 'Sort notes',
+            onSelected: (sort) => setState(() => _sort = sort),
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: _NoteSort.newest, child: Text('Newest')),
+              PopupMenuItem(value: _NoteSort.oldest, child: Text('Oldest')),
+              PopupMenuItem(value: _NoteSort.title, child: Text('Title A–Z')),
+            ],
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Text(switch (_sort) {
+                _NoteSort.newest => 'Newest',
+                _NoteSort.oldest => 'Oldest',
+                _NoteSort.title => 'Title A–Z',
+              }, style: TextStyle(color: NotelColors.textSecondary, fontSize: 13)),
+              const SizedBox(width: 6),
+              Icon(Icons.keyboard_arrow_down, size: 18, color: NotelColors.textSecondary),
+            ]),
+          ),
+        ]),
+      ),
+      const SizedBox(height: 12),
+      Expanded(child: notes.isEmpty
+        ? Center(child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Icon(Icons.description_outlined, size: 48, color: NotelColors.textSecondary),
+              const SizedBox(height: 16),
+              Text(all.isEmpty ? (_readOnly ? 'No notes in last sync' : 'No notes yet') : 'No matching notes',
+                  style: TextStyle(color: NotelColors.textPrimary,
+                      fontSize: 18, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 8),
+              Text(all.isEmpty ? (_readOnly ? 'Reconnect to load your latest notes.' : 'Tap New note to write your first note.') : 'Try a different search.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: NotelColors.textSecondary)),
+            ]),
+          ))
+        : ListView.separated(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 95),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            itemCount: notes.length,
+            separatorBuilder: (_, _) => const SizedBox(height: 12),
+            itemBuilder: (_, i) => _noteCard(notes[i]),
+          )),
+    ]);
   }
 
   Widget _failureState() {
@@ -703,7 +811,7 @@ class _NotesScreenState extends State<NotesScreen> {
             ),
             const SizedBox(height: 8),
             Text(
-              'Check your connection and try again.',
+              'Tabs couldn’t retrieve your notes. Try again to reconnect; saved notes have not been changed.',
               style: TextStyle(
                 color: NotelColors.textSecondary,
                 fontSize: 13,
@@ -724,181 +832,225 @@ class _NotesScreenState extends State<NotesScreen> {
     );
   }
 
+
   Widget _noteCard(NoteEntry note) {
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(14),
-        color: NotelColors.surfaceHigh.withValues(alpha: 0.08),
-        border: Border.all(
-          color: NotelColors.legacyDarkHairlineFaint,
+    return InkWell(
+      onTap: _writing ? null : () => _openEditor(note),
+      borderRadius: BorderRadius.circular(18),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(16, 16, 8, 16),
+        decoration: BoxDecoration(
+          color: NotelColors.surface,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: NotelColors.legacyDarkHairlineFaint),
         ),
-      ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: _writing ? null : () => _showEditDialog(note),
-        child: Padding(
-          padding:
-              const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      note.title,
-                      style: const TextStyle(
-                        color: NotelColors.primary,
-                        fontSize: 14,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      note.text,
-                      style: TextStyle(
-                        color: NotelColors.textPrimary,
-                        fontSize: 13,
-                        height: 18 / 13,
-                      ),
-                    ),
-                    if (note.timestampMs != null) ...[
-                      const SizedBox(height: 6),
-                      Text(
-                        formatNoteDate(note.timestampMs!),
-                        style: TextStyle(
-                          color: NotelColors.textSecondary
-                              .withValues(alpha: 0.6),
-                          fontSize: 11,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              IconButton(
-                icon: Icon(Icons.close,
-                    size: 14,
-                    color:
-                        NotelColors.textSecondary.withValues(alpha: 0.4),
-                    semanticLabel: 'Delete Note'),
-                constraints:
-                    const BoxConstraints(minWidth: 28, minHeight: 28),
-                padding: EdgeInsets.zero,
-                onPressed: _writing
-                    ? null
-                    : () => _mutate(
-                        (fresh) => notesWithoutNote(fresh, note)),
-              ),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Container(width: 36, height: 36,
+            decoration: BoxDecoration(color: NotelColors.primary.withValues(alpha: .14),
+                borderRadius: BorderRadius.circular(12)),
+            child: const Icon(Icons.description_outlined,
+                color: NotelColors.primary, size: 20)),
+          const SizedBox(width: 12),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(note.title, style: TextStyle(color: NotelColors.textPrimary,
+                fontSize: 16, fontWeight: FontWeight.w700),
+              maxLines: 2, overflow: TextOverflow.ellipsis),
+            if (note.text.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(note.text, style: TextStyle(color: NotelColors.textSecondary,
+                fontSize: 14, height: 1.42), maxLines: 2, overflow: TextOverflow.ellipsis),
+            ],
+            if (note.timestampMs != null) ...[
+              const SizedBox(height: 12),
+              Text(formatNoteDate(note.timestampMs!), style: TextStyle(
+                  color: NotelColors.textSecondary, fontSize: 11)),
+            ],
+          ])),
+          if (!_readOnly) PopupMenuButton<String>(
+            enabled: !_writing,
+            tooltip: 'Note options',
+            icon: Icon(Icons.more_vert, color: NotelColors.textSecondary, size: 20),
+            onSelected: (action) {
+              if (action == 'edit') {
+                _openEditor(note);
+              } else if (action == 'delete') {
+                _confirmDelete(note);
+              }
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'edit', child: Text('Edit')),
+              PopupMenuItem(value: 'delete', child: Text('Delete')),
             ],
           ),
-        ),
+        ]),
       ),
     );
   }
 }
 
-/// Native "Edit Note" dialog: title + body fields, Save/Cancel.
-class _EditNoteDialog extends StatefulWidget {
-  final String initialTitle;
-  final String initialBody;
-
-  const _EditNoteDialog({
-    required this.initialTitle,
-    required this.initialBody,
-  });
+/// Full-screen editor. Private draft is never sent until Save is pressed.
+class NotesEditorScreen extends StatefulWidget {
+  final NoteEntry? note;
+  final Future<NotesSaveOutcome> Function(String title, String body) onSave;
+  final bool readOnly;
+  const NotesEditorScreen({super.key, required this.note, required this.onSave, this.readOnly = false});
 
   @override
-  State<_EditNoteDialog> createState() => _EditNoteDialogState();
+  State<NotesEditorScreen> createState() => _NotesEditorScreenState();
 }
 
-class _EditNoteDialogState extends State<_EditNoteDialog> {
-  late final TextEditingController _titleController;
-  late final TextEditingController _bodyController;
+class _NotesEditorScreenState extends State<NotesEditorScreen> {
+  late final String _initialTitle = widget.note == null ||
+      (widget.note!.title == 'New Note' &&
+          widget.note!.rawText.split(noteFieldSeparator).length < 3)
+      ? '' : widget.note!.title;
+  late final String _initialBody = widget.note?.text ?? '';
+  late final _title = TextEditingController(text: _initialTitle);
+  late final _body = TextEditingController(text: _initialBody);
+  bool _saving = false;
+  bool _allowPop = false;
+  bool _confirming = false;
+  String? _error;
 
-  @override
-  void initState() {
-    super.initState();
-    _titleController = TextEditingController(text: widget.initialTitle);
-    _bodyController = TextEditingController(text: widget.initialBody);
-  }
+  bool get _dirty => _title.text != _initialTitle || _body.text != _initialBody;
+  bool get _canSave => !widget.readOnly && !_saving &&
+    (_title.text.trim().isNotEmpty || _body.text.trim().isNotEmpty);
 
   @override
   void dispose() {
-    _titleController.dispose();
-    _bodyController.dispose();
+    _title.dispose();
+    _body.dispose();
     super.dispose();
+  }
+
+  void _exit() {
+    if (!mounted) return;
+    setState(() => _allowPop = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) Navigator.of(context).pop();
+    });
+  }
+
+  Future<void> _back() async {
+    if (_saving || _confirming) return;
+    if (!_dirty) {
+      _exit();
+      return;
+    }
+    _confirming = true;
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Discard changes?'),
+        content: const Text('Your unsaved changes will be lost.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false),
+              child: const Text('Keep editing')),
+          TextButton(onPressed: () => Navigator.pop(context, true),
+              child: const Text('Discard')),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    _confirming = false;
+    if (discard == true) _exit();
+  }
+
+  Future<void> _save() async {
+    if (!_canSave) return;
+    if (_title.text.contains(noteFieldSeparator) ||
+        _body.text.contains(noteFieldSeparator)) {
+      setState(() => _error = 'This note contains an unsupported character sequence. Remove _||_ and try again.');
+      return;
+    }
+    setState(() { _saving = true; _error = null; });
+    NotesSaveOutcome outcome;
+    try {
+      outcome = await widget.onSave(_title.text, _body.text);
+    } catch (_) {
+      outcome = NotesSaveOutcome.retry;
+    }
+    if (!mounted) return;
+    if (outcome == NotesSaveOutcome.saved ||
+        outcome == NotesSaveOutcome.sessionChanged) {
+      _exit();
+      return;
+    }
+    setState(() {
+      _saving = false;
+      _error = outcome == NotesSaveOutcome.stale
+          ? 'This note changed or was removed elsewhere. Your edits are still here to copy.'
+          : 'Could not save this note. Your edits are still here. Try again.';
+    });
   }
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      backgroundColor: NotelColors.surface,
-      title: Text('Edit Note',
-          style: TextStyle(
-              color: NotelColors.textPrimary,
-              fontWeight: FontWeight.bold)),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          TextField(
-            controller: _titleController,
-            textCapitalization: TextCapitalization.words,
-            // GAP-9 (Juno §1d): note title cap 200.
-            maxLength: TextCaps.noteTitle,
-            inputFormatters: [
-              LengthLimitingTextInputFormatter(TextCaps.noteTitle),
-            ],
-            style: TextStyle(color: NotelColors.textPrimary),
-            decoration: InputDecoration(
-              hintText: 'Title (optional)...',
-              hintStyle: TextStyle(color: NotelColors.textSecondary),
-              counterText: '',
-            ),
-          ),
-          CapCounter(
-            controller: _titleController,
-            cap: TextCaps.noteTitle,
-            labelStyle: true,
-          ),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _bodyController,
-            textCapitalization: TextCapitalization.sentences,
-            maxLines: 6,
-            // GAP-9 (Juno §1c3): note body cap 10,000.
-            maxLength: TextCaps.noteBody,
-            inputFormatters: [
-              LengthLimitingTextInputFormatter(TextCaps.noteBody),
-            ],
-            style: TextStyle(color: NotelColors.textPrimary),
-            decoration: InputDecoration(
-              hintText: 'Note content...',
-              hintStyle: TextStyle(color: NotelColors.textSecondary),
-              counterText: '',
-            ),
-          ),
-          CapCounter(
-            controller: _bodyController,
-            cap: TextCaps.noteBody,
-          ),
-        ],
+    return PopScope<void>(
+      canPop: _allowPop,
+      onPopInvokedWithResult: (didPop, _) { if (!didPop) _back(); },
+      child: Scaffold(
+        backgroundColor: NotelColors.palette.background,
+        appBar: AppBar(
+          backgroundColor: NotelColors.palette.background,
+          elevation: 0,
+          leading: IconButton(onPressed: _saving ? null : _back,
+            tooltip: 'Back', icon: const Icon(Icons.arrow_back)),
+          title: Text(widget.readOnly ? 'View note' : widget.note == null ? 'New note' : 'Edit note',
+            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 20)),
+          actions: [if (!widget.readOnly) Padding(padding: const EdgeInsets.only(right: 16),
+            child: FilledButton(onPressed: _canSave ? _save : null,
+              child: Text(_saving ? 'Saving…' : 'Save',
+                style: const TextStyle(fontWeight: FontWeight.bold))))],
+        ),
+        body: SafeArea(child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 22, 20, 12),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            if (widget.note?.timestampMs != null)
+              Text('Created ${formatNoteDate(widget.note!.timestampMs!)}',
+                style: TextStyle(color: NotelColors.textSecondary, fontSize: 12)),
+            const SizedBox(height: 14),
+            Expanded(child: ListView(children: [
+              TextField(
+                controller: _title, enabled: !_saving, readOnly: widget.readOnly,
+                onChanged: (_) => setState(() {}),
+                textCapitalization: TextCapitalization.words,
+                minLines: 1, maxLines: 3,
+                maxLength: TextCaps.noteTitle,
+                inputFormatters: [LengthLimitingTextInputFormatter(TextCaps.noteTitle)],
+                style: TextStyle(color: NotelColors.textPrimary, fontSize: 27,
+                  fontWeight: FontWeight.bold, height: 1.24),
+                decoration: const InputDecoration(hintText: 'Title (optional)',
+                  border: InputBorder.none, contentPadding: EdgeInsets.zero, counterText: ''),
+              ),
+              if (!widget.readOnly) CapCounter(controller: _title, cap: TextCaps.noteTitle, labelStyle: true),
+              const SizedBox(height: 12),
+              Divider(color: NotelColors.legacyDarkHairlineFaint),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _body, enabled: !_saving, readOnly: widget.readOnly,
+                onChanged: (_) => setState(() {}),
+                textCapitalization: TextCapitalization.sentences,
+                minLines: 8, maxLines: null,
+                maxLength: TextCaps.noteBody,
+                inputFormatters: [LengthLimitingTextInputFormatter(TextCaps.noteBody)],
+                style: TextStyle(color: NotelColors.textPrimary, fontSize: 17, height: 1.6),
+                decoration: const InputDecoration(hintText: 'Write a note…',
+                  border: InputBorder.none, contentPadding: EdgeInsets.zero, counterText: ''),
+              ),
+              if (_error != null)
+                Semantics(liveRegion: true, child: Text(_error!,
+                  style: TextStyle(color: NotelColors.error))),
+            ])),
+            Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+              Text('Personal note', style: TextStyle(
+                  color: NotelColors.textSecondary, fontSize: 12)),
+              if (!widget.readOnly && _body.text.length >= TextCaps.noteBody * .9)
+                CapCounter(controller: _body, cap: TextCaps.noteBody),
+            ]),
+          ]),
+        )),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: Text('Cancel',
-              style: TextStyle(color: NotelColors.textSecondary)),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.of(context)
-              .pop((_titleController.text, _bodyController.text)),
-          style: FilledButton.styleFrom(
-              backgroundColor: NotelColors.primary),
-          child: const Text('Save'),
-        ),
-      ],
     );
   }
 }

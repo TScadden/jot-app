@@ -1,0 +1,21 @@
+name: Verify offline first paint, completed-task streak and calendar marker (no release)
+on:
+  push:
+    branches: [rusty/offline-first-paint-streak-calendar]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze
+      - run: flutter test test/offline_first_paint_regression_test.dart test/r19c_instant_render_test.dart test/home_data_cache_test.dart test/health_data_test.dart test/home_first_paint_test.dart test/daily_summary_full_screen_test.dart test/offline_streak_test.dart test/celebration_delay_repro_test.dart test/celebration_delay_grants_test.dart test/celebration_present_repro_test.dart test/summary_completeness_test.dart test/streak_p0_acceptance_test.dart test/midnight_grace_c2_guard_test.dart test/daily_summary_race_test.dart test/today_summary_c07_med_outbox_test.dart test/home_rings_reload_test.dart test/streak_upgrade_ui_test.dart test/widget_sync_r52_test.dart test/widget_sync_r59_test.dart --reporter expanded

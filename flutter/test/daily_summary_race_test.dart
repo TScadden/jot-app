@@ -7,6 +7,8 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/log_entry_outbox.dart';
+import 'package:tabs_lab/src/data/migraine_controller.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
@@ -273,6 +275,16 @@ Future<void> until(bool Function() condition, {String? reason}) async {
 }
 
 void main() {
+  setUp(() {
+    final disk = <String, String>{};
+    LogEntryOutbox.instance
+      ..debugReset()
+      ..debugSetStore(
+        read: (key) async => disk[key],
+        write: (key, value) async { disk[key] = value; },
+        delete: (key) async { disk.remove(key); },
+      );
+  });
   setUp(TabsBackend.debugResetSharedCaches);
   setUp(() {
     final mem = <String, String>{};
@@ -441,15 +453,48 @@ void main() {
     expect(matches, hasLength(1));
   });
 
-  // ── Card level: the reconciling reload is coalesced ──────────
-  //
-  // Pre-fix, every link of the card's action chain ran its write
-  // PLUS a full reconciling reload (a whole sync pull each), so a
-  // burst of N taps paid 2N pulls and the last tap's visible state
-  // waited on the sum of every cycle — the founder's "delayed
-  // logging". Post-fix the writes stay serialized but the reload
-  // runs once, when the chain drains: N write fetches + 1 reload.
+  test('plan does not count a stage before its storage receipt', () async {
+    const owner = 'synthetic@example.invalid';
+    final writing = Completer<void>();
+    final release = Completer<void>();
+    var failWrite = false;
+    final disk = <String, String>{};
+    final queue = LogEntryOutbox.instance;
+    queue.debugSetStore(
+      read: (key) async => disk[key],
+      write: (key, value) async {
+        if (failWrite) {
+          writing.complete();
+          await release.future;
+          throw StateError('synthetic write failure');
+        }
+        disk[key] = value;
+      },
+      delete: (key) async { disk.remove(key); },
+    );
+    await queue.load(ownerEmail: owner);
+    failWrite = true;
+    final staged = queue.stage(
+      QuickLogEntry(
+        id: 'test-med-entry', categoryId: '8', body: 'Took Synthetic A',
+        chips: '[]', manualText: '', timestamp: DateTime.now().millisecondsSinceEpoch,
+      ),
+      serverKnown: false, ownerEmail: owner, requireOwnerMatch: true,
+    );
+    await writing.future;
+    var readFinished = false;
+    final projected = queue.durableEntriesForOwner(owner).then((entries) {
+      readFinished = true;
+      return entries;
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(readFinished, isFalse);
+    release.complete();
+    expect(await staged, isFalse);
+    expect(await projected, isEmpty);
+  });
 
+  // Card-level test: a slow network must not own the check-off receipt.
   group('card reload coalescing', () {
     /// Three Daily meds, instant responses, pull-counting server
     /// (the today_plan_instant_tap_test.dart StallServer shape,
@@ -567,28 +612,33 @@ void main() {
     }
 
     testWidgets(
-        'a three-tap burst pays 3 write fetches + ONE drain reload '
-        '(4 pulls), not a reload per tap', (tester) async {
+        'rapid medication taps are durable before POST and remount', (tester) async {
       final server = cardServer();
       final session = FakeSessionStore()
         ..token = 'tok'
         ..email = 'a@x.com';
-      await tester.pumpWidget(
+      final backend = TabsBackend(client: server.client, sessionStore: session);
+      final cache = cacheWith(MemoryStore());
+      // MainShell owns this for the app lifetime, not one card mount.
+      final migraine = MigraineController.production(backend: backend);
+      addTearDown(migraine.dispose);
+      Future<void> mount() => tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
             body: SingleChildScrollView(
               child: TodaySummaryCard(
-                backend: TabsBackend(
-                    client: server.client, sessionStore: session),
+                backend: backend,
                 healthConnectService: FakeSummaryHc(),
                 planStore: planStoreWith(MemoryStore()),
-                summaryCache: cacheWith(MemoryStore()),
+                summaryCache: cache,
                 sessionStore: session,
+                migraineController: migraine,
               ),
             ),
           ),
         ),
       );
+      await mount();
       await tester.pumpAndSettle();
       await tester.tap(find.text('Today Summary'));
       await tester.pumpAndSettle();
@@ -611,7 +661,28 @@ void main() {
       expect(server.serverEntries, isEmpty,
           reason: 'the first POST is still parked on the gate');
 
-      // Release the network and let the background chain drain.
+      expect(LogEntryOutbox.instance.records, hasLength(3),
+          reason: 'all taps staged while POST is blocked');
+      final stagedIds = LogEntryOutbox.instance.records
+          .map((record) => record.entry.id).toSet();
+      expect(stagedIds, hasLength(3));
+
+      // Leaving Home disposes the old card and its sheet. The new
+      // card must project all staged rows, not the stale server pull.
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('dailySummaryFullList')), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      await mount();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Today Summary'));
+      await tester.pumpAndSettle();
+      expect(find.text('3/3'), findsOneWidget);
+      expect(find.byTooltip('Take Medication'), findsNothing);
+      expect(server.serverEntries, isEmpty);
+
+      // Release the network and verify all original ids confirm once.
       gate.complete();
       server.setPostGate(null);
       await bridgeRealAsync(tester);
@@ -627,11 +698,9 @@ void main() {
         'Took Pyridostigmine 60 mg',
         'Took Midodrine 10 mg',
       });
-      // The delay fix, counted: one pull per write fetch plus a
-      // single reconciling reload at chain drain. (Pre-fix this
-      // burst paid 6 — a full reload after every link.)
-      expect(server.pulls(), 4,
-          reason: 'expected 3 write fetches + 1 coalesced reload');
+      expect(server.serverEntries.map((entry) => entry['id']).toSet(), stagedIds);
+      expect(server.pulls(), lessThanOrEqualTo(4),
+          reason: 'no fetch-per-write burst');
       expect(tester.takeException(), isNull);
     });
   });

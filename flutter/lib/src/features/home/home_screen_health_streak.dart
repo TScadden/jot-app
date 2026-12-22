@@ -121,7 +121,7 @@ extension _HomeHealthStreak on _HomeScreenState {
           iosHealthState != _iosHealthState;
       if (vitalsChanged || statusChangedEarly) {
         _update(() {
-          _vitals = vitals;
+          _vitals = HomeDataCache.instance.snapshot.vitals ?? vitals;
           _iosHealthState = iosHealthState;
           _hcStatus = status;
           _hcStaleGrant = staleGrant;
@@ -187,7 +187,7 @@ extension _HomeHealthStreak on _HomeScreenState {
         iosHealthState != _iosHealthState;
     if (changed || statusChanged) {
       _update(() {
-        _vitals = vitals;
+        _vitals = HomeDataCache.instance.snapshot.vitals ?? vitals;
         _iosHealthState = iosHealthState;
         // C-02a — on a failed streak pull the seeded pills stand.
         // Bug 3 — and once the settlement has landed, the settled

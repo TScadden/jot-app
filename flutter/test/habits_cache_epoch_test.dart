@@ -89,6 +89,20 @@ void main() {
     expect(cached!.single.logs, [_Harness.date]);
   });
 
+  test('late pre-write display read never replaces a newer habit state', () async {
+    final h = _Harness('tok-habits-display-epoch');
+    final backend = h.make();
+    final first = backend.fetchHabitsDisplayFresh();
+    await h.getStarted.future;
+    expect(await backend.logHabit(habitId: 'h1', date: _Harness.date,
+        completed: true), isTrue);
+    h.releaseGet();
+    expect(await first, isNull);
+    final fresh = await backend.fetchHabitsDisplayFresh();
+    expect(fresh!.single.logs, [_Harness.date]);
+    expect(h.counts['/api/habits'], 2);
+  });
+
   test('(c) a FAILED logHabit does not invalidate: the in-flight '
       'fetch still stamps and serves from cache', () async {
     final h = _Harness('tok-habits-epoch-c', logStatus: 500);

@@ -510,7 +510,9 @@ void main() {
 
     test('loadTodayVitals combines HC vitals with the backend log count',
         () async {
-      final store = FakeSessionStore()..token = 'tok';
+      final store = FakeSessionStore()
+        ..token = 'tok'
+        ..email = 'vitals-connected@example.test';
       final now = DateTime.now();
       final todayStart =
           DateTime(now.year, now.month, now.day, 8).millisecondsSinceEpoch;
@@ -535,10 +537,13 @@ void main() {
       expect(vitals.activeCalories, 250);
       expect(vitals.sleepMinutes, 480);
       expect(vitals.logCountToday, 1);
+      expect(vitals.logCountKnown, isTrue);
     });
 
     test('not connected → biometrics null, log count still real', () async {
-      final store = FakeSessionStore()..token = 'tok';
+      final store = FakeSessionStore()
+        ..token = 'tok'
+        ..email = 'vitals-disconnected@example.test';
       final now = DateTime.now();
       final todayStart =
           DateTime(now.year, now.month, now.day, 8).millisecondsSinceEpoch;
@@ -555,10 +560,13 @@ void main() {
       expect(vitals.activeCalories, isNull);
       expect(vitals.sleepMinutes, isNull);
       expect(vitals.logCountToday, 1);
+      expect(vitals.logCountKnown, isTrue);
     });
 
     test('channel failures → nulls/zeros, never throws', () async {
-      final store = FakeSessionStore()..token = 'tok';
+      final store = FakeSessionStore()
+        ..token = 'tok'
+        ..email = 'vitals-failure@example.test';
       final repo = repoWith(
         channelHandler: (_) async =>
             throw PlatformException(code: 'READ_FAILED'),
@@ -573,6 +581,7 @@ void main() {
       expect(vitals.activeCalories, isNull);
       expect(vitals.sleepMinutes, isNull);
       expect(vitals.logCountToday, 0);
+      expect(vitals.logCountKnown, isFalse);
 
       final streak = await repo.loadStreak();
       // C-02a — a failed pull reports the failure, so callers can
@@ -580,6 +589,24 @@ void main() {
       expect(streak.succeeded, isFalse);
       expect(streak.current, isNull);
       expect(streak.best, isNull);
+    });
+
+    test('token without an account owner never reads or confirms logs', () async {
+      var requests = 0;
+      final store = FakeSessionStore()..token = 'tok';
+      final repo = repoWith(
+        channelHandler: okChannel(),
+        httpClient: MockClient((_) async {
+          requests++;
+          return http.Response('{"entries":[],"profile":{}}', 200);
+        }),
+        sessionStore: store,
+      );
+
+      final vitals = await repo.loadTodayVitals(
+          snapshot: fakeHcSnapshot(granted: const {}, persistedConnected: false));
+      expect(vitals.logCountKnown, isFalse);
+      expect(requests, 0);
     });
 
     test('loadSnapshot sleep → real avg text from mocked channel', () async {

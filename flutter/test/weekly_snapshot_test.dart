@@ -14,8 +14,8 @@ void main() {
     // answers every other suite gets from injected fakes, and let
     // the loads complete under the widget-test fake-async zone
     // (the real secure-storage plugin performs genuine IO whose
-    // completion pumpAndSettle never flushes). All assertions below
-    // are unchanged from the original contract.
+    // completion pumpAndSettle never flushes). Without an authenticated
+    // plan response, the collapsed card must show an unknown state.
     setUp(() {
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -40,9 +40,9 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Today Summary'), findsOneWidget);
-      // Header subtitle only — the sheet content (with its second
-      // "No plans recorded today") is hidden while collapsed.
-      expect(find.text('No plans recorded today'), findsOneWidget);
+      // A failed or unauthenticated plan read is not a confirmed empty plan.
+      expect(find.text('Plan unavailable · retry'), findsOneWidget);
+      expect(find.text('No plans recorded today'), findsNothing);
       expect(find.text("Today's Plan"), findsNothing);
       expect(find.text('Trends'), findsNothing);
       expect(find.text('Not enough data yet'), findsNothing);

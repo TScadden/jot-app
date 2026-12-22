@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
@@ -56,6 +58,10 @@ class MedActionFakeBackend extends TabsBackend {
   ];
   bool postResult = true;
   bool postThrows = false;
+  bool landDespiteFailure = false;
+  Completer<void>? postGate;
+  final enteredPost = Completer<void>();
+  final Map<String, QuickLogEntry> remote = {};
   final List<QuickLogEntry> postAttempts = [];
 
   @override
@@ -69,6 +75,13 @@ class MedActionFakeBackend extends TabsBackend {
   @override
   Future<bool> postLogEntries(List<QuickLogEntry> entries) async {
     postAttempts.addAll(entries);
+    if (!enteredPost.isCompleted) enteredPost.complete();
+    await postGate?.future;
+    if (postResult || landDespiteFailure) {
+      for (final entry in entries) {
+        remote[entry.id] = entry;
+      }
+    }
     if (postThrows) throw StateError('transport exploded');
     return postResult;
   }
@@ -105,7 +118,7 @@ void main() {
   });
   tearDown(() => LogEntryOutbox.instance.debugReset());
 
-  ({TodaySummaryLoader loader, MedActionFakeBackend backend, MemoryStore planMem})
+  ({TodaySummaryLoader loader, MedActionFakeBackend backend, MemoryStore planMem, FakeSessionStore session})
       harness() {
     final session = FakeSessionStore()
       ..token = 'tok'
@@ -117,7 +130,7 @@ void main() {
       planStore: planStoreWith(planMem),
       sessionStore: session,
     );
-    return (loader: loader, backend: backend, planMem: planMem);
+    return (loader: loader, backend: backend, planMem: planMem, session: session);
   }
 
   final now = DateTime.now();
@@ -137,6 +150,9 @@ void main() {
       expect(records, hasLength(1));
       expect(records.single.entry.body, 'Took Ivabradine 7.5 mg');
       expect(records.single.entry.categoryId, '8');
+      expect(records.single.entry.id, h.backend.postAttempts.single.id);
+      expect(LogEntryOutbox.entryJson(records.single.entry),
+          LogEntryOutbox.entryJson(h.backend.postAttempts.single));
       expect(records.single.serverKnown, isFalse);
       // The local med record still landed (unchanged semantics).
       final state = await planStoreWith(h.planMem)
@@ -226,6 +242,54 @@ void main() {
       // One failed direct attempt + one successful flush delivery.
       expect(h.backend.postAttempts, hasLength(2));
       expect(h.backend.postAttempts.last.body, 'Took Ivabradine 7.5 mg');
+    });
+
+    test('server landed create but response lost; durable retry uses exact UUID',
+        () async {
+      final h = harness();
+      h.backend.postResult = false;
+      h.backend.landDespiteFailure = true;
+      await h.loader.setMedicationAction(_medItem, DoseStatus.taken, now: now);
+      final attempted = h.backend.postAttempts.single;
+      expect(h.backend.remote.keys, [attempted.id]);
+      final queued = LogEntryOutbox.instance.records.single;
+      expect(LogEntryOutbox.entryJson(queued.entry),
+          LogEntryOutbox.entryJson(attempted));
+      expect(queued.serverKnown, isFalse,
+          reason: 'response loss is not an acknowledged server receipt');
+      LogEntryOutbox.instance.debugReset();
+      await LogEntryOutbox.instance.load(ownerEmail: 'a@x.com');
+      expect(LogEntryOutbox.instance.records.single.entry.id, attempted.id);
+      h.backend.postResult = true;
+      expect(await LogEntryOutbox.instance.flush(h.backend), isTrue);
+      expect(h.backend.postAttempts.map((e) => e.id), [attempted.id, attempted.id]);
+      expect(h.backend.remote.keys, [attempted.id],
+          reason: 'idempotent retry must not create a duplicate dose log');
+      expect(LogEntryOutbox.instance.records, isEmpty);
+    });
+
+    test('late failed response after account switch never stages for new user',
+        () async {
+      final h = harness();
+      h.backend.postResult = false;
+      h.backend.postGate = Completer<void>();
+      final action = h.loader.setMedicationAction(
+          _medItem, DoseStatus.taken, now: now);
+      await h.backend.enteredPost.future.timeout(const Duration(seconds: 3));
+      await h.session.saveSession(
+          token: 'other-token', refreshToken: 'other-refresh', email: 'b@x.com');
+      final foreign = QuickLogEntry(
+          id: '3f924f5e-ffef-4e51-b561-9ecb529f113c',
+          categoryId: '8', body: 'foreign fixture', chips: '[]',
+          manualText: '', timestamp: now.millisecondsSinceEpoch);
+      expect(await LogEntryOutbox.instance.stage(foreign,
+          ownerEmail: 'b@x.com', serverKnown: false), isTrue);
+      final before = outboxDisk[LogEntryOutbox.storageKey];
+      h.backend.postGate!.complete();
+      await action;
+      expect(LogEntryOutbox.instance.ownerEmail, 'b@x.com');
+      expect(LogEntryOutbox.instance.records.single.entry.id, foreign.id);
+      expect(outboxDisk[LogEntryOutbox.storageKey], before);
     });
 
     test('Happy path: post succeeds → nothing staged', () async {

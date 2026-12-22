@@ -359,7 +359,9 @@ void main() {
       await tester
           .pumpWidget(MaterialApp(home: HealthCoachScreen(backend: backend)));
       await tester.pumpAndSettle();
-      await tester.tap(find.byIcon(Icons.delete_outline));
+      await tester.tap(find.byTooltip('Chat options for My Chat'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete chat'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Delete'));
       await tester.pumpAndSettle();

@@ -41,6 +41,7 @@ import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/health_repository.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
+import 'package:tabs_lab/src/data/offline_sync.dart';
 import 'package:tabs_lab/src/data/streak_engine.dart';
 import 'package:tabs_lab/src/data/streak_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
@@ -108,6 +109,9 @@ class _DelayServer {
   final List<Map<String, dynamic>> serverEntries = [];
   final Set<String> habitLogDates = {};
   int habitLogCalls = 0;
+  Completer<void>? historyGate;
+  Completer<void>? pullAfterHabitGate;
+  bool refuseHabit = false;
 
   _DelayServer() {
     final now = DateTime.now();
@@ -155,10 +159,13 @@ class _DelayServer {
 
   Future<http.Response> _handle(http.Request request) async {
     if (request.url.path == '/api/sync/pull') {
+      final gate = pullAfterHabitGate;
+      if (habitLogDates.isNotEmpty && gate != null) await gate.future;
       return http.Response(jsonEncode(_pullBody()), 200);
     }
     if (request.url.path == '/api/habits/log') {
       habitLogCalls++;
+      if (refuseHabit) return http.Response('{"error":"refused"}', 403);
       // Reflect the check-in in later habit pulls, like the real
       // server: completion reads the habit's server logs since the
       // habit reconciliation change (1f23919, Dec 15, 2026).
@@ -187,6 +194,8 @@ class _DelayServer {
       );
     }
     if (request.url.path == '/api/sync/entries') {
+      final gate = historyGate;
+      if (gate != null) await gate.future;
       final body = jsonDecode(request.body) as Map<String, dynamic>;
       for (final e in (body['entries'] as List)) {
         final row = (e as Map).cast<String, dynamic>();
@@ -273,6 +282,8 @@ void main() {
       TabsDayBoundary.instance.debugCutoverAt = DateTime(2026, 11, 1);
       TabsBackend.debugResetSharedCaches();
       final secureStore = <String, String>{
+        'user_email': 'tysonscadden@gmail.com',
+        'auth_token': 'tok',
         // Badges: mark the real today already evaluated so Home's
         // app-open badge sync takes its retry-only path —
         // otherwise the first-evaluation BadgeUnlockDialog opens
@@ -350,7 +361,8 @@ void main() {
           '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
     });
 
-    tearDown(() {
+    tearDown(() async {
+      await OfflineSyncSnapshot.instance.clear();
       TabsDayBoundary.instance.debugCutoverAt = null;
       StreakStore.instance.debugReset();
       GemService.instance.debugReset();
@@ -410,11 +422,17 @@ void main() {
       await _pumpReal(tester);
     }
 
+    for (final gatePull in [false, true]) {
     testWidgets(
         'completing the last habit IN the Today Summary sheet fires '
         'the evaluation from the toggle itself and presents the '
-        'celebration while the streak push is still gated',
+        'celebration while History and streak push are gated; full pull gated=$gatePull',
         (tester) async {
+      if (gatePull) {
+        final disk = <String,String>{};
+        OfflineSyncSnapshot.instance.debugSetStore(read: (k) async => disk[k],
+          write: (k,v) async { disk[k] = v; }, delete: (k) async { disk.remove(k); });
+      }
       await pumpHome(tester);
 
       // Precondition: the day is NOT complete (one habit
@@ -444,6 +462,14 @@ void main() {
       expect(find.text('Stretch'), findsOneWidget,
           reason: 'the outstanding habit row renders in the sheet');
 
+      if (gatePull) {
+        // The actual app has warmed the snapshot and received today's
+        // roster. Guarantee the precondition without inventing a habit.
+        expect(await OfflineSyncSnapshot.instance.habits(owner: 'tysonscadden@gmail.com'), isNotNull);
+        expect(await OfflineSyncSnapshot.instance.profile(owner: 'tysonscadden@gmail.com'), isNotNull);
+        server.pullAfterHabitGate = Completer<void>();
+      }
+      server.historyGate = Completer<void>();
       // Tap the habit's toggle — the LAST completing action.
       final sw = Stopwatch()..start();
       await tester.tap(find.byTooltip('Mark complete'));
@@ -478,6 +504,8 @@ void main() {
       // the network chain.
       expect(repo.gateClosed, isTrue,
           reason: 'the push gate was never opened in this test');
+      expect(server.historyGate!.isCompleted, isFalse);
+      if (gatePull) expect(server.pullAfterHabitGate!.isCompleted, isFalse);
       expect(find.byType(StreakCelebrationScreen), findsOneWidget,
           reason: '(b) celebration presented while the push gate '
               'remains closed');
@@ -486,6 +514,25 @@ void main() {
 
       // Cleanup: open the gate so the background chain drains
       // before teardown.
+      server.historyGate!.complete();
+      server.pullAfterHabitGate?.complete();
+      repo.openGate();
+      await _pumpReal(tester);
+    });
+    }
+
+    testWidgets('a refused final habit never produces a celebration', (tester) async {
+      await pumpHome(tester);
+      await _pumpReal(tester, rounds: 24);
+      await tester.ensureVisible(find.byType(TodaySummaryCard));
+      await tester.pump();
+      await tester.tap(find.text('Today Summary'));
+      await _pumpReal(tester, rounds: 6);
+      server.refuseHabit = true;
+      await tester.tap(find.byTooltip('Mark complete'));
+      await _pumpReal(tester, rounds: 12);
+      expect(find.byType(StreakCelebrationScreen), findsNothing);
+      expect(StreakStore.instance.state?.countedDays.contains(todayStr) ?? false, isFalse);
       repo.openGate();
       await _pumpReal(tester);
     });

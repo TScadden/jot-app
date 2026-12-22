@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:flutter/services.dart' show rootBundle;
+import 'package:tabs_lab/src/data/report_asset_font_cache.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
@@ -786,38 +787,29 @@ DesignedPdfGlyphFonts designedPdfGlyphFontsFromBytes(
       pw.Font.ttf(ByteData.sublistView(italicBytes)),
     );
 
-DesignedPdfGlyphFonts? _loadedGlyphFonts;
-bool _glyphFontsLoadAttempted = false;
+final _designedGlyphFonts = ReportAssetFontCache<DesignedPdfGlyphFonts>(
+  const [
+    'assets/fonts/LiberationSans-Regular.ttf',
+    'assets/fonts/LiberationSans-Bold.ttf',
+    'assets/fonts/LiberationSans-Italic.ttf',
+  ],
+  rootBundle.load,
+  (bytes) => DesignedPdfGlyphFonts(
+    pw.Font.ttf(bytes[0]),
+    pw.Font.ttf(bytes[1]),
+    pw.Font.ttf(bytes[2]),
+  ),
+);
 
-/// Test seam: installs (or clears, with null) the glyph fonts
-/// the designed renderer uses, without touching rootBundle.
-void debugSetDesignedPdfGlyphFonts(DesignedPdfGlyphFonts? fonts) {
-  _loadedGlyphFonts = fonts;
-  _glyphFontsLoadAttempted = fonts != null;
-}
+DesignedPdfGlyphFonts? get _loadedGlyphFonts => _designedGlyphFonts.value;
 
-/// Production glyph-font load: Liberation Sans from the app
-/// assets, cached. Returns null when the assets cannot be read.
-Future<DesignedPdfGlyphFonts?> loadDesignedPdfGlyphFonts() async {
-  if (_glyphFontsLoadAttempted) return _loadedGlyphFonts;
-  _glyphFontsLoadAttempted = true;
-  try {
-    final regular =
-        await rootBundle.load('assets/fonts/LiberationSans-Regular.ttf');
-    final bold =
-        await rootBundle.load('assets/fonts/LiberationSans-Bold.ttf');
-    final italic =
-        await rootBundle.load('assets/fonts/LiberationSans-Italic.ttf');
-    _loadedGlyphFonts = DesignedPdfGlyphFonts(
-      pw.Font.ttf(regular),
-      pw.Font.ttf(bold),
-      pw.Font.ttf(italic),
-    );
-  } catch (_) {
-    _loadedGlyphFonts = null;
-  }
-  return _loadedGlyphFonts;
-}
+/// Test seam: installs or clears the glyph fonts without loading assets.
+void debugSetDesignedPdfGlyphFonts(DesignedPdfGlyphFonts? fonts) =>
+    _designedGlyphFonts.reset(fonts);
+
+/// Resolves the shared glyph load before any rendering uses fallback glyphs.
+Future<DesignedPdfGlyphFonts?> loadDesignedPdfGlyphFonts() =>
+    _designedGlyphFonts.load();
 
 bool get _glyphsAvailable => _loadedGlyphFonts != null;
 

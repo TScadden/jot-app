@@ -36,6 +36,7 @@ class WearBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     companion object {
         const val CHANNEL = "com.notel.notel.playground.flutter/wear"
         private const val TODAY_PATH = "/tabs/today"
+        private const val SUMMARY_CHANGED_PATH = "/tabs/summary-changed"
         private const val PUT_FAILED = "wear_put_today_failed"
     }
 
@@ -62,6 +63,30 @@ class WearBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             "completeWatchNote" -> {
                 val id = call.arguments as? String
                 result.success(id != null && WatchNoteInbox(applicationContext).complete(id))
+                return
+            }
+            "notifySummaryChanged" -> {
+                // This is a receipt-only invalidation. No health metric or
+                // account identifier from the phone is sent on this path.
+                val date = call.argument<String>("date")
+                val postedAt = call.argument<Number>("postedAtMs")?.toLong()
+                if (date == null || postedAt == null || postedAt <= 0) {
+                    result.error(PUT_FAILED, null, null)
+                    return
+                }
+                try {
+                    val request = PutDataMapRequest.create(SUMMARY_CHANGED_PATH)
+                    request.dataMap.putString("date", date)
+                    request.dataMap.putLong("postedAtMs", postedAt)
+                    Wearable.getDataClient(applicationContext)
+                        .putDataItem(request.setUrgent().asPutDataRequest())
+                        .addOnCompleteListener { task ->
+                            if (task.isSuccessful) result.success(null)
+                            else result.error(PUT_FAILED, null, null)
+                        }
+                } catch (_: Exception) {
+                    result.error(PUT_FAILED, null, null)
+                }
                 return
             }
             "sendWatchMessage" -> {

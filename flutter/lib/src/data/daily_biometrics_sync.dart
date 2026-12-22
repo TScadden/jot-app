@@ -56,7 +56,9 @@ library;
 
 import 'device_diagnostics_upload.dart';
 import 'dart:async';
+import 'dart:convert';
 import 'dart:developer' as developer;
+import 'package:flutter/services.dart';
 
 import 'package:tabs_lab/src/data/health_data.dart'
     show computeDailyHrSpikeSummary;
@@ -65,11 +67,15 @@ import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/data/spike_input.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 
+typedef DailyBiometricsPostOutcome = ({bool ok, String code, String? reason});
+
 class DailyBiometricsSync {
   static final DailyBiometricsSync instance = DailyBiometricsSync._internal();
   DailyBiometricsSync._internal()
       : store = HealthHistoryStore.instance,
-        _backend = TabsBackend();
+        _backend = TabsBackend(),
+        _outcomePoster = null,
+        _watchHint = null;
 
   /// Injectable for tests: [poster] / [fetcher] replace the
   /// backend calls, [ownerProvider] replaces the session-email
@@ -85,6 +91,8 @@ class DailyBiometricsSync {
     required this.store,
     this._poster,
     this._rowPoster,
+    this._outcomePoster,
+    this._watchHint,
     required Future<List<DailyBiometrics>> Function() this._fetcher,
     required Future<String?> Function() this._ownerProvider,
   }) : _backend = null;
@@ -93,6 +101,27 @@ class DailyBiometricsSync {
   final TabsBackend? _backend;
   Future<bool> Function(List<DailyBiometrics> days)? _poster;
   Future<bool> Function(List<Map<String, dynamic>> rows)? _rowPoster;
+  final Future<DailyBiometricsPostOutcome> Function(
+      List<Map<String, dynamic>> rows)? _outcomePoster;
+  final Future<void> Function(String date, int postedAtMs)? _watchHint;
+  bool get supportsLiveWatchDelivery => _backend != null || _watchHint != null;
+  static const _wearChannel =
+      MethodChannel('com.notel.notel.playground.flutter/wear');
+
+  Future<void> _notifyWatch(String date) async {
+    try {
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      if (_watchHint != null) {
+        await _watchHint(date, nowMs);
+      } else if (_backend != null) {
+        await _wearChannel.invokeMethod<void>('notifySummaryChanged', {
+          'date': date, 'postedAtMs': nowMs,
+        });
+      }
+    } catch (_) {
+      // Cloud receipt remains valid; ordinary watch refresh is the fallback.
+    }
+  }
   Future<List<DailyBiometrics>> Function()? _fetcher;
   Future<String?> Function()? _ownerProvider;
 
@@ -117,9 +146,25 @@ class DailyBiometricsSync {
   /// release-bundle verification marker.
   static const String watchSyncPostMarker = 'watch_sync_post_v2';
 
-  Future<bool> _postRows(List<Map<String, dynamic>> rows) async {
+  // A conservative wire-size budget, not an assertion about the proxy limit.
+  // Leave margin below 1 MiB. A smaller upstream cap may still return 413.
+  static const int maxPostBytes = 900 * 1024;
+  static const int _emptyPayloadBytes = 11; // {"days":[]}
+  static int payloadBytes(List<Map<String, dynamic>> rows) =>
+      utf8.encode(jsonEncode({'days': rows})).length;
+
+  Future<bool> _postRows(List<Map<String, dynamic>> rows) async =>
+      (await _postRowsOutcome(rows)).ok;
+
+  Future<DailyBiometricsPostOutcome> _postRowsOutcome(
+      List<Map<String, dynamic>> rows) async {
+    final outcomePoster = _outcomePoster;
+    if (outcomePoster != null) return outcomePoster(rows);
     final poster = _rowPoster;
-    if (poster != null) return poster(rows);
+    if (poster != null) {
+      final ok = await poster(rows);
+      return (ok: ok, code: ok ? 'sent' : 'failed', reason: null);
+    }
     final outcome = await _backend!.postDailyBiometricsRowsWithOutcome(rows);
     // Watch freeze diagnosis (Dec 19, 2026): every production send
     // leaves its outcome on the Heart read diagnostics card.
@@ -130,13 +175,14 @@ class DailyBiometricsSync {
       atMs: DateTime.now().millisecondsSinceEpoch,
     );
     unawaited(DeviceDiagnosticsUpload.instance.send('biometrics-${outcome.code}'));
-    return outcome.ok;
+    return outcome;
   }
 
   /// Whether this instance's POST carries Spikes inputs: always in
   /// production (the backend row POST) and with a [rowPoster];
   /// never through a test's typed-row [poster].
-  bool get _sendsInputs => _rowPoster != null || _poster == null;
+  bool get _sendsInputs =>
+      _outcomePoster != null || _rowPoster != null || _poster == null;
 
   Future<List<DailyBiometrics>> _fetch() =>
       _fetcher?.call() ?? _backend!.fetchDailyBiometrics();
@@ -166,6 +212,89 @@ class DailyBiometricsSync {
   }
 
   Future<bool>? _inFlight;
+  Future<void>? _todayPrioritySettled;
+  Future<bool>? _fastTodayFlight;
+  Future<bool>? _repairFlight;
+  ({String date, HealthHistoryStoreStamp stamp, int count, int atMs})? _fastReceipt;
+
+  /// Immediately publish the already-computed, examined count. No new reads
+  /// or historical rows; the complete timestamp input remains in the ledger
+  /// for the ordinary background upload. Zero is allowed only when the
+  /// caller had a valid, complete reading set. A server receipt, not a local
+  /// cache write, triggers the paired watch to fetch its own account.
+  Future<bool> sendFreshTodaySpikes(
+    String date, {
+    required int spikeCount,
+    required List<int>? highMs,
+    required HealthHistoryStoreStamp stamp,
+    required int readAtMs,
+  }) {
+    final today = DateTime.now().toIso8601String().substring(0, 10);
+    if (date != today || spikeCount < 0 || stamp.email == null ||
+        !store.stampIsCurrent(stamp) || !_sendsInputs) {
+      return Future.value(false);
+    }
+    final priorRead = spikeInputs.recordedAtMs(date);
+    if (spikeInputs.isForOwner(date, stamp) &&
+        priorRead != null && priorRead > readAtMs) {
+      return Future.value(false);
+    }
+    spikeInputs.record(date, highMs, atMs: readAtMs, count: spikeCount,
+        owner: stamp);
+    final prior = _fastTodayFlight;
+    final priority = _todayPrioritySettled;
+    final repair = _repairFlight;
+    late final Future<bool> work;
+    work = (() async {
+      try {
+        await prior;
+        await priority;
+        await repair;
+        // An even fresher completed read supersedes this queued send.
+        if (!store.stampIsCurrent(stamp) ||
+            _normalizeEmail(await _sessionEmail()) != stamp.email ||
+            !store.stampIsCurrent(stamp) || store.ownerEmail != stamp.email ||
+            store.warmLoadedUnownedData ||
+            date != DateTime.now().toIso8601String().substring(0, 10) ||
+            (spikeInputs.recordedAtMs(date) ?? 0) > readAtMs) {
+          return false;
+        }
+        // Keep Home/Weekly/Synced storage on the same examined count.
+        // This memory merge schedules persistence; no disk round-trip gates
+        // the small server write. A later bulk flight sees this count too.
+        if (!store.applyRefreshMergeNow(
+          [DailyBiometrics(date: date, spikeCount: spikeCount)],
+          stamp: stamp, obtainedAtMs: readAtMs,
+        )) {
+          return false;
+        }
+        final receipt = _fastReceipt;
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        if (receipt != null && receipt.date == date &&
+            receipt.stamp == stamp && receipt.count == spikeCount &&
+            nowMs - receipt.atMs >= 0 && nowMs - receipt.atMs < 60000) {
+          return true;
+        }
+        final landed = await _postRows([
+          {'date': date, 'spikeCount': spikeCount},
+        ]);
+        if (!landed || !store.stampIsCurrent(stamp) ||
+            _normalizeEmail(await _sessionEmail()) != stamp.email ||
+            !store.stampIsCurrent(stamp)) {
+          return false;
+        }
+        _fastReceipt = (date: date, stamp: stamp, count: spikeCount, atMs: nowMs);
+        await _notifyWatch(date);
+        return true;
+      } catch (_) {
+        return false;
+      }
+    })().whenComplete(() {
+      if (identical(_fastTodayFlight, work)) _fastTodayFlight = null;
+    });
+    _fastTodayFlight = work;
+    return work;
+  }
 
   /// One full sync run: POST the store's series, then GET-merge
   /// the server's rows fill-only. Concurrent calls join the
@@ -175,12 +304,33 @@ class DailyBiometricsSync {
   Future<bool> syncAfterCapture({HealthCaptureCompletion? repair}) {
     // A receipt for a repair must come from the verified series. An
     // ordinary in-flight sync can be posting a different snapshot.
-    if (repair != null) return _run(repair: repair);
+    if (repair != null) {
+      final fastAtStart = _fastTodayFlight;
+      late final Future<bool> repairWork;
+      repairWork = (() async {
+        await fastAtStart;
+        return _run(repair: repair);
+      })().whenComplete(() {
+        if (identical(_repairFlight, repairWork)) _repairFlight = null;
+      });
+      _repairFlight = repairWork;
+      return repairWork;
+    }
     final existing = _inFlight;
     if (existing != null) return existing;
+    final fastAtStart = _fastTodayFlight;
+    final priority = Completer<void>();
+    _todayPrioritySettled = priority.future;
     late final Future<bool> future;
-    future = _run().whenComplete(() {
-      if (identical(_inFlight, future)) _inFlight = null;
+    future = (() async {
+      await fastAtStart;
+      return _run(todayPriority: priority);
+    })().whenComplete(() {
+      if (!priority.isCompleted) priority.complete();
+      if (identical(_inFlight, future)) {
+        _inFlight = null;
+        _todayPrioritySettled = null;
+      }
     });
     _inFlight = future;
     return future;
@@ -216,12 +366,19 @@ class DailyBiometricsSync {
       await _inFlight;
       if (await _ownerGate() == null) return false;
       if (!store.stampIsCurrent(stamp)) return false;
-      return await _postRows([
+      final rows = [
         dailyBiometricsPayloadRow(
           DailyBiometrics(date: date, spikeCount: spikeCount),
           spikeHighMs: highMs,
         ),
-      ]);
+      ];
+      if (payloadBytes(rows) > maxPostBytes) return false;
+      final landed = await _postRows(rows);
+      if (landed && store.stampIsCurrent(stamp) &&
+          stamp.email != null && _normalizeEmail(await _sessionEmail()) == stamp.email) {
+        await _notifyWatch(date);
+      }
+      return landed;
     } catch (_) {
       return false;
     }
@@ -252,7 +409,7 @@ class DailyBiometricsSync {
       ..['spikeCount'] = count;
   }
 
-  Future<bool> _run({HealthCaptureCompletion? repair}) async {
+  Future<bool> _run({HealthCaptureCompletion? repair, Completer<void>? todayPriority}) async {
     var sent = false;
     try {
       developer.log(watchSyncPostMarker, name: 'DailyBiometricsSync');
@@ -297,11 +454,14 @@ class DailyBiometricsSync {
       // change), which [postBatch] reports as an ordinary
       // not-landed batch plus this flag.
       var ownerMoved = false;
+      var priorityFallbackAttempted = false;
+      var splitBudget = 8; // Bound extra attempts if an upstream cap is lower.
 
       // One batch of the series POST: builds the batch's
       // payload exactly as the shipped loop did and posts it.
       // Returns true only when the batch landed.
-      Future<bool> postBatch(List<DailyBiometrics> batch) async {
+      Future<bool> postBatch(List<DailyBiometrics> batch,
+          {bool priority = false}) async {
         if (!_sendsInputs) return _poster!(batch);
         final recorded = {
           for (final row in batch)
@@ -331,13 +491,89 @@ class DailyBiometricsSync {
             );
           }
         }
-        if (await _resolveOwner() != owner || !store.stampIsCurrent(stamp)) {
-          ownerMoved = true;
+        Future<bool> stillCurrent() async {
+          if (await _resolveOwner() != owner || !store.stampIsCurrent(stamp)) {
+            ownerMoved = true;
+            return false;
+          }
+          return true;
+        }
+
+        Future<bool> sendChunk(List<Map<String, dynamic>> chunk) async {
+          if (!await stillCurrent()) return false;
+          final outcome = payloadBytes(chunk) <= maxPostBytes
+              ? await _postRowsOutcome(chunk)
+              : (ok: false, code: 'local_oversize', reason: null);
+          if (outcome.ok) {
+            if (!await stillCurrent()) return false;
+            spikeInputs.releaseSent({
+              for (final row in chunk)
+                if (inputs.containsKey(row['date']))
+                  (row['date'] as String): inputs[row['date']]!,
+            });
+            return true;
+          }
+          final overflow = outcome.code == 'http_413' ||
+              outcome.code == 'local_oversize';
+          if (!overflow || repair != null) return false;
+          if (chunk.length > 1 && splitBudget > 0) {
+            splitBudget--;
+            final mid = chunk.length ~/ 2;
+            final first = await sendChunk(chunk.sublist(0, mid));
+            if (ownerMoved) return false;
+            final second = await sendChunk(chunk.sublist(mid));
+            return first && second;
+          }
+          if (!priority || chunk.length != 1) return false;
+          priorityFallbackAttempted = true; // Do not repeat this row in bulk.
+          if (!chunk.single.containsKey('spikeHighMs') ||
+              owner == null ||
+              owner != storeOwner ||
+              !await stillCurrent()) {
+            return false;
+          }
+          final candidate = batch.single;
+          final current = store.peekDay(candidate.date);
+          if (current == null ||
+              jsonEncode(current.toJson()) != jsonEncode(candidate.toJson())) {
+            return false; // A newer local capture already replaced the row.
+          }
+          final source = chunk.single;
+          final compact = <String, dynamic>{
+            'date': candidate.date,
+            for (final key in const [
+              'restingHrBpm', 'sleepMinutes', 'deepSleepMinutes',
+              'caloriesKcal', 'hrvRmssdMs',
+            ])
+              if (source[key] is num && (source[key] as num) > 0)
+                key: source[key],
+          };
+          // Omit spikeHighMs altogether: [] would replace the stored series.
+          // Never ack the full row, release its inputs, or certify a repair.
+          if (compact.length > 1) await _postRows([compact]);
           return false;
         }
-        if (!await _postRows(payload)) return false;
-        spikeInputs.releaseSent(inputs);
-        return true;
+
+        if (repair != null) {
+          // Preserve the repair certificate's exact all-or-nothing result.
+          return sendChunk(payload);
+        }
+        var complete = true;
+        var chunk = <Map<String, dynamic>>[];
+        var bytes = _emptyPayloadBytes;
+        for (final row in payload) {
+          final rowBytes = utf8.encode(jsonEncode(row)).length;
+          if (chunk.isNotEmpty && bytes + 1 + rowBytes > maxPostBytes) {
+            if (!await sendChunk(chunk)) complete = false;
+            if (ownerMoved) return false;
+            chunk = <Map<String, dynamic>>[];
+            bytes = _emptyPayloadBytes;
+          }
+          bytes += rowBytes + (chunk.isEmpty ? 0 : 1);
+          chunk.add(row);
+        }
+        if (chunk.isNotEmpty && !await sendChunk(chunk)) complete = false;
+        return complete;
       }
 
       var allLanded = true;
@@ -361,13 +597,23 @@ class DailyBiometricsSync {
         // and gets its second chance there.
         var priorityLanded = false;
         if (rows.isNotEmpty) {
-          priorityLanded = await postBatch([rows.first]);
+          priorityLanded = await postBatch([rows.first], priority: true);
           if (!priorityLanded) {
             if (ownerMoved) return false;
             allLanded = false;
           }
         }
-        final bulkRows = priorityLanded ? rows.skip(1).toList() : rows;
+        final bulkRows = priorityLanded || priorityFallbackAttempted
+            ? rows.skip(1).toList()
+            : rows;
+        // Once the newest row was sent (or its fallback was attempted), the
+        // remaining requests cannot overwrite that date: a new count can post
+        // without waiting for the historical backlog. On failure, wait for
+        // its existing retry before publishing a newer count.
+        if ((priorityLanded || priorityFallbackAttempted || rows.isEmpty) &&
+            todayPriority != null && !todayPriority.isCompleted) {
+          todayPriority.complete();
+        }
         for (var i = 0; i < bulkRows.length; i += postChunkSize) {
           final end = i + postChunkSize > bulkRows.length
               ? bulkRows.length

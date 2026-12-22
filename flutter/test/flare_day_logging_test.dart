@@ -1297,7 +1297,8 @@ void main() {
       );
       server.postGate = Completer<void>();
       await pumpHome(tester, server);
-      await tester.tap(find.text('1'));
+      // The saved log count also displays 1. Target the actual ranking chip.
+      await tester.tap(find.byKey(const ValueKey('home_checkin_number_1')));
       await _pumpUntil(
         tester,
         () => find.text('What kind of bad?').evaluate().isNotEmpty,

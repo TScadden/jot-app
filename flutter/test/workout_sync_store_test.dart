@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -21,6 +22,54 @@ void main() {
   Map<String, dynamic> blobOf(Map<String, String> disk) =>
       jsonDecode(disk[WorkoutSyncStore.storageKey]!)
           as Map<String, dynamic>;
+
+  test('owner-bound refresh picks up another engine\'s tombstone', () async {
+    final disk = <String, String>{};
+    final first = makeStore(disk), second = makeStore(disk);
+    await first.warmFromDisk(currentEmail: 'a@example.com');
+    await first.recordLink(
+      key: 'hc:session', entryId: 'linked', state: WorkoutLinkState.linked,
+      origin: WorkoutLinkOrigin.synced,
+    );
+    await second.warmFromDisk(currentEmail: 'a@example.com');
+    expect(second.linkForEntry('linked'), isNotNull);
+    await first.tombstoneForEntry('linked');
+    expect(await second.reloadBoundSnapshot('other@example.com'), isFalse);
+    expect(await second.reloadBoundSnapshot('a@example.com'), isTrue);
+    expect(second.linkForEntry('linked'), isNull);
+    expect(second.linkForKey('hc:session')!.isTombstoned, isTrue);
+  });
+
+  test('clear waits for an already running workout blob write', () async {
+    final disk = <String, String>{};
+    final store = makeStore(disk);
+    final writing = Completer<void>();
+    final release = Completer<void>();
+    var deleted = false;
+    store.debugSetStore(
+      read: (k) async => disk[k],
+      write: (k, value) async {
+        writing.complete();
+        await release.future;
+        disk[k] = value;
+      },
+      delete: (k) async { deleted = true; disk.remove(k); },
+    );
+    await store.warmFromDisk(currentEmail: 'a@example.com');
+    final save = store.recordLink(
+      key: 'hc:pending', entryId: 'pending', state: WorkoutLinkState.linked,
+      origin: WorkoutLinkOrigin.synced,
+    );
+    await writing.future;
+    final wipe = store.clear();
+    await Future<void>.delayed(Duration.zero);
+    expect(deleted, isFalse);
+    release.complete();
+    await Future.wait([save, wipe]);
+    expect(deleted, isTrue);
+    expect(disk, isEmpty);
+    expect(store.links, isEmpty);
+  });
 
   group('links', () {
     test('link write/read round-trip across a fresh instance', () async {

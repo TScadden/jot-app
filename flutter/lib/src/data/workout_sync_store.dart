@@ -22,10 +22,12 @@ library;
 
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:tabs_lab/src/data/workout_deletion_barrier.dart';
+
+import 'package:flutter/foundation.dart' show compute, visibleForTesting;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart'
-    show WorkoutSession;
+    show WorkoutDistanceStatus, WorkoutSession;
 
 /// A link record's lifecycle state. All three states mean "never
 /// create an entry for this session again."
@@ -121,6 +123,17 @@ class WorkoutSessionSummary {
   final int? kcalTotal;
   final int? hrAvg;
   final int? hrMax;
+  final double? distanceMeters;
+  final WorkoutDistanceStatus? distanceStatus;
+  final double? elevationGainM;
+
+  /// Elapsed pace (includes stops); Health Connect's session window is
+  /// wall-clock and must not be labelled as moving pace.
+  double? get paceSecPerMile {
+    final distance = distanceMeters;
+    if (distance == null || distance <= 0 || endMs <= startMs) return null;
+    return (endMs - startMs) * 1.609344 / distance;
+  }
   final String entryId;
   final WorkoutLinkOrigin origin;
 
@@ -133,9 +146,20 @@ class WorkoutSessionSummary {
     this.kcalTotal,
     this.hrAvg,
     this.hrMax,
+    this.distanceMeters,
+    this.distanceStatus,
+    this.elevationGainM,
     required this.entryId,
     required this.origin,
   });
+
+  static double? _metric(dynamic raw, {bool allowZero = false}) {
+    if (raw is! num || !raw.isFinite ||
+        raw < 0 || (!allowZero && raw == 0)) {
+      return null;
+    }
+    return raw.toDouble();
+  }
 
   static int? _positiveInt(int? value) =>
       value != null && value > 0 ? value : null;
@@ -169,6 +193,9 @@ class WorkoutSessionSummary {
         kcalTotal: _positiveInt(session.kcalTotal),
         hrAvg: _positiveInt(session.hrAvg),
         hrMax: _positiveInt(session.hrMax),
+        distanceMeters: _metric(session.distanceMeters),
+        distanceStatus: _metric(session.distanceMeters) == null ? session.distanceStatus : null,
+        elevationGainM: _metric(session.elevationGainM, allowZero: true),
         entryId: entryId,
         origin: origin,
       );
@@ -182,11 +209,16 @@ class WorkoutSessionSummary {
         exerciseType: exerciseType,
         startMs: startMs,
         endMs: endMs,
-        title: _cleanTitle(session.title),
-        kcalActive: _positiveInt(session.kcalActive),
-        kcalTotal: _positiveInt(session.kcalTotal),
-        hrAvg: _positiveInt(session.hrAvg),
-        hrMax: _positiveInt(session.hrMax),
+        title: _cleanTitle(session.title) ?? title,
+        kcalActive: _positiveInt(session.kcalActive) ?? kcalActive,
+        kcalTotal: _positiveInt(session.kcalTotal) ?? kcalTotal,
+        hrAvg: _positiveInt(session.hrAvg) ?? hrAvg,
+        hrMax: _positiveInt(session.hrMax) ?? hrMax,
+        distanceMeters: _metric(session.distanceMeters) ?? distanceMeters,
+        distanceStatus: _metric(session.distanceMeters) != null || distanceMeters != null
+            ? null : session.distanceStatus ?? distanceStatus,
+        elevationGainM:
+            _metric(session.elevationGainM, allowZero: true) ?? elevationGainM,
         entryId: entryId,
         origin: origin,
       );
@@ -200,6 +232,9 @@ class WorkoutSessionSummary {
         if (kcalTotal != null) 'kcalTotal': kcalTotal,
         if (hrAvg != null) 'hrAvg': hrAvg,
         if (hrMax != null) 'hrMax': hrMax,
+        if (distanceMeters != null) 'distanceMeters': distanceMeters,
+        'distanceStatus': ?distanceStatus?.name,
+        if (elevationGainM != null) 'elevationGainM': elevationGainM,
         'entryId': entryId,
         'origin': origin.name,
       };
@@ -235,6 +270,9 @@ class WorkoutSessionSummary {
       kcalTotal: _parsePositiveInt(raw['kcalTotal']),
       hrAvg: _parsePositiveInt(raw['hrAvg']),
       hrMax: _parsePositiveInt(raw['hrMax']),
+      distanceMeters: _metric(raw['distanceMeters']),
+      distanceStatus: WorkoutDistanceStatus.parse(raw['distanceStatus']),
+      elevationGainM: _metric(raw['elevationGainM'], allowZero: true),
       entryId: entryId,
       origin: origin,
     );
@@ -275,6 +313,8 @@ class WorkoutSyncRunRecord {
 
   /// The read succeeded but enrichment was partial.
   final bool readPartial;
+  final bool? historyAccess;
+  final bool recentFallback;
 
   /// The abort/skip code: a bridge errorCode, a fixed service
   /// code (CATEGORIES_UNAVAILABLE / STAGE_FAILED / READ_FAILED),
@@ -292,6 +332,8 @@ class WorkoutSyncRunRecord {
     this.entriesRepaired = 0,
     required this.sessionsSkipped,
     required this.readPartial,
+    this.historyAccess,
+    this.recentFallback = false,
     required this.abortCode,
   });
 
@@ -306,6 +348,8 @@ class WorkoutSyncRunRecord {
         'entriesRepaired': entriesRepaired,
         'sessionsSkipped': sessionsSkipped,
         'readPartial': readPartial,
+        'historyAccess': ?historyAccess,
+        if (recentFallback) 'recentFallback': true,
         if (abortCode != null) 'abortCode': abortCode,
       };
 
@@ -341,6 +385,8 @@ class WorkoutSyncRunRecord {
       entriesRepaired: count('entriesRepaired'),
       sessionsSkipped: count('sessionsSkipped'),
       readPartial: raw['readPartial'] == true,
+      historyAccess: raw['historyAccess'] is bool ? raw['historyAccess'] as bool : null,
+      recentFallback: raw['recentFallback'] == true,
       abortCode: abortRaw is String && abortRaw.isNotEmpty ? abortRaw : null,
     );
   }
@@ -356,6 +402,8 @@ class WorkoutSyncStore {
   /// .testInstance pattern): tests inject one so seeded links
   /// never leak across cases through the shared singleton.
   factory WorkoutSyncStore.testInstance() => WorkoutSyncStore._internal();
+
+  final _deletion = WorkoutDeletionBarrier();
 
   Future<String?> Function(String key) _read =
       (key) => const FlutterSecureStorage().read(key: key);
@@ -379,17 +427,27 @@ class WorkoutSyncStore {
   void debugReset() => _resetMemory();
 
   void _resetMemory() {
+    _ownerEpoch++;
+    _mutationEpoch++;
+    _failedWrite = false;
     _links.clear();
     _summaries.clear();
     _reverse.clear();
     _ownerEmail = null;
     _lastSyncMs = null;
+    _lastFullBackfillMs = null;
+    _lastBroadAttemptMs = null;
     _lastRun = null;
     _warmed = false;
     _warmLoadedUnownedData = false;
   }
 
   final Map<String, WorkoutLink> _links = {};
+  int _mutationEpoch = 0;
+  int get snapshotRevision => _mutationEpoch;
+  int _ownerEpoch = 0;
+  int _pendingWrites = 0;
+  bool _failedWrite = false;
 
   /// Session summaries keyed by dedup key. Exposed and persisted
   /// only for keys whose link in [_links] is live (not tombstoned).
@@ -404,6 +462,11 @@ class WorkoutSyncStore {
   String? get ownerEmail => _ownerEmail;
 
   int? _lastSyncMs;
+  int? _lastFullBackfillMs;
+  int? _lastBroadAttemptMs;
+  int? get lastBroadAttemptMs => _lastBroadAttemptMs;
+  int? get lastFullBackfillMs => _lastFullBackfillMs;
+  Future<void>? _writeTail;
 
   /// Epoch ms of the last completed sync run (a successful rich
   /// read, including a genuinely-empty one). Never stamped on a
@@ -515,6 +578,8 @@ class WorkoutSyncStore {
   /// transient failure can never be mistaken for an empty blob
   /// and overwritten. The next warm retries the read.
   Future<void> warmFromDisk({String? currentEmail}) async {
+    if (_deletion.blocked && !await _deletion.ready()) return;
+    final generation = _mutationEpoch;
     final expected = _normalizeEmail(currentEmail);
     if (_warmed) {
       if (currentEmail != null) await clearIfOwnerMismatch(currentEmail);
@@ -526,6 +591,7 @@ class WorkoutSyncStore {
     } catch (_) {
       return; // stay unwarmed; persist stays gated (see doc)
     }
+    if (_deletion.blocked || generation != _mutationEpoch) return;
     if (raw == null || raw.isEmpty) {
       // No blob exists to adopt: bind to the known session
       // account (the R70 fix D reasoning — otherwise the first
@@ -563,6 +629,7 @@ class WorkoutSyncStore {
       _warmed = true;
       _ownerEmail = expected;
       try {
+        await _writeTail;
         await _delete(storageKey);
       } catch (_) {}
       return;
@@ -586,12 +653,87 @@ class WorkoutSyncStore {
     }
     final ls = map['lastSyncMs'];
     if (ls is num) _lastSyncMs = ls.toInt();
+    final full = map['lastFullBackfillMs'];
+    _lastFullBackfillMs = full is int ? full : null;
+    final broad = map['lastBroadAttemptMs'];
+    _lastBroadAttemptMs = broad is int ? broad : null;
     _lastRun = WorkoutSyncRunRecord.fromJson(map['lastRun']);
     _ownerEmail = blobOwner;
     if (expected != null) _ownerEmail = expected;
     _warmLoadedUnownedData =
         (_links.isNotEmpty || _summaries.isNotEmpty) && _ownerEmail == null;
     _warmed = true;
+  }
+
+  /// Reload the latest same-owner blob after a different Flutter engine
+  /// may have committed. No delete, no writes, and no stale adoption over
+  /// a local mutation during the storage read.
+  Future<bool> reloadBoundSnapshot(String owner) async {
+    if (_ownerEmail != owner || !_warmed || _pendingWrites != 0 || _failedWrite) {
+      return false;
+    }
+    final epoch = _mutationEpoch;
+    try {
+      final raw = await _read(storageKey);
+      if (_ownerEmail != owner || epoch != _mutationEpoch ||
+          _pendingWrites != 0) {
+        return false;
+      }
+      if (raw == null || raw.isEmpty) return _links.isEmpty;
+      final map = jsonDecode(raw);
+      if (map is! Map || _normalizeEmail(map['ownerEmail']?.toString()) != owner) {
+        return false;
+      }
+      final linked = <String, WorkoutLink>{};
+      final reverse = <String, String>{};
+      final rawLinks = map['links'];
+      if (rawLinks is! Map) return false;
+      for (final item in rawLinks.entries) {
+        final key = item.key.toString();
+        final link = WorkoutLink.fromJson(item.value);
+        if (link == null) continue;
+        linked[key] = link;
+        final id = link.entryId;
+        if (id != null) reverse[id] = key;
+      }
+      final summaries = <String, WorkoutSessionSummary>{};
+      final rawSummaries = map['summaries'];
+      if (rawSummaries is Map) {
+        for (final item in rawSummaries.entries) {
+          final key = item.key.toString();
+          final link = linked[key];
+          if (link == null || link.isTombstoned) continue;
+          final summary = WorkoutSessionSummary.fromJson(item.value);
+          if (summary != null && summary.entryId == link.entryId) {
+            final prior = _summaries[key];
+            summaries[key] = prior != null &&
+                    jsonEncode(prior.toJson()) == jsonEncode(summary.toJson())
+                ? prior
+                : summary;
+          }
+        }
+      }
+      _links
+        ..clear()
+        ..addAll(linked);
+      _reverse
+        ..clear()
+        ..addAll(reverse);
+      _summaries
+        ..clear()
+        ..addAll(summaries);
+      final lastSync = map['lastSyncMs'];
+      _lastSyncMs = lastSync is int ? lastSync : null;
+      final full = map['lastFullBackfillMs'];
+      _lastFullBackfillMs = full is int ? full : null;
+      final broad = map['lastBroadAttemptMs'];
+      _lastBroadAttemptMs = broad is int ? broad : null;
+      _lastRun = WorkoutSyncRunRecord.fromJson(map['lastRun']);
+      _mutationEpoch++;
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<void> _ensureWarmed() async {
@@ -605,6 +747,7 @@ class WorkoutSyncStore {
   /// known account → no drop. Never throws. Returns true when a
   /// populated foreign/unowned store was dropped.
   Future<bool> clearIfOwnerMismatch(String? email) async {
+    if (_deletion.blocked && !await _deletion.ready()) return false;
     final expected = _normalizeEmail(email);
     if (expected == null) return false;
     await _ensureWarmed();
@@ -619,11 +762,27 @@ class WorkoutSyncStore {
     return true;
   }
 
+  /// Deletes only the departing account's locally retained workouts.
+  Future<bool> eraseDeletedAccount(String email) {
+    final owner = _normalizeEmail(email);
+    if (owner == null) return Future.value(false);
+    return _deletion.erase(
+      owner: owner,
+      currentOwner: _ownerEmail,
+      resetMemory: _resetMemory,
+      read: () => _read(storageKey),
+      delete: () => _delete(storageKey),
+      writeEmpty: () => _write(storageKey, ''),
+    );
+  }
+
   /// Wipes memory + disk (owner-mismatch drop). Never throws.
   Future<void> clear() async {
+    if (_deletion.blocked && !await _deletion.ready()) return;
     _resetMemory();
     _warmed = true; // memory is authoritative-empty until next write
     try {
+      await _writeTail;
       await _delete(storageKey);
     } catch (_) {}
   }
@@ -637,26 +796,49 @@ class WorkoutSyncStore {
   /// re-arms writes explicitly over an authoritative-empty
   /// memory.
   Future<void> persist() async {
-    if (!_warmed) return;
+    if (!_warmed || _deletion.blocked) return;
+    final generation = _ownerEpoch;
+    _mutationEpoch++;
+    _pendingWrites++;
     try {
-      final liveSummaries = <String, dynamic>{
-        for (final e in _summaries.entries)
-          if (_hasLiveLink(e.key)) e.key: e.value.toJson(),
-      };
-      await _write(
-        storageKey,
-        jsonEncode({
-          'ownerEmail': _ownerEmail,
-          if (_lastSyncMs != null) 'lastSyncMs': _lastSyncMs,
-          if (_lastRun != null) 'lastRun': _lastRun!.toJson(),
-          'links': {
-            for (final e in _links.entries) e.key: e.value.toJson(),
-          },
-          if (liveSummaries.isNotEmpty) 'summaries': liveSummaries,
-        }),
+      final snapshot = (
+        ownerEmail: _ownerEmail, lastSyncMs: _lastSyncMs,
+        lastFullBackfillMs: _lastFullBackfillMs, lastBroadAttemptMs: _lastBroadAttemptMs,
+        lastRun: _lastRun,
+        links: Map<String, WorkoutLink>.of(_links),
+        summaries: Map<String, WorkoutSessionSummary>.of(_summaries),
       );
+      final previous = _writeTail;
+      Future<void> writeSnapshot() async {
+        // Only chain genuinely pending work: completed futures can belong to
+        // a previous scheduler/zone and need not retain its lifecycle.
+        if (previous != null) await previous;
+        if (generation != _ownerEpoch || _deletion.blocked) return;
+        final encoded = snapshot.links.length + snapshot.summaries.length >= 64
+            ? await compute(_encodeWorkoutSnapshot, snapshot)
+            : _encodeWorkoutSnapshot(snapshot);
+        if (generation != _ownerEpoch || _deletion.blocked) return;
+        await _write(storageKey, encoded);
+      }
+      final pending = _deletion.trackWrite(writeSnapshot);
+      late final Future<void> tail;
+      tail = pending.then<void>((_) {}, onError: (Object _, StackTrace _) {})
+          .whenComplete(() {
+        if (identical(_writeTail, tail)) _writeTail = null;
+      });
+      _writeTail = tail;
+      // Await the queue cleanup before returning, while preserving failures.
+      try {
+        await pending;
+      } finally {
+        await tail;
+      }
+      if (generation == _ownerEpoch) _failedWrite = false;
     } catch (_) {
-      // Memory stays; disk just won't have this refresh.
+      // Memory stays; a reload must not undo a failed-write tombstone.
+      if (generation == _ownerEpoch) _failedWrite = true;
+    } finally {
+      _pendingWrites--;
     }
   }
 
@@ -674,7 +856,9 @@ class WorkoutSyncStore {
     required WorkoutLinkOrigin origin,
     String? hcId,
   }) async {
+    final generation = _ownerEpoch;
     await _ensureWarmed();
+    if (_deletion.blocked || generation != _ownerEpoch) return;
     final prior = _links[key];
     if (prior?.entryId != null && prior!.entryId != entryId) {
       _reverse.remove(prior.entryId);
@@ -689,6 +873,28 @@ class WorkoutSyncStore {
     await persist();
   }
 
+  /// Records the durable outbox/adoption link and its summary in one blob
+  /// write. A concurrent deletion or account switch always wins.
+  Future<bool> recordNewSession(
+    WorkoutSession session, {required String entryId,
+      required WorkoutLinkState state, required WorkoutLinkOrigin origin}
+  ) async {
+    final generation = _ownerEpoch;
+    await _ensureWarmed();
+    final key = session.dedupKey;
+    if (_deletion.blocked || generation != _ownerEpoch ||
+        _links.containsKey(key) || _reverse.containsKey(entryId)) {
+      return false;
+    }
+    _links[key] = WorkoutLink(state: state, entryId: entryId, origin: origin,
+        hcId: session.hcId.isEmpty ? null : session.hcId);
+    _reverse[entryId] = key;
+    _summaries[key] = WorkoutSessionSummary.fromSession(
+        session, entryId: entryId, origin: origin);
+    await persist();
+    return generation == _ownerEpoch && !_deletion.blocked;
+  }
+
   /// Tombstones the link for [entryId] (the History delete
   /// hook): the record is reduced to `{state: tombstoned}` only
   /// (decision 4 strip) and the reverse entry is dropped.
@@ -697,7 +903,9 @@ class WorkoutSyncStore {
   /// never linked.
   Future<({String key, WorkoutLink link})?> tombstoneForEntry(
       String entryId) async {
+    final generation = _ownerEpoch;
     await _ensureWarmed();
+    if (_deletion.blocked || generation != _ownerEpoch) return null;
     final key = _reverse[entryId];
     if (key == null) return null;
     final prior = _links[key];
@@ -714,7 +922,9 @@ class WorkoutSyncStore {
   /// that itself failed and restored the entry restores the link
   /// with it — DESIGN §1.4 failure symmetry).
   Future<void> restoreLink(String key, WorkoutLink prior) async {
+    final generation = _ownerEpoch;
     await _ensureWarmed();
+    if (_deletion.blocked || generation != _ownerEpoch) return;
     _links[key] = prior;
     final entryId = prior.entryId;
     if (entryId != null) _reverse[entryId] = key;
@@ -724,7 +934,9 @@ class WorkoutSyncStore {
   /// Records (or replaces) the session summary for [key] and
   /// persists. Never throws.
   Future<void> recordSummary(String key, WorkoutSessionSummary summary) async {
+    final generation = _ownerEpoch;
     await _ensureWarmed();
+    if (_deletion.blocked || generation != _ownerEpoch) return;
     _summaries[key] = summary;
     await persist();
   }
@@ -734,30 +946,102 @@ class WorkoutSyncStore {
   /// Never throws.
   Future<void> updateSummaryFromSession(
       String key, WorkoutSession session) async {
+    final generation = _ownerEpoch;
     await _ensureWarmed();
+    if (_deletion.blocked || generation != _ownerEpoch) return;
     final existing = _summaries[key];
     if (existing == null) return;
     _summaries[key] = existing.withSessionEnrichment(session);
     await persist();
   }
 
+  /// Refresh metric caches for already-linked sessions in one disk write.
+  /// A missing metric in this read does not erase a previously recorded value.
+  Future<void> refreshSessionSummaries(Iterable<WorkoutSession> sessions) async {
+    if (!_warmed || warmLoadedUnownedData) return;
+    var changed = false;
+    for (final session in sessions) {
+      final key = session.dedupKey;
+      final link = _links[key];
+      final entryId = link?.entryId;
+      final origin = link?.origin;
+      if (link == null || link.isTombstoned ||
+          entryId == null || origin == null) {
+        continue;
+      }
+      final existing = _summaries[key];
+      final next = existing?.withSessionEnrichment(session) ??
+          WorkoutSessionSummary.fromSession(
+            session, entryId: entryId, origin: origin,
+          );
+      if (existing != null &&
+          existing.title == next.title &&
+          existing.kcalActive == next.kcalActive &&
+          existing.kcalTotal == next.kcalTotal &&
+          existing.hrAvg == next.hrAvg &&
+          existing.hrMax == next.hrMax &&
+          existing.distanceMeters == next.distanceMeters &&
+          existing.distanceStatus == next.distanceStatus &&
+          existing.elevationGainM == next.elevationGainM) {
+        continue;
+      }
+      _summaries[key] = next;
+      changed = true;
+    }
+    if (changed) await persist();
+  }
+
   /// Records the diagnostics for a finished sync run and
   /// persists (ROUND 3). Counts/codes only — see
   /// [WorkoutSyncRunRecord].
   Future<void> recordRun(WorkoutSyncRunRecord record) async {
+    final generation = _ownerEpoch;
     await _ensureWarmed();
+    if (_deletion.blocked || generation != _ownerEpoch) return;
     _lastRun = record;
     await persist();
   }
 
   /// Stamps the last completed sync run and persists.
-  Future<void> markSynced(int nowMs) async {
+  Future<void> markSynced(int nowMs, {bool completedFullBackfill = false,
+    bool attemptedBroadRead = false,
+  }) async {
+    final generation = _ownerEpoch;
     await _ensureWarmed();
+    if (_deletion.blocked || generation != _ownerEpoch) return;
     _lastSyncMs = nowMs;
+    if (completedFullBackfill) _lastFullBackfillMs = nowMs;
+    if (attemptedBroadRead) _lastBroadAttemptMs = nowMs;
     await persist();
   }
 }
 
 extension<T> on Iterable<T> {
   T? get firstOrNull => isEmpty ? null : first;
+}
+
+typedef _WorkoutDiskSnapshot = ({
+  String? ownerEmail,
+  int? lastSyncMs,
+  int? lastFullBackfillMs,
+  int? lastBroadAttemptMs,
+  WorkoutSyncRunRecord? lastRun,
+  Map<String, WorkoutLink> links,
+  Map<String, WorkoutSessionSummary> summaries,
+});
+
+String _encodeWorkoutSnapshot(_WorkoutDiskSnapshot s) {
+  final liveSummaries = <String, dynamic>{
+    for (final e in s.summaries.entries)
+      if (s.links[e.key]?.isTombstoned == false) e.key: e.value.toJson(),
+  };
+  return jsonEncode({
+    'ownerEmail': s.ownerEmail,
+    if (s.lastSyncMs != null) 'lastSyncMs': s.lastSyncMs,
+    'lastFullBackfillMs': ?s.lastFullBackfillMs,
+    'lastBroadAttemptMs': ?s.lastBroadAttemptMs,
+    if (s.lastRun != null) 'lastRun': s.lastRun!.toJson(),
+    'links': {for (final e in s.links.entries) e.key: e.value.toJson()},
+    if (liveSummaries.isNotEmpty) 'summaries': liveSummaries,
+  });
 }

@@ -276,7 +276,7 @@ class WidgetSync {
       // The log count is real even at 0 (same rule as the strip);
       // a snapshot with no vitals section yet reads as 0 logs,
       // exactly like the strip's `v?.logCountToday ?? 0`.
-      logs: '${vitals?.logCountToday ?? 0}',
+      logs: vitals?.logCountKnown == false ? '--' : '${vitals?.logCountToday ?? 0}',
       sleep: (sleepMinutes == null || sleepMinutes == 0)
           ? '--'
           : formatSleepMinutes(sleepMinutes),

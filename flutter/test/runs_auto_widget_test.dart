@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tabs_lab/src/data/health_connect_service.dart' show WorkoutDistanceStatus;
 import 'package:tabs_lab/src/data/run_file_parser.dart';
 import 'package:tabs_lab/src/data/run_store.dart';
 import 'package:tabs_lab/src/data/runs_list_merge.dart';
@@ -75,6 +78,53 @@ RunRecord _sampleFileRun() => RunRecord(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('connected distance states distinguish pending, permission, and missing data', () {
+    expect(workoutDistanceUnavailableLabel(null), 'Distance unavailable from Health Connect');
+    expect(workoutDistanceUnavailableLabel(WorkoutDistanceStatus.notRecorded),
+        'Distance unavailable from Health Connect');
+    expect(workoutDistanceUnavailableLabel(WorkoutDistanceStatus.notShared),
+        'Distance permission not granted');
+    expect(workoutDistanceUnavailableLabel(WorkoutDistanceStatus.pending),
+        'Distance not checked yet');
+    expect(workoutDistanceUnavailableLabel(WorkoutDistanceStatus.readFailed),
+        'Couldn’t load distance from Health Connect');
+  });
+
+  testWidgets('cached Runs row opens while a workout read is held', (tester) async {
+    final runStore = await _makeRunStore({});
+    final syncStore = await _makeSyncStore({});
+    await runStore.addRun(_sampleFileRun());
+    tester.view.physicalSize = const Size(800, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final gate = Completer<bool>();
+    var refreshes = 0;
+    await tester.pumpWidget(MaterialApp(home: RunsToolScreen(
+      store: runStore, syncStore: syncStore,
+      exerciseGrantedProbe: () async => true,
+      refreshWorkouts: () { refreshes++; return gate.future; },
+    )));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(refreshes, 1);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.text('SAVED · LAST 7 DAYS'), findsOneWidget);
+    final row = find.text(kRunSourceFileChip);
+    await tester.ensureVisible(row);
+    await tester.tap(row);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text(kRunPreviewTitle), findsNothing);
+    expect(find.byType(RunsToolScreen, skipOffstage: false), findsOneWidget);
+    expect(gate.isCompleted, isFalse);
+    expect(find.byType(BackButton), findsOneWidget);
+    gate.complete(true);
+    await tester.pumpAndSettle();
+    expect(refreshes, 1);
+  });
+
+
+
   testWidgets('w1: unenriched type-79 auto row renders Walking and duration '
       'without fabricated metrics, zeros, or em-dashes', (tester) async {
     final runStore = await _makeRunStore({});
@@ -98,6 +148,10 @@ void main() {
       ),
     );
 
+    tester.view.physicalSize = const Size(800, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(
       MaterialApp(
         home: RunsToolScreen(
@@ -110,9 +164,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('Walking'), findsOneWidget);
+    expect(find.text('Distance unavailable from Health Connect'), findsOneWidget);
     expect(find.textContaining(formatRunDuration(2700)), findsOneWidget);
 
-    final texts = _allTextStrings(tester);
+    final texts = _allTextStrings(tester).where((t) => t.contains('Walking') || t.contains(formatRunDuration(2700)));
     for (final t in texts) {
       expect(t, isNot(contains('Distance')), reason: 'unexpected text: "$t"');
       expect(t, isNot(contains('pace')), reason: 'unexpected text: "$t"');
@@ -150,6 +205,10 @@ void main() {
       ),
     );
 
+    tester.view.physicalSize = const Size(800, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(
       MaterialApp(
         home: RunsToolScreen(
@@ -189,6 +248,10 @@ void main() {
       ),
     );
 
+    tester.view.physicalSize = const Size(800, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(
       MaterialApp(
         home: RunsToolScreen(
@@ -236,6 +299,10 @@ void main() {
       ),
     );
 
+    tester.view.physicalSize = const Size(800, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(
       MaterialApp(
         home: RunsToolScreen(
@@ -256,9 +323,11 @@ void main() {
       expect(find.text(label), findsOneWidget, reason: label);
     }
 
+    expect(find.text('Distance'), findsOneWidget);
+    expect(find.text('Distance unavailable from Health Connect'), findsOneWidget);
+    expect(find.text('Elapsed pace'), findsNothing);
     final detailTexts = _allTextStrings(tester);
     for (final forbidden in [
-      'Distance',
       'Avg pace',
       'Elevation',
       'Moving time',
@@ -296,6 +365,10 @@ void main() {
     );
 
     await tester.pumpWidget(const SizedBox.shrink());
+    tester.view.physicalSize = const Size(800, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(
       MaterialApp(
         home: RunsToolScreen(
@@ -321,6 +394,10 @@ void main() {
     final runStore1 = await _makeRunStore({});
     final syncStore1 = await _makeSyncStore({});
 
+    tester.view.physicalSize = const Size(800, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(
       MaterialApp(
         home: RunsToolScreen(
@@ -338,6 +415,10 @@ void main() {
     final syncStore2 = await _makeSyncStore({});
 
     await tester.pumpWidget(const SizedBox.shrink());
+    tester.view.physicalSize = const Size(800, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(
       MaterialApp(
         home: RunsToolScreen(

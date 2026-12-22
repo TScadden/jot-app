@@ -422,6 +422,9 @@ void main() {
 
       await tester.tap(find.text('Hydration Chat'));
       await tester.pumpAndSettle();
+      // Allow the bounded metadata restore to finish without device storage.
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
       expect(find.text('I feel tired'), findsOneWidget);
       expect(find.text('Drink water and rest.'), findsOneWidget);
       expect(find.text(saveFailureBanner), findsNothing);

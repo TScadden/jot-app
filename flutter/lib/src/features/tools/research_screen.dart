@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:tabs_lab/src/data/billing_service.dart';
 import 'package:tabs_lab/src/data/revenuecat_service.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
+import 'package:tabs_lab/src/data/offline_sync.dart';
+import 'package:tabs_lab/src/features/tools/tool_profile_read.dart';
 import 'package:tabs_lab/src/features/settings/settings_screen.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
@@ -155,13 +157,16 @@ class ResearchToolScreen extends StatefulWidget {
   /// forwarded beside [billingService] to the same Settings push.
   final RevenueCatService? revenueCatService;
 
+  final OfflineSyncSnapshot? snapshot;
+
   const ResearchToolScreen(
       {super.key,
       this.onBack,
       this.backend,
       this.bundle,
       this.billingService,
-      this.revenueCatService});
+      this.revenueCatService,
+      this.snapshot});
 
   @override
   State<ResearchToolScreen> createState() => _ResearchToolScreenState();
@@ -172,6 +177,8 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
   AssetBundle get _bundle => widget.bundle ?? rootBundle;
 
   bool _loading = true;
+  bool _fetching = false;
+  bool _usingSavedConditions = false;
   List<ResearchEntry> _entries = const [];
   List<String> _conditions = const [];
   String? _selectedCondition;
@@ -185,33 +192,63 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
   }
 
   Future<void> _load() async {
+    if (_fetching) return;
+    setState(() {
+      _fetching = true;
+      _loading = true;
+      _conditions = const [];
+      _selectedCondition = null;
+      _usingSavedConditions = false;
+      _error = null;
+    });
+    ToolProfileRead? read;
     try {
       final entries = await loadResearchEntries(_bundle);
-      final profile = await _backend.fetchProfile();
-      final conditions = profile is Map<String, dynamic>
-          ? TabsBackend.decodeProfileList(profile['conditions'])
-              .map((c) => '${c['name'] ?? ''}'.trim())
-              .where((n) => n.isNotEmpty)
-              .toList()
-          : <String>[];
+      read = await ToolProfileRead.start(_backend, snapshot: widget.snapshot);
+      if (!mounted) return;
+      void apply(dynamic value, {required bool saved}) {
+        final conditions = TabsBackend.decodeProfileList(value)
+            .map((c) => '${c['name'] ?? ''}'.trim())
+            .where((n) => n.isNotEmpty)
+            .toList();
+        setState(() {
+          _entries = entries;
+          _conditions = conditions;
+          if (_selectedCondition == null || !_conditions.contains(_selectedCondition)) {
+            _selectedCondition = _conditions.isNotEmpty ? _conditions.first : null;
+          }
+          _usingSavedConditions = saved;
+          _loading = false;
+        });
+      }
+      final cached = read.cached;
+      if (ToolProfileRead.hasSavedList(cached, 'conditions') && await read.isCurrent) {
+        if (!mounted) return;
+        apply(cached!['conditions'], saved: true);
+      }
+      final profile = await read.fetch();
+      if (!await read.isCurrent || profile == null ||
+          decodeConfirmedUserLists(profile['conditions']) == null) {
+        throw StateError('Conditions unavailable');
+      }
+      if (!mounted) return;
+      apply(profile['conditions'], saved: false);
+    } catch (_) {
+      final current = read == null ? false : await read.isCurrent;
       if (!mounted) return;
       setState(() {
-        _entries = entries;
-        _conditions = conditions;
-        // Native: default to the first saved condition.
-        if (_selectedCondition == null ||
-            !_conditions.contains(_selectedCondition)) {
-          _selectedCondition =
-              _conditions.isNotEmpty ? _conditions.first : null;
+        if (!current) {
+          _conditions = const [];
+          _selectedCondition = null;
+          _usingSavedConditions = false;
+        }
+        if (!_usingSavedConditions) {
+          _error = 'Could not load your saved conditions. Check your connection and try again.';
         }
         _loading = false;
       });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _error = 'Could not load your data. Check your connection and try again.';
-        _loading = false;
-      });
+    } finally {
+      if (mounted) setState(() => _fetching = false);
     }
   }
 
@@ -309,12 +346,15 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
     if (_error != null) {
       return ListView(
         padding: const EdgeInsets.symmetric(horizontal: 16),
-        children: [_errorBanner(_error!)],
+        children: [_errorBanner(_error!),
+          TextButton(onPressed: _load, child: const Text('Try again'))],
       );
     }
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 110),
       children: [
+        if (_usingSavedConditions)
+          SavedToolBanner(refreshing: _fetching, onRetry: _load),
         if (_conditions.isEmpty)
           _noConditionsCard()
         else ...[
@@ -375,7 +415,7 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
           ),
           const SizedBox(height: 16),
           ElevatedButton(
-            onPressed: _goToConditions,
+            onPressed: _usingSavedConditions ? null : _goToConditions,
             style: ElevatedButton.styleFrom(
               backgroundColor: NotelColors.primary,
               foregroundColor: Colors.white,

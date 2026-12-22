@@ -299,6 +299,39 @@ void main() {
     });
   });
 
+  group('immediate Project Focus reminder reconciliation', () {
+    test('check-in, undo, cancel touch only changed Project Focus alarms', () async {
+      final fake = RecordingFake();
+      final reminder = ReminderSync(fake);
+      final t = makeTest(start: DateTime(2026, 11, 9, 9), days: 5);
+      fake.daily[ReminderIds.habit] = '19:00';
+      fake.once[ReminderIds.checkIn] = now.add(const Duration(hours: 10));
+      await reminder.syncProjectOnly(projectEnabled: true, focusTests: [t], now: now);
+      final todayId = projectReminderIdForDate(now);
+      expect(fake.once.containsKey(todayId), isTrue);
+      final initialCount = fake.once.length;
+      await reminder.syncProjectOnly(projectEnabled: true,
+          focusTests: [t.copyWith(logs: {'2026-11-11': false})], now: now);
+      expect(fake.once.containsKey(todayId), isFalse);
+      expect(fake.once.length, initialCount - 1);
+      expect(fake.cancelled, [todayId]);
+      await reminder.syncProjectOnly(projectEnabled: true, focusTests: [t], now: now);
+      expect(fake.once.containsKey(todayId), isTrue);
+      await reminder.syncProjectOnly(projectEnabled: true, focusTests: [], now: now);
+      expect(fake.once.keys, [ReminderIds.checkIn]);
+      expect(fake.daily.containsKey(ReminderIds.habit), isTrue);
+    });
+
+    test('stale owner snapshot does not schedule or cancel', () async {
+      final fake = RecordingFake();
+      final t = makeTest(start: DateTime(2026, 11, 9, 9), days: 5);
+      await ReminderSync(fake).syncProjectOnly(projectEnabled: true,
+          focusTests: [t], now: now, stillCurrent: () async => false);
+      expect(fake.once, isEmpty);
+      expect(fake.cancelled, isEmpty);
+    });
+  });
+
   group('SettingsProfileData focus parse path', () {
     test('fromPull carries focusState (JSON string) into focusTests',
         () {

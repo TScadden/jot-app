@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tabs_lab/src/data/notification_service.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
@@ -128,8 +129,8 @@ class _MedServerBackend extends TabsBackend {
 /// A Project Focus backend that models the SERVER the same way,
 /// with a gate that can hold a profile post in flight.
 class _FocusServerBackend extends TabsBackend {
-  _FocusServerBackend({required this.serverBlob})
-      : super(sessionStore: FakeSessionStore()..token = 'tok');
+  _FocusServerBackend({required this.serverBlob, FakeSessionStore? session})
+      : super(sessionStore: session ?? (FakeSessionStore()..token = 'tok'..email = 'fixture@example.invalid'));
 
   Map<String, dynamic> serverBlob;
 
@@ -282,6 +283,82 @@ void main() {
       expect(pushed['ownerKey'], 'keep-me');
       expect(pushed['serverNote'], {'origin': 'web'});
       expect(find.text('Response logged for today!'), findsOneWidget);
+    });
+
+    testWidgets('check-in and Undo preserve fresh logs for other dates', (tester) async {
+      final now = DateTime.now();
+      final start = now.subtract(const Duration(days: 2));
+      final t = focusTestJson(id: 'a', title: 'Experiment', start: start);
+      final backend = await pumpFocus(tester, {'activeTests': [t], 'selectedTestId': 'a'});
+      final yesterday = _dateStr(now.subtract(const Duration(days: 1)));
+      final today = _dateStr(now);
+      backend.serverBlob = {'selectedTestId': 'a', 'activeTests': [
+        {...t, 'logs': {yesterday: false}},
+      ]};
+      await tester.tap(find.text('Yes, I did it'));
+      await tester.pumpAndSettle();
+      expect((backend.profilePosts.last['activeTests'] as List).single['logs'],
+          {yesterday: false, today: true});
+      final earlier = _dateStr(now.subtract(const Duration(days: 2)));
+      backend.serverBlob = {'selectedTestId': 'a', 'activeTests': [
+        {...t, 'logs': {yesterday: false, earlier: true, today: true}},
+      ]};
+      await tester.tap(find.text('Undo'));
+      await tester.pumpAndSettle();
+      expect((backend.profilePosts.last['activeTests'] as List).single['logs'],
+          {yesterday: false, earlier: true});
+    });
+
+    testWidgets('saved check-in reconciles project alarms without touching others', (tester) async {
+      final now = DateTime.now();
+      final t = focusTestJson(id: 'a', title: 'Experiment',
+          start: now.subtract(const Duration(days: 2)));
+      final backend = _FocusServerBackend(
+          serverBlob: {'activeTests': [t], 'selectedTestId': 'a'});
+      final notifications = FakeReminderNotificationService();
+      final todayId = projectReminderIdForDate(now);
+      final tomorrowId = projectReminderIdForDate(DateTime(now.year, now.month, now.day + 1));
+      notifications.once[todayId] = DateTime(now.year, now.month, now.day, 20);
+      notifications.daily[ReminderIds.habit] = '19:00';
+      await tester.pumpWidget(MaterialApp(home: ProjectFocusScreen(
+          backend: backend, notificationService: notifications)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Yes, I did it'));
+      await tester.pumpAndSettle();
+      expect(find.text('Response logged for today!'), findsOneWidget);
+      expect(notifications.once.containsKey(todayId), isFalse);
+      expect(notifications.once.containsKey(tomorrowId), isTrue);
+      expect(notifications.daily[ReminderIds.habit], '19:00');
+    });
+
+    testWidgets('completed project reports recorded log counts without a causal claim', (tester) async {
+      final start = DateTime.now().subtract(const Duration(days: 12));
+      final t = focusTestJson(id: 'finished', title: 'Finished experiment',
+          start: start, logs: {_dateStr(start): true,
+              _dateStr(start.add(const Duration(days: 1))): false});
+      await pumpFocus(tester, {'activeTests': [t], 'selectedTestId': 'finished'});
+      await tester.tap(find.text('Finished experiment'));
+      await tester.pumpAndSettle();
+      expect(find.text('Your check-in summary'), findsOneWidget);
+      expect(find.text('2 of 7 days logged'), findsOneWidget);
+      expect(find.text('1 completed · 1 not today · 5 not logged'), findsOneWidget);
+      expect(find.textContaining('not proof'), findsOneWidget);
+      expect(find.text('View Your Results'), findsOneWidget);
+    });
+
+    testWidgets('owner switch refuses a stale project mutation', (tester) async {
+      final store = FakeSessionStore()..token = 'first'..email = 'one@example.invalid';
+      final t = focusTestJson(id: 'a', title: 'Experiment',
+          start: DateTime.now().subtract(const Duration(days: 2)));
+      final backend = _FocusServerBackend(
+          serverBlob: {'activeTests': [t], 'selectedTestId': 'a'}, session: store);
+      await tester.pumpWidget(MaterialApp(home: ProjectFocusScreen(backend: backend)));
+      await tester.pumpAndSettle();
+      await store.saveSession(token: 'second', refreshToken: 'r', email: 'two@example.invalid');
+      await tester.tap(find.text('Yes, I did it'));
+      await tester.pumpAndSettle();
+      expect(backend.profilePosts, isEmpty);
+      expect(find.textContaining('Could not save your check-in'), findsOneWidget);
     });
 
     testWidgets(

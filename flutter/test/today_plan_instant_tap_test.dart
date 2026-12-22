@@ -12,6 +12,8 @@ import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/features/home/today_summary_card.dart';
 
+import 'package:tabs_lab/src/data/log_entry_outbox.dart';
+
 import 'test_helpers.dart';
 
 /// Plan-tap instant-response suite (founder report, Nov 2, 2026):
@@ -214,6 +216,16 @@ Future<void> drainChain(WidgetTester tester, StallServer server) async {
 }
 
 void main() {
+  setUp(() {
+    final disk = <String, String>{};
+    LogEntryOutbox.instance
+      ..debugReset()
+      ..debugSetStore(
+        read: (key) async => disk[key],
+        write: (key, value) async { disk[key] = value; },
+        delete: (key) async { disk.remove(key); },
+      );
+  });
   setUp(TabsBackend.debugResetSharedCaches);
   setUp(() {
     final mem = <String, String>{};

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -8,8 +9,10 @@ import 'package:tabs_lab/src/data/hc_availability.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_queries.dart';
+import 'package:tabs_lab/src/data/offline_sync.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/home/vitals_strip.dart';
+import 'package:tabs_lab/src/features/tools/tool_profile_read.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
 import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
@@ -59,8 +62,12 @@ class KeyMetricsScreen extends StatefulWidget {
   /// production (built from [healthConnect]).
   final HealthHistoryQueries? historyQueries;
 
+  /// Test seam for the already-warmed account-bound offline store. The
+  /// metrics screen never reads or writes profile snapshots.
+  final OfflineSyncSnapshot? snapshot;
+
   const KeyMetricsScreen(
-      {super.key, this.backend, this.healthConnect, this.historyQueries});
+      {super.key, this.backend, this.healthConnect, this.historyQueries, this.snapshot});
 
   @override
   State<KeyMetricsScreen> createState() => _KeyMetricsScreenState();
@@ -84,11 +91,32 @@ class _MetricsData {
     this.hrv,
     this.hcConnected = false,
   });
+
+  bool get hasValue => avgHr != null || weightLbs != null ||
+      breathingRate != null || bloodOxygen != null || restingHr != null || hrv != null;
+
+  /// Compose only fresh profile fallbacks at render time. The per-date
+  /// cache continues to store LOCAL measurements only, even if the
+  /// profile arrives later or fails.
+  _MetricsData withProfile(Map<String, dynamic>? profile, bool today) {
+    final kg = profile?['weightKg'];
+    return _MetricsData(
+      avgHr: avgHr ?? (today ? nonZeroInt(profile?['todayAvgHr']) : null),
+      weightLbs: weightLbs ?? (kg is num && kg > 0 ? kg.toDouble() * 2.20462 : null),
+      breathingRate: breathingRate,
+      bloodOxygen: bloodOxygen,
+      restingHr: restingHr,
+      hrv: hrv,
+      hcConnected: hcConnected,
+    );
+  }
 }
 
 class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
-  TabsBackend get _backend => widget.backend ?? TabsBackend();
-  HealthConnectService get _hc => widget.healthConnect ?? HealthConnectService();
+  late final TabsBackend _backend = widget.backend ?? TabsBackend();
+  // Keep one bridge instance for the six-read batch's error-code claim
+  // protocol; default construction must not replace it between reads.
+  late final HealthConnectService _hc = widget.healthConnect ?? HealthConnectService();
 
   /// R70 WS2 — one union reader instance for the screen, so its
   /// per-metric failure tracking (the service's error code) always
@@ -110,7 +138,12 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
   }
 
   bool _loading = true;
+  bool _profileLoading = true;
+  bool _localBusy = true;
+  bool _restingFallbackLoading = false;
   bool _exporting = false;
+  int _loadTicket = 0;
+  ToolProfileRead? _scope;
   _MetricsData _data = const _MetricsData();
   String? _error;
   DateTime _selectedDate = DateTime.now();
@@ -227,37 +260,112 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
     return _readGuardedClaim(call);
   }
 
-  Future<void> _load() async {
-    // Perf fix: the profile pull (network) and the Health Connect
-    // availability probe (bridge) are independent — start both
-    // before awaiting either, instead of paying them serially.
-    final profileFuture = _backend.fetchProfile();
-    final grantFuture = _guarded(() => _hc.probeGrantState());
+  static const _unavailable =
+      'Could not load your metrics. Check your connection and try again.';
+
+  void _clearView(int ticket) {
+    if (!mounted || ticket != _loadTicket) return;
+    // Invalidate BOTH independent branches. A delayed profile or device
+    // result from the departing account cannot repopulate this screen.
+    _loadTicket++;
+    _scope = null;
+    _perDateCache.clear();
+    setState(() {
+      _data = const _MetricsData();
+      _profile = null;
+      _grantSnapshot = null;
+      _datesWithData = const {};
+      _loading = false;
+      _profileLoading = false;
+      _localBusy = false;
+      _restingFallbackLoading = false;
+      _error = _unavailable;
+    });
+  }
+
+  Future<bool> _current(ToolProfileRead scope, int ticket) async {
+    if (!mounted || ticket != _loadTicket) return false;
+    final current = await scope.isCurrent;
+    if (!mounted || ticket != _loadTicket) return false;
+    if (!current) _clearView(ticket);
+    return current;
+  }
+
+  /// Profile fetch runs independently of the device bridge and only adds
+  /// known fallback values. It can never clear the local measurement grid.
+  Future<void> _refreshProfile(ToolProfileRead scope, int ticket,
+      {bool invalidate = false}) async {
     Map<String, dynamic>? profile;
-    String? error;
     try {
-      profile = await profileFuture;
-      if (profile == null) {
-        error =
-            'Could not load your metrics. Check your connection and try again.';
-      }
+      if (invalidate) _backend.invalidateSyncPull();
+      profile = await scope.fetch();
+    } catch (_) {}
+    if (!await _current(scope, ticket)) return;
+    if (!mounted) return;
+    setState(() {
+      _profile = profile;
+      _profileLoading = false;
+      _error = profile == null ? _unavailable : null;
+    });
+  }
+
+  Future<void> _retryProfile() async {
+    final scope = _scope;
+    final ticket = _loadTicket;
+    if (scope == null || _profileLoading) return;
+    if (!await _current(scope, ticket)) return;
+    if (!mounted) return;
+    setState(() {
+      _profileLoading = true;
+      _error = null;
+    });
+    await _refreshProfile(scope, ticket, invalidate: true);
+  }
+
+  Future<void> _load() async {
+    final ticket = ++_loadTicket;
+    _scope = null;
+    _perDateCache.clear();
+    setState(() {
+      _loading = true;
+      _localBusy = true;
+      _restingFallbackLoading = false;
+      _profileLoading = true;
+      _profile = null;
+      _data = const _MetricsData();
+      _datesWithData = const {};
+      _error = null;
+    });
+    ToolProfileRead scope;
+    try {
+      scope = await ToolProfileRead.start(_backend, snapshot: widget.snapshot);
     } catch (_) {
-      error =
-          'Could not load your metrics. Check your connection and try again.';
+      _clearView(ticket);
+      return;
     }
-    _profile = profile;
+    if (!await _current(scope, ticket)) return;
+    _scope = scope;
 
-    // HC Grant Hardening §3.4 — one probe per load; the snapshot
-    // is stored for this screen's per-read gates (date changes
-    // reuse it via [_loadDate]).
-    _grantSnapshot = await grantFuture;
-    final missing = _grantSnapshot?.missingIfKnown;
+    // Dispatch both chains under the same account fence. Neither chain
+    // waits for the other; local data is visible even on a stalled pull.
+    unawaited(_refreshProfile(scope, ticket));
+    final grant = await _guarded(() => _hc.probeGrantState());
+    if (!await _current(scope, ticket)) return;
+    _grantSnapshot = grant;
+    final missing = grant?.missingIfKnown;
+    final data = await _loadDate(_selectedDate, hcConnected: _anyHcAttempt,
+        onPrimary: (primary) => _paintPrimary(primary, scope, ticket));
+    if (!await _current(scope, ticket)) return;
+    if (!mounted) return;
+    setState(() {
+      _loading = false;
+      _restingFallbackLoading = false;
+      _data = data;
+    });
 
-    // History sets for the selector/picker selectability (native
-    // checks historical HR, sleep, and calories). R70 WS2: from
-    // the union — the maps only carry real (positive) values.
-    // HC Grant Hardening §3.4: the union load includes only the
-    // metrics whose own gates pass.
+    // The picker uses history availability, but the primary day tiles do
+    // not depend on that extra query. Keep date/export controls serialized
+    // until history settles to preserve bridge error-code ownership.
     final unionMetrics = <HistoryMetric>{
       if (hcShouldAttemptRead(
           reportMetricPermissions[HistoryMetric.restingHr]!, missing))
@@ -267,23 +375,30 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
           anySufficient: true))
         HistoryMetric.calories,
     };
+    HistoryUnion? union;
     if (unionMetrics.isNotEmpty) {
-      final union =
-          await _guarded(() => _queries.loadDays(7, metrics: unionMetrics));
+      union = await _guarded(() => _queries.loadDays(7, metrics: unionMetrics));
+    }
+    if (!await _current(scope, ticket)) return;
+    if (!mounted) return;
+    setState(() {
       _datesWithData = {
         ...?union?.restingHr.keys,
         ...?union?.sleepMinutes.keys,
         ...?union?.calories.keys,
       };
-    }
+      _localBusy = false;
+    });
+  }
 
-    final data =
-        await _loadDate(_selectedDate, hcConnected: _anyHcAttempt);
+  Future<void> _paintPrimary(_MetricsData primary, ToolProfileRead scope,
+      int ticket) async {
+    if (!await _current(scope, ticket)) return;
     if (!mounted) return;
     setState(() {
+      _data = primary;
+      _restingFallbackLoading = true;
       _loading = false;
-      _error = error;
-      _data = data;
     });
   }
 
@@ -291,7 +406,10 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
   /// attempted" under the stored grant snapshot (never the old
   /// global verdict); the individual reads gate per type inside.
   Future<_MetricsData> _loadDate(DateTime date,
-      {required bool hcConnected}) async {
+      {required bool hcConnected,
+        required Future<void> Function(_MetricsData) onPrimary}) async {
+    final scope = _scope;
+    final ticket = _loadTicket;
     final key = _dateStr(date);
     final cached = _perDateCache[key];
     if (cached != null) return cached;
@@ -302,13 +420,6 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
     double? oxygen;
     int? restingHr;
     double? hrv;
-
-    final profile = _profile;
-    final kg = profile?['weightKg'];
-    if (kg is num && kg > 0) weightLbs = kg.toDouble() * 2.20462;
-    if (key == _dateStr(DateTime.now())) {
-      avgHr = nonZeroInt(profile?['todayAvgHr']);
-    }
 
     // Vera F5(b): if ANY read for this date failed / timed out, the
     // assembled result is incomplete — it must NOT enter
@@ -357,20 +468,6 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
       final resting = await restingFuture;
       anyReadFailed = anyReadFailed || resting.failed;
       restingHr = nonZeroInt(resting.value);
-      if (restingHr == null &&
-          hcShouldAttemptRead(
-              reportMetricPermissions[HistoryMetric.restingHr]!,
-              _grantSnapshot?.missingIfKnown)) {
-        // R70 WS2 — the resting-HR history fallback reads the union
-        // (store ∪ fresh HC); a failed union read marks the date
-        // load failed exactly as a failed bridge read did (F5b).
-        // HC Grant Hardening §3.4: the fallback is gated on the
-        // report pair, the same set the union metric reads.
-        final hist = await _unionGuarded(() =>
-            _queries.loadDays(7, metrics: {HistoryMetric.restingHr}));
-        anyReadFailed = anyReadFailed || hist.failed;
-        restingHr = hist.value?.restingHr[key];
-      }
 
       final weight = await weightFuture;
       anyReadFailed = anyReadFailed || weight.failed;
@@ -388,7 +485,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
       hrv = nonZeroDouble(hrvRes.value);
     }
 
-    final data = _MetricsData(
+    _MetricsData result() => _MetricsData(
       avgHr: avgHr,
       weightLbs: weightLbs,
       breathingRate: breathing,
@@ -397,23 +494,51 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
       hrv: hrv,
       hcConnected: hcConnected,
     );
-    if (!anyReadFailed) _perDateCache[key] = data;
+    if (hcConnected && restingHr == null &&
+        hcShouldAttemptRead(
+            reportMetricPermissions[HistoryMetric.restingHr]!,
+            _grantSnapshot?.missingIfKnown)) {
+      // The fallback is an independent range lookup. Publish all directly
+      // answered measurements before it runs; a slow history request
+      // must not hide five working device readings.
+      await onPrimary(result());
+      if (scope != null && await _current(scope, ticket)) {
+        final hist = await _unionGuarded(() =>
+            _queries.loadDays(7, metrics: {HistoryMetric.restingHr}));
+        anyReadFailed = anyReadFailed || hist.failed;
+        restingHr = hist.value?.restingHr[key];
+      }
+    }
+    final data = result();
+    if (!anyReadFailed && scope != null && await _current(scope, ticket)) {
+      _perDateCache[key] = data;
+    }
     return data;
   }
 
   Future<void> _selectDate(DateTime date) async {
-    if (_dateStr(date) == _selectedKey && !_loading) return;
+    if (_localBusy || _exporting || _dateStr(date) == _selectedKey) return;
+    final scope = _scope;
+    final ticket = _loadTicket;
+    if (scope == null || !await _current(scope, ticket)) return;
+    if (!mounted || _localBusy) return;
     setState(() {
       _selectedDate = date;
       _loading = true;
+      _localBusy = true;
+      _restingFallbackLoading = false;
     });
     // Date changes reuse the grant snapshot stored by [_load]
     // (carried on the data) — no re-probe per date.
-    final data = await _loadDate(date, hcConnected: _data.hcConnected);
+    final data = await _loadDate(date, hcConnected: _data.hcConnected,
+        onPrimary: (primary) => _paintPrimary(primary, scope, ticket));
+    if (!await _current(scope, ticket)) return;
     if (!mounted) return;
     setState(() {
       _data = data;
       _loading = false;
+      _restingFallbackLoading = false;
+      _localBusy = false;
     });
   }
 
@@ -438,6 +563,10 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
   // ── CSV export (native exportMetricsCsv + dialog) ────────────────
 
   Future<void> _exportCsv(int days, bool includeSpikes) async {
+    final scope = _scope;
+    final ticket = _loadTicket;
+    if (_localBusy || _exporting || scope == null || !await _current(scope, ticket)) return;
+    if (!mounted) return;
     setState(() => _exporting = true);
     try {
       final resolvedDays = days == -1 ? 3650 : days;
@@ -462,6 +591,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
               if (includeSpikes && days != -1) HistoryMetric.spikes,
             },
           ));
+      if (!await _current(scope, ticket)) return;
       if (unionRes.failed || unionRes.value == null) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
@@ -523,6 +653,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
       );
       final fileName =
           days == -1 ? 'jot_metrics_alltime.csv' : 'jot_metrics_${days}d.csv';
+      if (!await _current(scope, ticket)) return;
       final bool ok;
       if (defaultTargetPlatform == TargetPlatform.iOS) {
         // iOS: `exportCsvFile` is an Android-only bridge method
@@ -783,13 +914,13 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
               icon: Icon(Icons.download,
                   color: NotelColors.textSecondary,
                   semanticLabel: 'Export CSV'),
-              onPressed: _showExportDialog,
+              onPressed: _localBusy || _scope == null ? null : _showExportDialog,
             ),
           IconButton(
             icon: Icon(Icons.calendar_month,
                 color: NotelColors.textSecondary,
                 semanticLabel: 'Select Date'),
-            onPressed: _pickDate,
+            onPressed: _localBusy || _exporting || _scope == null ? null : _pickDate,
           ),
         ],
       ),
@@ -815,7 +946,8 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
         ),
       );
     }
-    if (_error != null) {
+    final d = _data.withProfile(_profile, _isTodaySelected);
+    if (_error != null && !d.hasValue && !_restingFallbackLoading) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 32),
@@ -833,12 +965,8 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
                   textAlign: TextAlign.center),
               const SizedBox(height: 24),
               ElevatedButton(
-                onPressed: () {
-                  setState(() {
-                    _loading = true;
-                    _error = null;
-                  });
-                  _perDateCache.clear();
+                onPressed: _localBusy ? null : () {
+                  _backend.invalidateSyncPull();
                   _load();
                 },
                 style: ElevatedButton.styleFrom(
@@ -855,7 +983,9 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
       );
     }
 
-    final d = _data;
+    String? getProfileNote(Object? value) => value != null ? null :
+        _profileLoading ? 'Waiting for synced profile' :
+        _error != null ? 'Synced profile unavailable' : null;
     final isToday = _isTodaySelected;
     String? nightNote(String name, Object? value) =>
         (isToday && value == null)
@@ -864,16 +994,27 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
 
     return Column(
       children: [
+        if (_profileLoading || _error != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                Icon(Icons.cloud_outlined, size: 18, color: NotelColors.textSecondary),
+                const SizedBox(width: 8),
+                Expanded(child: Text(
+                  _profileLoading ? (d.hasValue ? 'Loading synced profile · device readings shown' : 'Loading synced profile') :
+                      (d.hasValue ? 'Synced profile unavailable · showing device readings' : 'Synced profile unavailable'),
+                  style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+                )),
+                if (!_profileLoading)
+                  TextButton(onPressed: _retryProfile, child: const Text('Try again')),
+              ],
+            ),
+          ),
         _daySelector(),
         const SizedBox(height: 16),
         Expanded(
-          child: GridView.count(
-            crossAxisCount: 2,
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
-            mainAxisSpacing: 16,
-            crossAxisSpacing: 16,
-            childAspectRatio: 0.78,
-            children: [
+          child: _metricGrid([
               MetricTile(
                 title: 'Heart Rate',
                 value: d.avgHr == null ? null : '${d.avgHr}',
@@ -882,6 +1023,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
                 color: NotelColors.primary,
                 isLoading: false,
                 subtitle: 'Daytime average (7am–11pm)',
+                customNote: isToday ? getProfileNote(d.avgHr) : null,
               ),
               MetricTile(
                 title: 'Weight',
@@ -889,6 +1031,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
                 unit: 'lbs',
                 icon: Icons.monitor_weight,
                 color: NotelColors.info,
+                customNote: getProfileNote(d.weightLbs),
               ),
               MetricTile(
                 title: 'Breathing Rate',
@@ -915,6 +1058,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
                 icon: Icons.bedtime,
                 color: const Color(0xFFBA68C8),
                 subtitle: 'Last daily reading',
+                customNote: _restingFallbackLoading ? 'Loading resting HR history' : null,
               ),
               MetricTile(
                 title: 'HRV',
@@ -929,6 +1073,41 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
         ),
       ],
     );
+  }
+
+  // Six metric cards, in equal-height pairs. A fixed grid aspect
+  // ratio used to clip longer missing-data notes on compact phones.
+  // Preserve the original minimum size, but let each row grow to its
+  // content (including accessibility text scaling) without cropping.
+  Widget _metricGrid(List<Widget> tiles) {
+    return LayoutBuilder(builder: (context, constraints) {
+      final minHeight = ((constraints.maxWidth - 48) / 2 / 0.78)
+          .clamp(180.0, double.infinity).toDouble();
+      Widget cell(Widget child) => Expanded(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: minHeight),
+          child: child,
+        ),
+      );
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
+        children: [
+          for (var i = 0; i < tiles.length; i += 2) ...[
+            if (i != 0) const SizedBox(height: 16),
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  cell(tiles[i]),
+                  const SizedBox(width: 16),
+                  cell(i + 1 < tiles.length ? tiles[i + 1] : const SizedBox()),
+                ],
+              ),
+            ),
+          ],
+        ],
+      );
+    });
   }
 
   /// Native last-7-days selector: weekday label + circled day number;
@@ -946,13 +1125,13 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           for (final date in days)
-            Builder(builder: (context) {
+            Expanded(child: Builder(builder: (context) {
               final hasData = _dateHasData(date);
               final isSelected = _dateStr(date) == _selectedKey;
               return Opacity(
                 opacity: hasData ? 1 : 0.3,
                 child: InkWell(
-                  onTap: hasData ? () => _selectDate(date) : null,
+                  onTap: hasData && !_localBusy && !_exporting ? () => _selectDate(date) : null,
                   borderRadius: BorderRadius.circular(24),
                   child: SizedBox(
                     width: 44,
@@ -1005,7 +1184,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
                   ),
                 ),
               );
-            }),
+            })),
         ],
       ),
     );

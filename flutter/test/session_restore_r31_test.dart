@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -11,6 +12,7 @@ import 'package:tabs_lab/src/data/onboarding_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/weather_api.dart';
 import 'package:tabs_lab/src/features/auth/email_verification_screen.dart';
+import 'package:tabs_lab/src/features/auth/login_screen.dart';
 import 'package:tabs_lab/src/features/home/home_screen.dart';
 import 'package:tabs_lab/src/features/onboarding/welcome_screen.dart';
 
@@ -69,6 +71,22 @@ class _VerifiedThrowingStore extends FakeSessionStore {
   @override
   Future<bool?> readEmailVerified() async =>
       throw StateError('fake verified read failure');
+}
+
+class _LaunchTokenStore extends FakeSessionStore {
+  int failures = 0;
+  Completer<String?>? deferredRead;
+
+  @override
+  Future<String?> readToken() async {
+    if (failures > 0) {
+      failures--;
+      throw StateError('fake token read failure');
+    }
+    final deferred = deferredRead;
+    if (deferred != null) return deferred.future;
+    return super.readToken();
+  }
 }
 
 void main() {
@@ -1107,6 +1125,52 @@ void main() {
       expect(find.byType(HomeScreen), findsOneWidget);
       expect(find.byType(EmailVerificationScreen), findsNothing);
       await tester.pump(const Duration(milliseconds: 300));
+    });
+
+    testWidgets('a slow secure-store read does not show sign-in',
+        (tester) async {
+      final read = Completer<String?>();
+      final store = _LaunchTokenStore()
+        ..token = _oldAccess
+        ..refreshToken = _oldRefresh
+        ..email = _email
+        ..deferredRead = read;
+      await pumpFlow(tester, store);
+
+      expect(find.byType(WelcomeScreen), findsNothing);
+      expect(find.byType(LoginScreen), findsNothing);
+      expect(find.bySemanticsLabel('Restoring your session'), findsOneWidget);
+      store.deferredRead = null;
+      read.complete(_oldAccess);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.byType(HomeScreen), findsOneWidget);
+      expect(store.refreshToken, _oldRefresh);
+    });
+
+    testWidgets('unreadable credentials are retained, then restored on retry',
+        (tester) async {
+      final store = _LaunchTokenStore()
+        ..token = _oldAccess
+        ..refreshToken = _oldRefresh
+        ..email = _email
+        ..failures = 2;
+      await pumpFlow(tester, store);
+
+      expect(find.byType(WelcomeScreen), findsNothing);
+      expect(find.byType(LoginScreen), findsNothing);
+      expect(find.text('Could not open your saved session'), findsOneWidget);
+      expect(store.token, _oldAccess);
+      expect(store.refreshToken, _oldRefresh);
+
+      await tester.tap(find.text('Try again'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.byType(HomeScreen), findsOneWidget);
+      expect(store.token, _oldAccess);
+      expect(store.refreshToken, _oldRefresh);
     });
 
     testWidgets('fresh install (no stored session) still lands on '

@@ -27,6 +27,8 @@ Future<void> _pumpCard(
   String fieldId, {
   List<WrappedRow> rows = const [],
   List<WrappedRow> closingRows = _fallbacks,
+  String body = 'I tracked my health for 271 days with Tabs!',
+  String? sourceLine,
 }) async {
   const size = Size(540, 960);
   tester.view.physicalSize = size;
@@ -42,7 +44,8 @@ Future<void> _pumpCard(
           kicker: '2026 Wrapped',
           heroValue: '42',
           heroLabel: 'things this year',
-          body: 'I tracked my health for 271 days with Tabs!',
+          body: body,
+          sourceLine: sourceLine,
           rows: rows,
         ),
         year: 2026,
@@ -125,6 +128,31 @@ void main() {
     final hero = tester.widget<Text>(find.byKey(const ValueKey('wrappedHero_closing')));
     expect(lead.style?.fontFamily, 'Montserrat');
     expect(hero.style?.fontFamily, 'Anton');
+  });
+
+  testWidgets('closing long message uses the full width and footer clears tiles',
+      (tester) async {
+    const longBody = 'A 42-day best streak, and 982 entries. You kept track of '
+        'the little things that mattered, especially the days that felt harder. '
+        'Your notebook can help you review patterns, share questions with '
+        'your care team, and prepare for the year ahead. See you in Wrapped 2027.';
+    await _pumpCard(tester, 'closing', 'g12', body: longBody,
+        sourceLine: 'Your Tabs year started March 3, 2026 — every card in this '
+            'deck covers that window.');
+    final body = find.byKey(const ValueKey('wrappedBody_closing'));
+    final source = find.byKey(const ValueKey('wrappedSource_closing'));
+    final footer = find.byKey(const ValueKey('wrappedFoot_closing'));
+    final tiles = _tileKeys(tester).map((key) => find.byKey(key!)).toList();
+    final bodyRect = tester.getRect(body);
+    expect(bodyRect.width, greaterThanOrEqualTo(430));
+    expect(tester.widget<Text>(body).style!.fontSize, greaterThanOrEqualTo(23));
+    for (final tile in tiles) {
+      expect(bodyRect.bottom, lessThan(tester.getTopLeft(tile).dy));
+      expect(tester.getBottomLeft(tile).dy, lessThan(tester.getTopLeft(source).dy));
+    }
+    expect(tester.getBottomLeft(source).dy, lessThanOrEqualTo(tester.getTopLeft(footer).dy));
+    expect(tester.getBottomLeft(footer).dy, lessThan(960));
+    expect(tester.takeException(), isNull);
   });
 
   test('pubspec declares the nested Wrapped SVG assets and Flutter bundles them', () async {

@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import 'package:tabs_lab/src/data/notification_service.dart';
+import 'package:tabs_lab/src/data/offline_sync.dart';
 import 'package:tabs_lab/src/features/tools/reminders_screen.dart';
 
 /// Round 47 — keeps the device's local notifications in step with
@@ -308,4 +309,47 @@ Future<bool> reconcileReminderAlarms(
     }
   }
   return allOk;
+}
+
+
+/// Use only a complete, confirmed server profile for a missing-row sweep.
+/// Missing/malformed/unknown reminder rows are not proof of deletion.
+List<ReminderModel>? confirmedReminderModels(Map<String, dynamic> profile) {
+  if (!profile.containsKey('reminders')) return null;
+  final raw = decodeConfirmedUserLists(profile['reminders']);
+  if (raw == null || raw.any((row) => row is! Map<String, dynamic>)) {
+    return null;
+  }
+  final models = parseReminderModels(raw.cast<Map<String, dynamic>>());
+  if (models.length != raw.length ||
+      models.any((row) => !isReminderIdSchedulable(row.id))) {
+    return null;
+  }
+  return models;
+}
+
+/// This range belongs exclusively to user-reminder plugin alarms.
+/// Do not inspect notification text, touch event/check-in/appointment
+/// ids, or cancel any slot still expected by the live profile.
+bool isUserReminderPluginId(int id) =>
+    id >= reminderSlotId(1, 0) &&
+    id <= reminderSlotId(reminderMaxSchedulableId, reminderMaxSlot);
+
+Future<void> pruneConfirmedOrphanedReminderAlarms(
+  ReminderNotificationService service,
+  List<ReminderModel> confirmed, {
+  required Future<bool> Function() isStillCurrent,
+}) async {
+  final expected = {
+    for (final row in confirmed) ...expectedReminderPluginIds(row),
+  };
+  if (!await isStillCurrent()) return;
+  final pending = await service.pendingRequests();
+  for (final id in pending.toSet()) {
+    if (!isUserReminderPluginId(id) || expected.contains(id)) continue;
+    // A sign-out or more recent local save can supersede the list
+    // between the pending read and any individual cancellation.
+    if (!await isStillCurrent()) return;
+    await service.cancel(id);
+  }
 }

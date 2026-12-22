@@ -2,13 +2,13 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:fit_tool/fit_tool.dart' as fit;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/run_file_parser.dart';
 
 /// Runs tool parser pins (SPEC.md / RECON §6 fixtures): GPX/TCX
 /// values are hand-verifiable from the fixture files; malformed
-/// input never throws; FIT is recognised-but-unsupported with
-/// Juno §D4 copy; the cross-format duplicate pair shares one
+/// input never throws, FIT is CRC-checked, and the cross-format pair shares one
 /// fingerprint (dedupe tier 2).
 
 Future<List<int>> _fixture(String name) =>
@@ -21,6 +21,37 @@ ParsedRun _ok(RunParseResult r) {
 
 void main() {
   group('GPX', () {
+    test('route stays segmented and can be explicitly stripped', () async {
+      final run = _ok(await parseRunFileInBackground(
+        bytes: await _fixture('run_hr.gpx'),
+        fileName: 'run_hr.gpx',
+      ));
+      expect(run.routeSegments.map((segment) => segment.length), [3, 2]);
+      final stripped = run.withoutRoute();
+      expect(stripped.routeSegments, isEmpty);
+      expect(stripped.distanceMeters, run.distanceMeters);
+      expect(stripped.fingerprint, run.fingerprint);
+    });
+
+    test('route bounds are enforced and retain both endpoints', () {
+      final compact = compactRunRoute([
+        List.generate(1000, (i) => RunRoutePoint(latitude: 42 + i / 10000, longitude: 14)),
+      ]);
+      expect(compact.single.length, kRunRoutePointCap);
+      expect(compact.single.first.latitude, 42);
+      expect(compact.single.last.latitude, closeTo(42.0999, 0.00001));
+      expect(const RunRoutePoint(latitude: 91, longitude: 14).isValid, isFalse);
+      expect(const RunRoutePoint(latitude: 42, longitude: double.nan).isValid, isFalse);
+    });
+
+    test('multiple tracks fail clearly instead of becoming one fake run', () {
+      final result = parseRunFile(
+        bytes: utf8.encode('<gpx><trk/><trk/></gpx>'),
+        fileName: 'multi.gpx',
+      ) as RunParseFailure;
+      expect(result.code, RunParseFailureCode.multipleActivities);
+    });
+
     test('run_basic.gpx: haversine distance, elapsed, moving, gain',
         () async {
       final run = _ok(parseRunFile(
@@ -90,6 +121,28 @@ void main() {
   });
 
   group('TCX', () {
+    test('elapsed spans a pause, not just the lap timer total', () async {
+      final source = utf8.decode(await _fixture('run_treadmill.tcx'));
+      final run = _ok(parseRunFile(
+        bytes: utf8.encode(source.replaceAll('T12:20:00Z', 'T12:25:00Z')),
+        fileName: 'paused.tcx',
+      ));
+      expect(run.elapsedSec, 1500);
+      expect(run.movingSec, 1200);
+      expect(run.elapsedEstimated, isFalse);
+      expect(run.routeSegments, isEmpty);
+    });
+
+    test('multiple activities are not silently dropped', () {
+      final result = parseRunFile(
+        bytes: utf8.encode('<TrainingCenterDatabase><Activities>'
+            '<Activity Sport="Running"/><Activity Sport="Biking"/>'
+            '</Activities></TrainingCenterDatabase>'),
+        fileName: 'multi.tcx',
+      ) as RunParseFailure;
+      expect(result.code, RunParseFailureCode.multipleActivities);
+    });
+
     test('run_basic.tcx: lap aggregates are authoritative', () async {
       final run = _ok(parseRunFile(
         bytes: await _fixture('run_basic.tcx'),
@@ -140,7 +193,7 @@ void main() {
       expect(f.title, "Couldn't import this file");
       expect(
         f.body,
-        "This file couldn't be read as a GPX or TCX run. It may be damaged or in a different format. No run was imported and no History entry was added.",
+        "This file couldn't be read as a GPX, TCX or FIT run. It may be damaged or in a different format. No run was imported and no History entry was added.",
       );
     });
 
@@ -158,30 +211,15 @@ void main() {
       expect(r, isA<RunParseFailure>());
     });
 
-    test('FIT header bytes are unsupported with Juno D4 copy', () {
-      // Minimal FIT-shaped header: size byte + protocol/profile
-      // bytes + the ".FIT" magic at offset 8 + CRC bytes.
+    test('partial FIT header and wrong extension are malformed', () {
       final bytes = Uint8List.fromList([
         14, 32, 0, 0, 0, 0, 0, 0, 0x2E, 0x46, 0x49, 0x54, 0, 0,
         ...List.filled(64, 0),
       ]);
-      final r = parseRunFile(bytes: bytes, fileName: 'device.fit');
-      expect(r, isA<RunParseFailure>());
-      final f = r as RunParseFailure;
-      expect(f.code, RunParseFailureCode.unsupported);
-      expect(f.title, 'Format not supported yet');
-      expect(
-        f.body,
-        'Tabs imports GPX and TCX run files in this version. FIT files are not supported yet. Export this activity as GPX or TCX and try again. No run was imported.',
-      );
-    });
-
-    test('.fit extension alone is unsupported even without header', () {
-      final r = parseRunFile(
-        bytes: utf8.encode('garbage'),
-        fileName: 'device.fit',
-      );
-      expect((r as RunParseFailure).code, RunParseFailureCode.unsupported);
+      for (final payload in [bytes, utf8.encode('garbage')]) {
+        final result = parseRunFile(bytes: payload, fileName: 'broken.fit');
+        expect((result as RunParseFailure).code, RunParseFailureCode.malformed);
+      }
     });
 
     test('an unrelated text file is unsupported', () {
@@ -197,6 +235,75 @@ void main() {
       final r = parseRunFile(bytes: big, fileName: 'big.gpx');
       expect(r, isA<RunParseFailure>());
       expect((r as RunParseFailure).code, RunParseFailureCode.tooLarge);
+    });
+  });
+
+  group('FIT activity', () {
+    Uint8List fixture({bool multiple = false, bool course = false}) {
+      final start = DateTime.utc(2026, 4, 1, 14).millisecondsSinceEpoch;
+      final builder = fit.FitFileBuilder();
+      builder.add(fit.FileIdMessage()
+        ..type = course ? fit.FileType.course : fit.FileType.activity
+        ..timeCreated = start);
+      builder.add(fit.RecordMessage(localId: 1)
+        ..timestamp = start
+        ..positionLat = 32.2
+        ..positionLong = -111.1
+        ..distance = 0
+        ..heartRate = 120);
+      builder.add(fit.RecordMessage(localId: 1)
+        ..timestamp = start + 60000
+        ..positionLat = 32.201
+        ..positionLong = -111.1
+        ..distance = 150
+        ..heartRate = 140);
+      for (var i = 0; i < (multiple ? 2 : 1); i++) {
+        builder.add(fit.SessionMessage(localId: 2)
+          ..timestamp = start + 90000
+          ..startTime = start
+          ..sport = fit.Sport.running
+          ..totalElapsedTime = 90
+          ..totalTimerTime = 60
+          ..totalDistance = 150
+          ..totalAscent = 10
+          ..avgHeartRate = 130
+          ..maxHeartRate = 140
+          ..totalCalories = 25);
+      }
+      return builder.build().toBytes();
+    }
+
+    test('decodes real binary, keeps recorded timer distinct from moving',
+        () async {
+      final run = _ok(await parseRunFileInBackground(
+        bytes: fixture(),
+        fileName: 'run.fit',
+      ));
+      expect(run.format, RunFileFormat.fit);
+      expect(run.sportLabel, 'Running');
+      expect(run.elapsedSec, 90);
+      expect(run.timerSec, 60);
+      expect(run.movingSec, isNull);
+      expect(run.distanceMeters, 150);
+      expect(run.avgHrBpm, 130);
+      expect(run.maxHrBpm, 140);
+      expect(run.calories, 25);
+      expect(run.elevationGainM, 10);
+      expect(run.routeSegments.single.last.latitude, closeTo(32.201, 0.00001));
+    });
+
+    test('bad CRC, multiple sessions and courses cannot yield a fake run', () {
+      final corrupt = fixture();
+      corrupt[corrupt.length - 1] ^= 1;
+      final cases = [
+        (corrupt, RunParseFailureCode.malformed),
+        (fixture(multiple: true), RunParseFailureCode.multipleActivities),
+        (fixture(course: true), RunParseFailureCode.unsupported),
+      ];
+      for (final (bytes, code) in cases) {
+        final result = parseRunFile(bytes: bytes, fileName: 'not-run.fit');
+        expect((result as RunParseFailure).code, code);
+      }
     });
   });
 

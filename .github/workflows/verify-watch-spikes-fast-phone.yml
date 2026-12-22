@@ -1,0 +1,22 @@
+name: Verify immediate watch spikes phone (no upload)
+on:
+  push:
+    branches: [rusty/watch-spikes-fast-phone]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test --reporter expanded test/watch_spikes_fast_test.dart test/watch_sync_post_test.dart test/watch_refresh_test.dart test/health_history_sync_cadence_test.dart test/heart_r25_test.dart
+      - run: flutter test --reporter expanded

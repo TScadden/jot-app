@@ -100,7 +100,14 @@ String? _ownerOnDisk(_Disk disk, String key) {
 String _methodBody(String src, String signature) {
   final start = src.indexOf(signature);
   expect(start, isNonNegative, reason: '$signature not found in main.dart');
-  final open = src.indexOf('{', start);
+  // Match the closing parameter list before looking for the body.
+  // Named parameters can put braces in the signature itself.
+  final headerEnd = RegExp(r'\)\s*(?:async\s*)?\{').matchAsPrefix(
+    src,
+    src.indexOf(')', start),
+  );
+  expect(headerEnd, isNotNull, reason: 'Body missing after $signature');
+  final open = headerEnd!.end - 1;
   var depth = 0;
   for (var i = open; i < src.length; i++) {
     if (src[i] == '{') depth++;

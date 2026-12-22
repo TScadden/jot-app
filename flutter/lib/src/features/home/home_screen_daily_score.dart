@@ -112,6 +112,7 @@ extension _HomeDailyScore on _HomeScreenState {
     );
     if (mounted && batteryStore.stampIsCurrent(boundStamp)) {
       _update(() => _batteryToday = resolved);
+      _scheduleBatteryHistoryRetry();
     }
   }
 
@@ -225,9 +226,11 @@ extension _HomeDailyScore on _HomeScreenState {
           widget.energyBatteryStore ?? EnergyBatteryStore.instance;
       final batteryStampBefore = batteryStore.ownerStamp;
       final all = await store.readAll();
-      if (mounted) {
-        paintFrom(all, batteryStampBefore: batteryStampBefore);
-      }
+      if (!mounted) return;
+      final currentOwner = widget.email?.trim().toLowerCase();
+      if (store.ownerEmail != null && store.ownerEmail != currentOwner) return;
+      paintFrom(all, batteryStampBefore: batteryStampBefore);
+      if (all.isNotEmpty) _update(() => _localHealthRevision++);
     }
 
     Future<void> finish(Future<bool> snapshot,
@@ -271,14 +274,83 @@ extension _HomeDailyScore on _HomeScreenState {
     await scalarPaint;
   }
 
+  Future<bool> _retryBatteryHistory() async {
+    final injectedCapture = widget.dailyScoreSnapshotCapture;
+    final Future<bool> capture;
+    if (injectedCapture != null) {
+      capture = Future.sync(() => injectedCapture(force: true));
+    } else {
+      final sync = HealthHistorySync.withDeps(
+        store: widget.healthHistoryStore ?? HealthHistoryStore.instance,
+        scoreSync: _scoreSync,
+        batteryStore: widget.energyBatteryStore ??
+            (widget.healthHistoryStore == null
+                ? EnergyBatteryStore.instance
+                : null),
+      );
+      // Uses the existing account-safe flight and reads only due history.
+      final store = widget.energyBatteryStore ?? EnergyBatteryStore.instance;
+      final owner = widget.email?.trim().toLowerCase();
+      final ownerStamp = store.ownerStamp;
+      final today = historyDateStr(DateTime.now());
+      capture = sync.captureForBatteryHistory(
+        canStart: () => mounted &&
+            _batteryRetryForeground &&
+            owner != null &&
+            owner == widget.email?.trim().toLowerCase() &&
+            owner == ownerStamp.email &&
+            store.stampIsCurrent(ownerStamp) &&
+            today == historyDateStr(DateTime.now()),
+      );
+    }
+    final finished = await capture;
+    if (mounted) await _refreshEnergyBattery();
+    return finished;
+  }
+
   Future<void> _openEnergyBattery() async {
     final batteryToday = _batteryToday;
     if (batteryToday == null) return;
+    final owner = widget.email;
+    var data = batteryToday.breakdownData;
+    var retrying = false;
     await Navigator.of(context).push(
       SlidePageRoute(
         reducedMotion: animationsDisabled(context),
-        builder: (_) => EnergyBatteryScreen(
-          data: batteryToday.breakdownData,
+        builder: (_) => StatefulBuilder(
+          builder: (routeContext, updateRoute) => EnergyBatteryScreen(
+            data: data,
+            retryingHistory: retrying,
+            onRetryHistory: () async {
+              if (retrying || !mounted || widget.email != owner) return;
+              updateRoute(() => retrying = true);
+              String? message;
+              try {
+                final finished = await _retryBatteryHistory().timeout(
+                  const Duration(seconds: 30),
+                );
+                if (!finished) {
+                  message = 'Could not finish checking history. Try again later.';
+                }
+              } on TimeoutException {
+                message = 'History is still syncing. Check Battery again shortly.';
+              } catch (_) {
+                message = 'Could not sync history. Try again later.';
+              }
+              if (!routeContext.mounted || !mounted || widget.email != owner) {
+                return;
+              }
+              updateRoute(() {
+                retrying = false;
+                data = _batteryToday?.breakdownData ?? data;
+              });
+              if (message != null) {
+                ScaffoldMessenger.of(routeContext).showSnackBar(
+                  SnackBar(content: Text(message)),
+                );
+              }
+            },
+          ),
         ),
       ),
     );

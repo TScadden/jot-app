@@ -13,6 +13,7 @@ import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 import 'package:tabs_lab/src/data/weather_api.dart';
 
+import 'onboarding_r32_test.dart' as r32;
 import 'test_helpers.dart';
 
 /// Mock weather backend: serves ipinfo + Open-Meteo canned payloads with
@@ -59,6 +60,7 @@ Future<void> _pumpAppFlow(
     home: AppFlow(
       authApi: AuthApiClient(client: mockHttp),
       sessionStore: store,
+      onboardingStore: r32.fakeOnboardingStore({}),
       weatherApi: WeatherApiClient(client: _mockWeatherClient(weatherTemp)),
     ),
   ));
@@ -241,7 +243,12 @@ void main() {
   });
 
   testWidgets('"Sign Up" stays a no-op (no navigation)', (tester) async {
-    await tester.pumpWidget(const MaterialApp(home: AppFlow()));
+    await tester.pumpWidget(MaterialApp(
+      home: AppFlow(
+        sessionStore: FakeSessionStore(),
+        onboardingStore: r32.fakeOnboardingStore({}),
+      ),
+    ));
     await tester.pump(const Duration(milliseconds: 3900));
     await tester.pump(const Duration(milliseconds: 550));
     await tester.pump();

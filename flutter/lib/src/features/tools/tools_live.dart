@@ -10,6 +10,7 @@ import 'package:tabs_lab/src/data/water_store.dart';
 import 'package:tabs_lab/src/data/workout_sync_store.dart';
 import 'package:tabs_lab/src/features/tools/blood_pressure_tool_screen.dart';
 import 'package:tabs_lab/src/features/tools/habits_screen.dart';
+import 'package:tabs_lab/src/features/tools/tool_profile_read.dart';
 
 /// Tools bento redesign (Dec 2026, option C) — the live glance a
 /// featured Tools card shows. Every field is optional: a card with
@@ -54,44 +55,36 @@ class ToolLiveItem {
 /// Loads the live glances, keyed by tool id. Must never throw.
 typedef ToolsLiveLoader = Future<Map<String, ToolLive>> Function();
 
-/// The production loader: each tool's glance is read independently
-/// and fails soft (a failed read simply leaves that card static).
-/// Reads only cheap, already-cached sources: the shared habits and
-/// sync-pull caches, and the local Water and Runs stores. Labs is
-/// read only when [includeLabs] (its gate passed).
-Future<Map<String, ToolLive>> loadToolsLive({
-  bool includeLabs = false,
-  TabsBackend? backend,
-}) async {
-  final b = backend ?? TabsBackend();
-  final out = <String, ToolLive>{};
-  Future<void> put(String id, Future<ToolLive?> Function() read) async {
-    try {
-      final live = await read();
-      if (live != null) out[id] = live;
-    } catch (e) {
-      debugPrint('Tools live $id failed: $e');
-    }
-  }
+/// Independent readers used by the production screen. A slow network
+/// source must not delay local stores or hide a working card.
+typedef ToolsLiveRead = Future<ToolLive?> Function();
 
-  await Future.wait([
-    put('habits', () async {
-      final habits = await b.lastKnownHabits() ?? await b.fetchHabitsOrNull();
-      return habits == null ? null : habitsLive(habits, todayDateString());
-    }),
-    put('water', () async {
+Map<String, ToolsLiveRead> toolsLiveReads({TabsBackend? backend}) {
+  final b = backend ?? TabsBackend();
+  return {
+    'habits': () async {
+      final habits = await b.fetchHabitsDisplayFresh();
+      if (habits == null) return null;
+      return habitsLive(await b.overlayHabitDisplay(habits), todayDateString()) ??
+          const ToolLive(caption: 'No habits yet');
+    },
+    'water': () async {
       final store = WaterStore.instance;
       await store.warmFromDisk();
       return waterLive(store.today, store.displayUnit);
-    }),
-    put('blood_pressure', () async {
-      final profile = await b.fetchProfile();
-      if (profile == null) return null;
-      final records = bpRecordsFromRaw(
-          decodeBpLogsRaw(profile['manualBloodPressureLogs']));
-      return bpLive(records, DateTime.now());
-    }),
-    put('runs', () async {
+    },
+    'blood_pressure': () async {
+      final read = await ToolProfileRead.start(b);
+      final profile = await read.fetch();
+      if (!await read.isCurrent || !ToolProfileRead.hasSavedList(
+          profile, 'manualBloodPressureLogs')) {
+        return null;
+      }
+      final records =
+          bpRecordsFromRaw(decodeBpLogsRaw(profile!['manualBloodPressureLogs']));
+      return bpLive(records, DateTime.now()) ?? const ToolLive(caption: 'No readings yet');
+    },
+    'runs': () async {
       await RunStore.instance.warmFromDisk();
       final sync = WorkoutSyncStore.instance;
       await sync.warmFromDisk();
@@ -101,9 +94,55 @@ Future<Map<String, ToolLive>> loadToolsLive({
         summaries: sync.summaries,
       );
       return runsLive(rows, DateTime.now());
-    }),
-    if (includeLabs)
-      put('labs', () async => labsLive(await LabsApi(backend: b).listReports())),
+    },
+    'labs': () async => labsLive(await LabsApi(backend: b).listReports()) ??
+        const ToolLive(caption: 'No reports yet'),
+  };
+}
+
+/// Owner-bound saved glances are independent of slow server requests.
+Map<String, ToolsLiveRead> toolsCachedReads({TabsBackend? backend}) {
+  final b = backend ?? TabsBackend();
+  return {
+    'habits': () async {
+      final habits = await b.readHabitsDisplaySnapshot();
+      return habits == null ? null : habitsLive(habits, todayDateString());
+    },
+    'labs': () async {
+      final reports = await LabsApi(backend: b).lastKnownReports();
+      return reports == null ? null : labsLive(reports);
+    },
+    'blood_pressure': () async {
+      final read = await ToolProfileRead.start(b);
+      final profile = read.cached;
+      if (!await read.isCurrent || !ToolProfileRead.hasSavedList(
+          profile, 'manualBloodPressureLogs')) {
+        return null;
+      }
+      return bpLive(bpRecordsFromRaw(
+          decodeBpLogsRaw(profile!['manualBloodPressureLogs'])), DateTime.now());
+    },
+  };
+}
+
+/// Batch reads for callers that need a completed map. The Tools UI uses
+/// [toolsLiveReads] directly so it can display each completed glance.
+Future<Map<String, ToolLive>> loadToolsLive({
+  bool includeLabs = false,
+  TabsBackend? backend,
+}) async {
+  final out = <String, ToolLive>{};
+  await Future.wait([
+    for (final entry in toolsLiveReads(backend: backend).entries)
+      if (entry.key != 'labs' || includeLabs)
+        () async {
+          try {
+            final live = await entry.value();
+            if (live != null) out[entry.key] = live;
+          } catch (e) {
+            debugPrint('Tools live ${entry.key} failed: $e');
+          }
+        }(),
   ]);
   return out;
 }

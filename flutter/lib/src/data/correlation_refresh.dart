@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart' show compute;
+
 import 'correlation_engine.dart';
 import 'correlation_insight_store.dart';
 import 'health_data.dart' show HabitDto;
@@ -10,6 +12,7 @@ import 'patterns_cache_session.dart';
 import 'quick_log_models.dart';
 import 'settings_store.dart';
 import 'tabs_backend.dart';
+import 'tabs_day.dart';
 import '../features/home/intake_logging.dart';
 
 /// Phase 1, item 5 — production input assembly + refresh (spec
@@ -243,6 +246,30 @@ String _dayKeyOf(DateTime d) =>
 /// One stale-checked correlation refresh. All dependencies are
 /// injectable; [CorrelationRefresher.production] wires the real
 /// singletons of whichever isolate it runs in.
+// Pure work for an on-demand cache fill. The day-boundary cutover is
+// captured on the authenticated app isolate and explicitly carried to the
+// worker so midday and overnight samples are never bucketed differently.
+typedef _SurfaceJob = ({
+  CorrelationInputs inputs, List<HabitDto> habits, int atMs, DateTime? cutover,
+});
+PatternSurfaceSnapshot _computeSurfaceJob(_SurfaceJob job) {
+  TabsDayBoundary.instance.adoptComputationCutover(job.cutover);
+  return computePatternSurface(job.inputs, habits: job.habits, computedAtMs: job.atMs);
+}
+typedef _FingerprintJob = ({CorrelationInputs inputs, DateTime? cutover});
+Map<String, String> _computeFingerprintsJob(_FingerprintJob job) {
+  TabsDayBoundary.instance.adoptComputationCutover(job.cutover);
+  return computeCorrelationFingerprints(job.inputs);
+}
+typedef _InsightsJob = ({
+  CorrelationInputs inputs, int atMs, Set<String> splits, DateTime? cutover,
+});
+List<InsightRecord> _computeInsightsJob(_InsightsJob job) {
+  TabsDayBoundary.instance.adoptComputationCutover(job.cutover);
+  return computeCorrelationInsights(job.inputs, computedAtMs: job.atMs,
+      onlySplitKeys: job.splits);
+}
+
 class CorrelationRefresher {
   final TabsBackend _backend;
   final HealthHistoryStore _historyStore;
@@ -253,6 +280,8 @@ class CorrelationRefresher {
   final Future<String?> Function() _readEmail;
   final DateTime Function() _now;
   final bool _fenceSession;
+  final bool _offloadCompute;
+  final PatternsCacheEpoch? _expectedEpoch;
 
   /// Patterns surface (patterns-surface package): where the
   /// outcome-tab snapshot is written, and the habits read it needs.
@@ -271,19 +300,24 @@ class CorrelationRefresher {
     Future<String?> Function()? readEmail,
     DateTime Function()? now,
     this._fenceSession = false,
+    this._offloadCompute = false,
+    this._expectedEpoch,
     this._surfaceStore,
     this._habitsLoader,
   }) : _backend = backend,
        _readEmail = readEmail ?? backend.readEmail,
        _now = now ?? DateTime.now;
 
-  factory CorrelationRefresher.production() {
+  factory CorrelationRefresher.production({bool offloadCompute = false,
+      PatternsCacheEpoch? expectedEpoch}) {
     final backend = TabsBackend();
     return CorrelationRefresher(
       backend: backend,
       historyStore: HealthHistoryStore.instance,
       insightStore: CorrelationInsightStore.forRefresh(),
       fenceSession: true,
+      offloadCompute: offloadCompute,
+      expectedEpoch: expectedEpoch,
       // VC 100109 combine: the real read paths behind the seams
       // (item 4's target store; the item 2b med-event GET). The
       // med-list seam joined them with the F5 seeded-bounds fix
@@ -294,6 +328,37 @@ class CorrelationRefresher {
       surfaceStore: PatternSurfaceStore.forRefresh(),
       habitsLoader: backend.fetchHabitsOrNull,
     );
+  }
+
+  static final _onDemandFlights = <PatternsCacheEpoch, Future<void>>{};
+  static ({PatternsCacheEpoch epoch, DateTime at})? _lastOnDemand;
+
+  /// One owner-fenced background cache fill per live app session. This is
+  /// the same pipeline as the periodic task, not an alternate UI engine.
+  static Future<void> refreshOnDemand() async {
+    final epoch = await PatternsCacheSession.capture();
+    if (epoch?.owner == null) return;
+    final liveEpoch = epoch!;
+    final active = _onDemandFlights[liveEpoch];
+    if (active != null) return active;
+    final previous = _lastOnDemand;
+    final elapsed = previous == null ? null : DateTime.now().difference(previous.at);
+    if (previous?.epoch == liveEpoch && elapsed != null &&
+        !elapsed.isNegative && elapsed < const Duration(minutes: 2)) {
+      return;
+    }
+    late final Future<void> flight;
+    flight = CorrelationRefresher.production(
+        offloadCompute: true, expectedEpoch: liveEpoch)
+        .refreshIfStale().then<void>((outcome) {
+      if (outcome.ran) _lastOnDemand = (epoch: liveEpoch, at: DateTime.now());
+    }).whenComplete(() {
+      if (identical(_onDemandFlights[liveEpoch], flight)) {
+        _onDemandFlights.remove(liveEpoch);
+      }
+    });
+    _onDemandFlights[liveEpoch] = flight;
+    return flight;
   }
 
   Future<bool> _withEpoch(
@@ -342,11 +407,13 @@ class CorrelationRefresher {
       if (!inputsComplete) return;
       final habits = await _readForSession(epoch, loadHabits);
       if (habits == null) return;
-      final snapshot = computePatternSurface(
-        inputs,
-        habits: habits,
-        computedAtMs: _now().millisecondsSinceEpoch,
-      );
+      final atMs = _now().millisecondsSinceEpoch;
+      final snapshot = _offloadCompute
+          ? await compute(_computeSurfaceJob, (
+              inputs: inputs, habits: habits, atMs: atMs,
+              cutover: TabsDayBoundary.instance.cutoverAt,
+            ))
+          : computePatternSurface(inputs, habits: habits, computedAtMs: atMs);
       await _withEpoch(epoch, () => store.write(snapshot));
     } catch (_) {
       // Background work fails silently; the stored snapshot stays.
@@ -360,6 +427,7 @@ class CorrelationRefresher {
       const ended = CorrelationRefreshOutcome(skippedReason: 'session_changed');
       final epoch = _fenceSession ? await PatternsCacheSession.capture() : null;
       if (_fenceSession && epoch == null) return ended;
+      if (_expectedEpoch != null && epoch != _expectedEpoch) return ended;
       var email = epoch?.owner;
       if (epoch == null) {
         try {
@@ -466,7 +534,11 @@ class CorrelationRefresher {
             _historyStore.isWarmed,
       );
 
-      final fresh = computeCorrelationFingerprints(inputs);
+      final fresh = _offloadCompute
+          ? await compute(_computeFingerprintsJob, (
+              inputs: inputs, cutover: TabsDayBoundary.instance.cutoverAt,
+            ))
+          : computeCorrelationFingerprints(inputs);
       late Map<String, InsightRecord> stored;
       if (!await _withEpoch(epoch, () async {
         stored = await _insightStore.readAll();
@@ -485,11 +557,14 @@ class CorrelationRefresher {
           unchangedCount: fresh.length,
         );
       }
-      final recomputed = computeCorrelationInsights(
-        inputs,
-        computedAtMs: _now().millisecondsSinceEpoch,
-        onlySplitKeys: staleKeys,
-      );
+      final atMs = _now().millisecondsSinceEpoch;
+      final recomputed = _offloadCompute
+          ? await compute(_computeInsightsJob, (
+              inputs: inputs, atMs: atMs, splits: staleKeys,
+              cutover: TabsDayBoundary.instance.cutoverAt,
+            ))
+          : computeCorrelationInsights(inputs,
+              computedAtMs: atMs, onlySplitKeys: staleKeys);
       if (!await _withEpoch(epoch, () => _insightStore.writeRecords(recomputed))) {
         return ended;
       }

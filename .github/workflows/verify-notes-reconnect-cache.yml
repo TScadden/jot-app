@@ -1,0 +1,21 @@
+name: Verify Notes reconnect and last-synced read-only cache (no release)
+on:
+  push:
+    branches: [rusty/notes-reconnect-cache]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze
+      - run: flutter test test/tools_r48a_test.dart test/tools_team_a_test.dart test/offline_streak_test.dart test/tools_screen_test.dart test/tools_team_c_test.dart test/tools_r48c_test.dart test/home_rings_reload_test.dart --reporter expanded

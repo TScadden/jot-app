@@ -36,6 +36,7 @@ import 'package:tabs_lab/src/features/tools/medications_screen.dart';
 import 'package:tabs_lab/src/features/tools/sleep_screen.dart';
 import 'package:tabs_lab/src/theme/notel_theme.dart';
 
+import 'onboarding_r32_test.dart' as r32;
 import 'test_helpers.dart';
 
 /// iPad layout pass (Apple readiness Item 8) — every main surface
@@ -323,6 +324,18 @@ class _PullBackend extends TabsBackend {
 }
 
 class _FakeLabsApi extends LabsApi {
+  // This fixture supplies live DTOs, not an authenticated device
+  // storage session. Explicitly model a cache miss; the separate Labs
+  // offline suite exercises the real owner-bound cache.
+  @override
+  Future<List<LabReportSummary>?> lastKnownReports() async => null;
+
+  @override
+  Future<LabReportDetail?> lastKnownReport(String id) async => null;
+
+  @override
+  Future<LabTrend?> lastKnownTrend(String id) async => null;
+
   @override
   Future<List<LabReportSummary>> listReports() async => [
         const LabReportSummary(
@@ -521,6 +534,7 @@ void main() {
           authApi: AuthApiClient(
               client: MockClient((_) async => http.Response('{}', 200))),
           sessionStore: FakeSessionStore(),
+          onboardingStore: r32.fakeOnboardingStore({}),
           weatherApi: WeatherApiClient(client: _mockWeatherClient()),
         ),
       ));
@@ -668,6 +682,7 @@ void main() {
           authApi: AuthApiClient(
               client: MockClient((_) async => http.Response('{}', 200))),
           sessionStore: FakeSessionStore(),
+          onboardingStore: r32.fakeOnboardingStore({}),
           weatherApi: WeatherApiClient(client: _mockWeatherClient()),
         ),
       ));

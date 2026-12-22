@@ -166,7 +166,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
         body: ProgressReportsPage(
-          profileData: const SettingsProfileData(),
+          profileData: const SettingsProfileData(isUnlimited: true),
           backend: backend,
           store: store,
           pipeline: pipeline,

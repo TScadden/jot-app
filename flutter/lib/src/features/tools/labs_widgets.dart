@@ -280,3 +280,36 @@ class LabsDisclaimer extends StatelessWidget {
     );
   }
 }
+
+/// A saved copy is useful offline, but is never a current sharing
+/// decision. Cached read-only screens keep this notice visible until
+/// a successful live refresh.
+class LabsSavedViewBanner extends StatelessWidget {
+  final bool refreshing;
+  final VoidCallback onRetry;
+  const LabsSavedViewBanner({
+    super.key,
+    required this.refreshing,
+    required this.onRetry,
+  });
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
+        child: Row(children: [
+          Icon(Icons.cloud_off_outlined,
+              size: 18, color: NotelColors.textSecondary),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              refreshing
+                  ? 'Showing saved data · refreshing…'
+                  : 'Showing saved data · could not refresh',
+              style: TextStyle(color: NotelColors.textSecondary),
+            ),
+          ),
+          if (!refreshing)
+            TextButton(onPressed: onRetry, child: const Text(LabsCopy.retry)),
+        ]),
+      );
+}

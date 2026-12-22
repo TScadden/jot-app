@@ -774,7 +774,7 @@ void main() {
   group('ProgressReportsPage widget', () {
     Future<({FakeBackend backend, SettingsStore store, FakeReminderNotificationService notifs})>
         pumpPage(WidgetTester tester,
-            {List<QuickLogEntry>? entries}) async {
+            {List<QuickLogEntry>? entries, bool premium = true, VoidCallback? onUpgrade}) async {
       final mem = <String, String>{};
       final store = SettingsStore.withStorage(
         read: (k) async => mem[k],
@@ -793,7 +793,8 @@ void main() {
         home: Scaffold(
           body: ListView(children: [
             ProgressReportsPage(
-              profileData: const SettingsProfileData(),
+              profileData: SettingsProfileData(isUnlimited: premium),
+              onViewPremiumPlans: onUpgrade,
               backend: backend,
               store: store,
               healthConnectService: FakeHc(),
@@ -836,6 +837,18 @@ void main() {
           findsOneWidget);
     });
 
+    testWidgets('free accounts cannot generate reports and can open membership',
+        (tester) async {
+      var upgrade = false;
+      await pumpPage(tester, premium: false, onUpgrade: () => upgrade = true);
+      expect(find.byKey(const Key('progress_premium_gate')), findsOneWidget);
+      expect(find.byKey(const Key('progress_generate_button')), findsNothing);
+      expect(find.text('All reports'), findsOneWidget);
+      await tester.ensureVisible(find.byKey(const Key('progress_premium_plans')));
+      await tester.tap(find.byKey(const Key('progress_premium_plans')));
+      expect(upgrade, isTrue);
+    });
+
     testWidgets('empty state verbatim when no entries', (tester) async {
       await pumpPage(tester, entries: const []);
       expect(find.text('Nothing to show yet'), findsOneWidget);
@@ -869,7 +882,7 @@ void main() {
         home: Scaffold(
           body: ListView(children: [
             ProgressReportsPage(
-              profileData: const SettingsProfileData(),
+              profileData: const SettingsProfileData(isUnlimited: true),
               backend: backend,
               store: store,
               healthConnectService: FakeHc(),

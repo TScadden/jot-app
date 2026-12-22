@@ -1,10 +1,11 @@
 import 'dart:async';
 import 'dart:convert' show utf8;
+import 'dart:io' show Platform;
 import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, debugPrint, defaultTargetPlatform;
+    show TargetPlatform, compute, debugPrint, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
@@ -26,6 +27,8 @@ import 'package:tabs_lab/src/data/health_data.dart';
 /// - [hasPersistedConnection]: fast storage-only read for first paint.
 ///
 /// Scope: connection + permissions ONLY. No health data is read here.
+enum RecentTrackerEvidence { unverified, noData, detected }
+
 class HealthConnectService {
   static const String channelName =
       'com.notel.notel.playground.flutter/health_connect';
@@ -224,6 +227,11 @@ class HealthConnectService {
   /// to drive the iOS paths on a non-iOS host.
   bool get isIOS => _isIOS;
 
+  /// The exact Home record methods exist only on the native Android bridge.
+  /// Flutter's target platform can be themed or simulated; it doesn't
+  /// guarantee that the Android channel is present on this host.
+  bool get supportsExactHomeHealth => !_isIOS && !kIsWeb && Platform.isAndroid;
+
   /// Only the app lifecycle owner installs a callback. Ordinary service
   /// instances share this channel and must leave its handler alone.
   set onBackgroundHealthUpdate(void Function(Map<String, dynamic>)? callback) {
@@ -293,6 +301,46 @@ class HealthConnectService {
       throw const HealthConnectException(
           'NO_CHANNEL', 'Health Connect bridge is not available.');
     }
+  }
+
+  /// Android foreground and WorkManager engines serialize workout sync
+  /// independently of the larger Health History capture claim.
+  Future<bool> withWorkoutRefreshClaim(Future<bool> Function() run) async {
+    final lease = await _channel.invokeMethod<int>('acquireWorkoutRefreshClaim');
+    if (lease == null) return false;
+    try {
+      return await run();
+    } finally {
+      await _channel.invokeMethod<void>('releaseWorkoutRefreshClaim', lease);
+    }
+  }
+
+  /// A Runs-only prompt; never changes the required Health Connect grant set.
+  Future<void> requestWorkoutPermissions() async {
+    await _channel.invokeMethod<List>('requestWorkoutPermissions').timeout(
+      const Duration(minutes: 4),
+    );
+  }
+
+  /// A foreground, per-workout Health Connect consent flow. Coordinate pairs
+  /// never pass through storage or upload APIs.
+  Future<List<List<double>>?> readExerciseRoute(String recordId) async {
+    final raw = await _channel.invokeMethod<List>('readExerciseRoute', {
+      'recordId': recordId,
+    }).timeout(const Duration(minutes: 4));
+    if (raw == null || raw.length > 512) return null;
+    final points = <List<double>>[];
+    for (final pair in raw) {
+      if (pair is! List || pair.length != 2) continue;
+      final lat = pair[0], lon = pair[1];
+      if (lat is! num || lon is! num ||
+          !lat.isFinite || !lon.isFinite ||
+          lat.abs() > 90 || lon.abs() > 180) {
+        continue;
+      }
+      points.add(List.unmodifiable([lat.toDouble(), lon.toDouble()]));
+    }
+    return points.length < 2 ? null : List.unmodifiable(points);
   }
 
   /// The permissions currently granted to this app (empty when HC is
@@ -863,6 +911,32 @@ class HealthConnectService {
     }
   }
 
+  /// Checks a recent window for readable data attributable to [sourceKey].
+  /// Call only in the signed-in, consented connection screen. This check
+  /// does not request access, persist values, or imply complete sync.
+  Future<RecentTrackerEvidence> readRecentTrackerEvidence(
+    String sourceKey,
+  ) async {
+    if (!const {'phone', 'oura', 'googleHealth', 'garmin', 'galaxy'}
+        .contains(sourceKey)) {
+      return RecentTrackerEvidence.unverified;
+    }
+    try {
+      final status = await _channel
+          .invokeMethod<String>('readRecentTrackerEvidence', {
+            'source': sourceKey,
+          })
+          .timeout(_probeTimeout);
+      return switch (status) {
+        'detected' => RecentTrackerEvidence.detected,
+        'noData' => RecentTrackerEvidence.noData,
+        _ => RecentTrackerEvidence.unverified,
+      };
+    } catch (_) {
+      return RecentTrackerEvidence.unverified;
+    }
+  }
+
   /// Dad's field reports package (Dec 6, 2026) — ship marker for
   /// the repair-verdict probe below. Consumed on the live path:
   /// [coreWedgeProbeMarker] is read by [probeCoreWedgePermissions]
@@ -1371,6 +1445,21 @@ class HealthConnectService {
   Future<int?> readActiveCalories(String dateStr) =>
       _readInt('readActiveCalories', {'dateStr': dateStr});
 
+  /// Exact Android reads for the Home rings. A null means a clean
+  /// read with no record, or verified access denial; transient failures
+  /// stay distinct so Home can keep a reading it already displayed.
+  /// The request owner bounds this call and cancels its deadline on disposal.
+  Future<int?> readHomeHealthValue(String dateStr,
+      {required bool totalCalories}) async {
+    final method = totalCalories ? 'readTotalCalories' : 'readRestingHeartRate';
+    try {
+      return await _channel.invokeMethod<int>(method, {'dateStr': dateStr});
+    } on PlatformException catch (e) {
+      if (_detailsOf(e) == 'SecurityException') return null;
+      rethrow;
+    }
+  }
+
   /// Sleep minutes for the day (duration − merged awake stages).
   /// Null when no session.
   Future<int?> readSleepMinutes(String dateStr) =>
@@ -1583,32 +1672,45 @@ class HealthConnectService {
 
   /// Blood pressure records `[{t, sys, dia}]` over `[now - days, now)`,
   /// sorted desc. Empty when unreadable.
-  Future<List<BpRecord>> readBloodPressure(int days) async {
+  Future<List<BpRecord>> readBloodPressure(int days) async =>
+      await _readBloodPressure(days, strict: false) ?? const [];
+
+  /// A clean empty response is different from a failed or missing read.
+  Future<List<BpRecord>?> readConfirmedBloodPressure(int days) =>
+      _readBloodPressure(days, strict: true);
+
+  Future<List<BpRecord>?> _readBloodPressure(int days,
+      {required bool strict}) async {
     try {
       final raw = await _channel
-          .invokeMethod<List>('readBloodPressure', {'days': days});
+          .invokeMethod<List>('readBloodPressure', {'days': days})
+          .timeout(readTimeout);
+      if (raw == null) return null;
       final out = <BpRecord>[];
-      for (final item in raw ?? const []) {
-        if (item is Map) {
-          final t = item['t'];
-          final sys = item['sys'];
-          final dia = item['dia'];
-          if (t is num && sys is num && dia is num) {
-            out.add(BpRecord(
-              systolic: sys.toInt(),
-              diastolic: dia.toInt(),
-              timeEpochMs: t.toInt(),
-            ));
-          }
+      for (final item in raw) {
+        final t = item is Map ? item['t'] : null;
+        final sys = item is Map ? item['sys'] : null;
+        final dia = item is Map ? item['dia'] : null;
+        if (t is num && t.isFinite && sys is num && sys.isFinite &&
+            dia is num && dia.isFinite) {
+          out.add(BpRecord(
+            systolic: sys.toInt(),
+            diastolic: dia.toInt(),
+            timeEpochMs: t.toInt(),
+          ));
+        } else if (strict) {
+          return null;
         }
       }
       return out;
     } on PlatformException catch (e) {
       _notePlatformError(e);
-      return const [];
+      return null;
     } on MissingPluginException {
       _noteReadError('NO_CHANNEL');
-      return const [];
+      return null;
+    } on TimeoutException {
+      return null;
     }
   }
 
@@ -2025,11 +2127,9 @@ class HealthConnectService {
           lastReadErrorDetails = partial;
         }
       }
-      final out = <WorkoutSession>[];
-      for (final item in items) {
-        final session = WorkoutSession.tryParse(item);
-        if (session != null) out.add(session);
-      }
+      final out = items.length >= 64
+          ? await compute(_parseRichWorkoutRows, items)
+          : _parseRichWorkoutRows(items);
       return HcReadOutcome(
           value: out, errorDetails: partialDetails, partialCode: partialCode);
     } on PlatformException catch (e) {
@@ -3631,6 +3731,13 @@ class FlutterSecureStore implements SecureStore {
 /// window — an aggregate of 0 is a failed/absent read under the
 /// founder's biometric zero-value rule, so 0 parses to null here
 /// and is never rendered downstream.
+enum WorkoutDistanceStatus {
+  notShared, notRecorded, pending, readFailed;
+
+  static WorkoutDistanceStatus? parse(Object? value) =>
+      values.where((status) => status.name == value).firstOrNull;
+}
+
 class WorkoutSession {
   final int startMs;
   final int endMs;
@@ -3677,6 +3784,13 @@ class WorkoutSession {
   final int? hrAvg;
   final int? hrMax;
 
+  /// Distance from recorded laps or same-source Health Connect metrics.
+  final double? distanceMeters;
+  final WorkoutDistanceStatus? distanceStatus;
+
+  /// Measured ascent. A reported zero is valid; absence is null.
+  final double? elevationGainM;
+
   const WorkoutSession({
     required this.startMs,
     required this.endMs,
@@ -3695,6 +3809,9 @@ class WorkoutSession {
     this.kcalTotal,
     this.hrAvg,
     this.hrMax,
+    this.distanceMeters,
+    this.distanceStatus,
+    this.elevationGainM,
   });
 
   /// Parses one bridge map (NATIVE.md §5 return shape — all keys
@@ -3709,6 +3826,14 @@ class WorkoutSession {
       return (n == null || n <= 0) ? null : n;
     }
 
+    double? metric(String key, {bool allowZero = false}) {
+      final value = item[key];
+      if (value is! num || !value.isFinite ||
+          value < 0 || (!allowZero && value == 0)) {
+        return null;
+      }
+      return value.toDouble();
+    }
     final startMs = asInt(item['startMs']);
     final endMs = asInt(item['endMs']);
     if (startMs == null || endMs == null) return null;
@@ -3736,6 +3861,9 @@ class WorkoutSession {
       kcalTotal: positiveOrNull(item['kcalTotal']),
       hrAvg: positiveOrNull(item['hrAvg']),
       hrMax: positiveOrNull(item['hrMax']),
+      distanceMeters: metric('distanceMeters'),
+      distanceStatus: WorkoutDistanceStatus.parse(item['distanceStatus']),
+      elevationGainM: metric('elevationGainM', allowZero: true),
     );
   }
 
@@ -3837,3 +3965,8 @@ const Map<int, String> kWorkoutExerciseTypeLabels = {
 /// (and 0, explicitly) render 'Workout'.
 String workoutExerciseTypeLabel(int exerciseType) =>
     kWorkoutExerciseTypeLabels[exerciseType] ?? 'Workout';
+
+List<WorkoutSession> _parseRichWorkoutRows(List<dynamic> items) => [
+  for (final item in items)
+    ?WorkoutSession.tryParse(item),
+];

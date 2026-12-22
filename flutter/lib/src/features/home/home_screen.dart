@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:tabs_lab/src/data/billing_service.dart';
@@ -25,6 +26,7 @@ import 'package:tabs_lab/src/data/health_repository.dart';
 import 'package:tabs_lab/src/data/home_data_cache.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/offline_sync.dart';
+import 'package:tabs_lab/src/data/health_data.dart' show HabitDto;
 import 'package:tabs_lab/src/data/midnight_grace.dart';
 import 'package:tabs_lab/src/data/migraine_controller.dart';
 import 'package:tabs_lab/src/data/notification_service.dart';
@@ -73,6 +75,7 @@ import 'package:tabs_lab/src/features/home/hc_repair_card.dart';
 import 'package:tabs_lab/src/features/home/health_connect_banner.dart';
 import 'package:tabs_lab/src/features/home/home_checkin_strip.dart';
 import 'package:tabs_lab/src/features/home/migraine_block.dart';
+import 'package:tabs_lab/src/features/home/guided_migraine_flow.dart';
 import 'package:tabs_lab/src/data/chest_service.dart';
 import 'package:tabs_lab/src/features/home/chest_drop_presenter.dart';
 import 'package:tabs_lab/src/features/home/gem_store_screen.dart';
@@ -85,6 +88,7 @@ import 'package:tabs_lab/src/theme/notel_glass.dart';
 import 'package:tabs_lab/src/theme/slide_page_route.dart';
 
 part 'home_screen_daily_score.dart';
+part 'home_screen_battery_retry.dart';
 part 'home_screen_completion.dart';
 part 'home_screen_checkin.dart';
 part 'home_screen_health_streak.dart';
@@ -239,6 +243,10 @@ class HomeScreen extends StatefulWidget {
   /// before the score load computes anything.
   final ScoreCapture? dailyScoreSnapshotCapture;
 
+  /// Lets widget tests exercise the real backoff without starting a timer
+  /// in unrelated tests that inject a snapshot or synthetic health store.
+  final bool debugEnableBatteryAutoRetry;
+
   /// Daily Score server sync (Oct 28, 2026) — injectable for
   /// tests; forwarded to Home's engine run, its snapshot sync,
   /// and the pushed Daily Score screen. When null, production
@@ -323,6 +331,7 @@ class HomeScreen extends StatefulWidget {
       this.healthHistoryStore,
       this.energyBatteryStore,
       this.dailyScoreSnapshotCapture,
+      this.debugEnableBatteryAutoRetry = false,
       this.dailyScoreSync,
       this.billingService,
       this.revenueCatService,
@@ -352,6 +361,7 @@ class _HomeScreenState extends State<HomeScreen>
   // ── Round 13: real health data ──────────────────────────────────────────
   late final HealthRepository _healthRepo;
   TodayVitals? _vitals;
+  int _localHealthRevision = 0;
   int? _currentStreak;
   int? _bestStreak;
 
@@ -463,6 +473,8 @@ class _HomeScreenState extends State<HomeScreen>
   /// until the next pull confirms it). Re-deriving against a stale
   /// raw pull instead would un-log a just-committed record.
   List<QuickLogEntry> _mergedEntries = const [];
+  bool _knownEntryBase = false;
+  int _checkInLoadGeneration = 0;
 
   /// Commit guards: a double-tap or retry amends, never duplicates.
   bool _flareCommitInFlight = false;
@@ -498,6 +510,13 @@ class _HomeScreenState extends State<HomeScreen>
   bool _todayScoreProvisional = false;
 
   BatteryResolvedToday? _batteryToday;
+  Timer? _batteryRetryTimer;
+  bool _batteryRetryInProgress = false;
+  bool _batteryRetryPermissionBlocked = false;
+  bool get _batteryRetryForeground {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    return lifecycle == null || lifecycle == AppLifecycleState.resumed;
+  }
 
   /// VC 100138 — the reminder service for the check-in
   /// re-projection; see [HomeScreen.notificationService].
@@ -588,6 +607,10 @@ class _HomeScreenState extends State<HomeScreen>
   /// double-fire the celebration. The evaluation body never
   /// throws (fail-safe catch inside), so the chain never wedges.
   Future<void> _completionEvalChain = Future<void>.value();
+  bool _completionDrainRunning = false;
+  bool _completionPending = false;
+  bool _completionRefreshPending = false;
+  bool _completionLocalFirstPending = false;
 
   /// Celebration-delay fix (Nov 23, 2026) — the Today Summary
   /// surface's direct completion trigger. The card reports every
@@ -608,10 +631,8 @@ class _HomeScreenState extends State<HomeScreen>
   /// (outbox commits, Home load settle, app resume) remain as
   /// backstops.
   void _onTodayPlanActionLanded() {
-    _completionEvalChain = _completionEvalChain.then((_) async {
-      await _refreshMergedEntriesForEvaluation();
-      await _evaluateSummaryCompletion();
-    });
+    if (!mounted) return;
+    _queueSummaryCompletionEvaluation(refreshEntries: true, localFirst: true);
   }
 
   /// The Midnight Grace evaluator the controller consults at the
@@ -687,6 +708,10 @@ class _HomeScreenState extends State<HomeScreen>
     // points is the recorded D14 contract).
     if (state == AppLifecycleState.resumed && mounted) {
       _queueSummaryCompletionEvaluation();
+      _batteryRetryPermissionBlocked = false;
+      unawaited(_refreshEnergyBattery());
+    } else {
+      _cancelBatteryRetryTimer();
     }
   }
 
@@ -786,6 +811,7 @@ class _HomeScreenState extends State<HomeScreen>
           activeCalories: _vitals?.activeCalories,
           sleepMinutes: stored,
           logCountToday: _vitals?.logCountToday ?? 0,
+          logCountKnown: _vitals?.logCountKnown == true,
           coreReadWedged: _vitals?.coreReadWedged ?? false,
         );
       }
@@ -867,6 +893,7 @@ class _HomeScreenState extends State<HomeScreen>
 
   @override
   void dispose() {
+    _cancelBatteryRetryTimer();
     final grace = _grace;
     if (grace != null) {
       grace.removeListener(_onGraceChanged);
@@ -892,7 +919,7 @@ class _HomeScreenState extends State<HomeScreen>
     _deriveCheckInState(_mergedEntries);
     // Any log-entry commit is a D11 completion trigger (the
     // check-in commit rides this same listener).
-    _queueSummaryCompletionEvaluation();
+    _queueSummaryCompletionEvaluation(localFirst: true);
   }
 
   /// The number tap: the single entry point of the merged flow.

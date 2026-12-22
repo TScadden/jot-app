@@ -166,10 +166,11 @@ class PatternSurfaceStore {
 
   /// Like [read], but throws when the disk warm hit a genuine
   /// read/decode failure.
-  Future<PatternSurfaceSnapshot?> readOrThrow() async {
+  Future<PatternSurfaceSnapshot?> readOrThrow({bool reload = false}) async {
     if (_foreground) {
       return PatternsCacheSession.read<PatternSurfaceSnapshot?>((epoch) async {
-        if (_epoch != epoch) forgetSession();
+        // The background refresher writes through another instance.
+        if (reload || _epoch != epoch) forgetSession();
         _epoch = epoch;
         if (!_warmed) await warmFromDisk(currentEmail: epoch.owner);
         return _readSnapshot();

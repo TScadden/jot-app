@@ -416,6 +416,39 @@ void main() {
       expect(find.text('• AI read'), findsOneWidget);
     });
 
+    testWidgets('editing extracted text does not reload the original preview',
+        (tester) async {
+      final server = FakeDocServer();
+      server.docs.add({
+        'id': 'd1',
+        'name': 'original.txt',
+        'mimeType': 'text/plain',
+        'fileData': base64Encode(utf8.encode('Original preview text')),
+        'createdAt': 10,
+      });
+      final store = memStore({});
+      await store.load('a@example.com');
+      await store.saveText('d1', 'Old extracted text');
+      await pumpAi(tester, backendFor(server), store: store);
+      await tester.tap(find.byKey(const ValueKey('documents_toggle')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('doc_tile_d1')));
+      await tester.pumpAndSettle();
+      expect(find.text('Original preview text'), findsOneWidget);
+      const get = 'GET /api/sync/documents/d1';
+      expect(server.paths.where((path) => path == get), hasLength(1));
+
+      await tester.tap(find.byKey(const ValueKey('doc_edit_extract_d1')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const ValueKey('doc_edit_field_d1')),
+          'Updated extracted text');
+      await tester.tap(find.byKey(const ValueKey('doc_edit_save_d1')));
+      await tester.pumpAndSettle();
+      expect(find.text('Updated extracted text'), findsOneWidget);
+      expect(find.text('Original preview text'), findsOneWidget);
+      expect(server.paths.where((path) => path == get), hasLength(1));
+    });
+
     testWidgets('text note flow saves a text/plain doc and extracts it',
         (tester) async {
       final server = FakeDocServer();

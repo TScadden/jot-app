@@ -39,6 +39,9 @@ class _LabsScreenState extends State<LabsScreen> {
   late final LabsApi _api = widget.api ?? LabsApi();
   List<LabReportSummary>? _reports;
   bool _failed = false;
+  bool _savedView = false;
+  bool _refreshing = false;
+  int _loadVersion = 0;
 
   /// MCP people section gate (SPEC §3c): the section renders
   /// ONLY when GET /api/labs/ai-features reports
@@ -61,14 +64,38 @@ class _LabsScreenState extends State<LabsScreen> {
   }
 
   Future<void> _load() async {
-    setState(() => _failed = false);
+    final version = ++_loadVersion;
+    setState(() {
+      _failed = false;
+      _refreshing = true;
+      _savedView = _reports != null;
+    });
+    final saved = await _api.lastKnownReports();
+    if (!mounted || version != _loadVersion) return;
+    setState(() {
+      _reports = saved;
+      _savedView = saved != null;
+    });
     try {
-      final r = await _api.listReports();
-      if (!mounted) return;
-      setState(() => _reports = r);
+      final value = await _api.listReports();
+      if (!mounted || version != _loadVersion) return;
+      setState(() {
+        _reports = value;
+        _savedView = false;
+        _failed = false;
+        _refreshing = false;
+      });
     } catch (_) {
-      if (!mounted) return;
-      setState(() => _failed = true);
+      // Re-read after failure: authorization loss, acknowledged deletion,
+      // or account switch may have invalidated the saved copy during GET.
+      final fallback = await _api.lastKnownReports();
+      if (!mounted || version != _loadVersion) return;
+      setState(() {
+        _reports = fallback;
+        _savedView = fallback != null;
+        _failed = fallback == null;
+        _refreshing = false;
+      });
     }
   }
 
@@ -135,20 +162,24 @@ class _LabsScreenState extends State<LabsScreen> {
             key: const ValueKey('labs_import_action'),
             tooltip: LabsCopy.importIconLabel,
             icon: Icon(Icons.upload, color: NotelColors.primary),
-            onPressed: _import,
+            onPressed: _refreshing || _savedView ? null : _import,
           ),
         ],
       ),
       body: SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-          child: _failed
-              ? _error()
-              : reports == null
-                  ? const _ListSkeleton()
-                  : reports.isEmpty
-                      ? _empty()
-                      : _list(reports),
+          child: Column(children: [
+            if (_savedView)
+              LabsSavedViewBanner(refreshing: _refreshing, onRetry: _load),
+            Expanded(child: _failed
+                ? _error()
+                : reports == null
+                    ? const _ListSkeleton()
+                    : reports.isEmpty
+                        ? _empty()
+                        : _list(reports)),
+          ]),
         ),
       ),
     );
@@ -178,25 +209,25 @@ class _LabsScreenState extends State<LabsScreen> {
                 Center(child: _Badge(size: 64, iconSize: 32)),
                 const SizedBox(height: 18),
                 Center(
-                  child: Text(LabsCopy.emptyTitle,
+                  child: Text(_savedView ? 'No reports at last sync' : LabsCopy.emptyTitle,
                       style: TextStyle(
                           fontSize: 19,
                           fontWeight: FontWeight.w700,
                           color: NotelColors.textPrimary)),
                 ),
                 const SizedBox(height: 8),
-                Text(LabsCopy.emptyBody,
+                Text(_savedView ? 'Refresh to check for newer reports.' : LabsCopy.emptyBody,
                     textAlign: TextAlign.center,
                     style: TextStyle(
                         fontSize: 13.5,
                         height: 1.45,
                         color: NotelColors.textSecondary)),
                 const LabsDisclaimer(includeOwnResults: true),
-                if (_mcpDelegates) LabsMcpPeopleSection(api: _api),
+                if (_mcpDelegates && !_savedView) LabsMcpPeopleSection(api: _api),
               ],
             ),
           ),
-          _ImportButton(onTap: _import),
+          if (!_savedView) _ImportButton(onTap: _import),
         ],
       );
 
@@ -243,6 +274,7 @@ class _LabsScreenState extends State<LabsScreen> {
                     ],
                   ),
                 ),
+                if (!_savedView) ...[
                 const LabSectionLabel(LabsCopy.sharingAllSection),
                 LabRowsCard(
                   rows: [
@@ -266,7 +298,8 @@ class _LabsScreenState extends State<LabsScreen> {
                       style: TextStyle(
                           fontSize: 12, color: NotelColors.textSecondary)),
                 ),
-                if (_mcpDelegates) LabsMcpPeopleSection(api: _api),
+                ],
+                if (_mcpDelegates && !_savedView) LabsMcpPeopleSection(api: _api),
                 const LabSectionLabel(LabsCopy.reportsSection),
                 for (final r in reports)
                   Padding(
@@ -279,7 +312,7 @@ class _LabsScreenState extends State<LabsScreen> {
           ),
         ),
         const SizedBox(height: 8),
-        _ImportButton(onTap: _import),
+        if (!_savedView) _ImportButton(onTap: _import),
       ],
     );
   }

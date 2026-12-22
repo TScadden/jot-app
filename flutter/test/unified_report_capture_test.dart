@@ -162,7 +162,7 @@ void main() {
               body: SingleChildScrollView(
                 padding: const EdgeInsets.all(16),
                 child: ProgressReportsPage(
-                  profileData: const SettingsProfileData(),
+                  profileData: const SettingsProfileData(isUnlimited: true),
                   backend: _Backend(),
                   store: store,
                   reportReadyNotifier: _Notifier(),

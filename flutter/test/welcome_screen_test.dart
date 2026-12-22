@@ -67,7 +67,12 @@ void main() {
   });
 
   testWidgets('Log In button routes to login in login mode', (tester) async {
-    await tester.pumpWidget(const MaterialApp(home: AppFlow()));
+    await tester.pumpWidget(MaterialApp(
+      home: AppFlow(
+        sessionStore: FakeSessionStore(),
+        onboardingStore: r32.fakeOnboardingStore({}),
+      ),
+    ));
     await tester.pump(const Duration(milliseconds: 3900));
     await tester.pump(const Duration(milliseconds: 550));
     await tester.pump();
@@ -80,7 +85,12 @@ void main() {
   });
 
   testWidgets('login back button returns to welcome', (tester) async {
-    await tester.pumpWidget(const MaterialApp(home: AppFlow()));
+    await tester.pumpWidget(MaterialApp(
+      home: AppFlow(
+        sessionStore: FakeSessionStore(),
+        onboardingStore: r32.fakeOnboardingStore({}),
+      ),
+    ));
     await tester.pump(const Duration(milliseconds: 3900));
     await tester.pump(const Duration(milliseconds: 550));
     await tester.pump();

@@ -8,8 +8,8 @@
 /// 1. Same file again (fileSha256 in RunStore) → duplicate.
 /// 2. Same run, different file/format (fingerprint) → duplicate.
 /// 3. Same run already in History (HC sync or manual) → the
-///    workout-sync ±10-minute overlap rule in reverse: the
-///    record ADOPTS that entry and no entry is created.
+///    import adopts only an unambiguous start, running type,
+///    and matching duration, not a nearby unrelated workout.
 ///
 /// Entry construction is Juno §B exactly: body
 /// `"<typeLabel> · <durationMinutes> min"` (wall-clock), chips
@@ -128,10 +128,14 @@ class RunImportFailure extends RunImportOutcome {
 /// restores BOTH).
 class RunDeleteSnapshot {
   final RunRecord record;
+  final String? ownerEmail;
+  final int? ownerGeneration;
   final QuickLogEntry? entry;
   final LogEntryOutboxRecord? cancelledRecord;
   const RunDeleteSnapshot({
     required this.record,
+    this.ownerEmail,
+    this.ownerGeneration,
     required this.entry,
     required this.cancelledRecord,
   });
@@ -204,8 +208,32 @@ class RunImportService {
   /// The full import, run AFTER the preview's confirm (the
   /// preview already checked tiers 1–2; they are re-checked
   /// here so a race can never double-store).
-  Future<RunImportOutcome> importParsed(ParsedRun run) async {
+  Future<void> _importTail = Future.value();
+
+  /// GPS retention is opt-in. No route is sent with the History entry.
+  Future<RunImportOutcome> importParsed(ParsedRun run, {bool keepRoute = false}) {
+    final expectedOwner = store.ownerEmail;
+    final expectedGeneration = store.ownerGeneration;
+    final task = _importTail.then((_) async {
+      if (expectedOwner != store.ownerEmail ||
+          expectedGeneration != store.ownerGeneration) {
+        return const RunImportFailure('ACCOUNT_CHANGED');
+      }
+      return _importParsed(keepRoute ? run : run.withoutRoute());
+    });
+    _importTail = task.then<void>((_) {}, onError: (Object _) {});
+    return task;
+  }
+
+  Future<RunImportOutcome> _importParsed(ParsedRun run) async {
     await store.warmFromDisk();
+    final owner = store.ownerEmail;
+    final generation = store.ownerGeneration;
+    bool sameOwner() => owner == store.ownerEmail &&
+        generation == store.ownerGeneration;
+    if (run.routeSegments.isNotEmpty && !store.canAccessRoutes) {
+      return const RunImportFailure('STORE_UNOWNED');
+    }
     if (store.warmLoadedUnownedData) {
       return const RunImportFailure('STORE_UNOWNED');
     }
@@ -228,6 +256,7 @@ class RunImportService {
     }
     final categories = await _fetchCategories()
         .catchError((_) => null);
+    if (!sameOwner()) return const RunImportFailure('ACCOUNT_CHANGED');
     final match = _overlapMatch(run, merged);
     if (match != null) {
       final record = RunRecord.fromParsed(
@@ -240,7 +269,9 @@ class RunImportService {
       if (!await store.addRun(record)) {
         return const RunImportFailure('STORE_WRITE_FAILED');
       }
-      return RunImportAdopted(record);
+      return sameOwner()
+          ? RunImportAdopted(record)
+          : const RunImportFailure('ACCOUNT_CHANGED');
     }
 
     if (categories == null) {
@@ -257,6 +288,7 @@ class RunImportService {
     if (!await store.addRun(unlinked)) {
       return const RunImportFailure('STORE_WRITE_FAILED');
     }
+    if (!sameOwner()) return const RunImportFailure('ACCOUNT_CHANGED');
     final String entryId;
     try {
       entryId = await _allocateId();
@@ -265,9 +297,10 @@ class RunImportService {
       // back, so the failure leaves nothing and a retry is a
       // genuine fresh attempt (the workout-sync retry-correctness
       // precedent: a failed stage leaves nothing behind).
-      await store.removeRun(unlinked.id);
+      if (sameOwner()) await store.removeRun(unlinked.id);
       return const RunImportFailure('ALLOCATE_FAILED');
     }
+    if (!sameOwner()) return const RunImportFailure('ACCOUNT_CHANGED');
     final entry = buildImportedRunEntry(
       run: run,
       id: entryId,
@@ -277,13 +310,14 @@ class RunImportService {
     try {
       staged = await _stageEntry(entry, serverKnown: false);
     } catch (_) {
-      await store.removeRun(unlinked.id);
+      if (sameOwner()) await store.removeRun(unlinked.id);
       return const RunImportFailure('STAGE_FAILED');
     }
     if (!staged) {
-      await store.removeRun(unlinked.id);
+      if (sameOwner()) await store.removeRun(unlinked.id);
       return const RunImportFailure('STAGE_FAILED');
     }
+    if (!sameOwner()) return const RunImportFailure('ACCOUNT_CHANGED');
     final linked = unlinked.copyWith(
       entryId: entryId,
       entryLinkState: RunEntryLinkState.linked,
@@ -295,54 +329,51 @@ class RunImportService {
     // The staged entry stays in the outbox; a retry finds it
     // through tier-3 adoption and links to it then.
     if (!await store.restoreRun(linked)) {
-      await store.removeRun(unlinked.id);
+      if (sameOwner()) await store.removeRun(unlinked.id);
       return const RunImportFailure('STORE_WRITE_FAILED');
     }
+    if (!sameOwner()) return const RunImportFailure('ACCOUNT_CHANGED');
     unawaited(_flushOutbox());
     return RunImportCreated(linked);
   }
 
-  /// The tier-3 candidate for [run] among [merged] entries,
-  /// mirroring WorkoutSyncService._overlapMatch: a Workout-chip
-  /// entry whose timestamp lies in
-  /// `[startMs − 10min, endMs + 10min]`, not already linked to
-  /// another run or HC session. Synced-marked candidates win
-  /// over imported-run-marked, which win over manual ones;
-  /// nearest-to-start wins within a class.
+  /// Adopt conservatively: a single compatible candidate with a start no
+  /// more than two minutes away and a matching reported duration. A broad
+  /// overlap window can merge separate workouts (especially brick sessions).
   QuickLogEntry? _overlapMatch(ParsedRun run, List<QuickLogEntry> merged) {
-    final windowStart = run.startMs - kWorkoutOverlapGraceMs;
-    final windowEnd = run.endMs + kWorkoutOverlapGraceMs;
-    QuickLogEntry? bestSynced;
-    QuickLogEntry? bestImported;
-    QuickLogEntry? bestManual;
-    var bestSyncedDist = 1 << 62;
-    var bestImportedDist = 1 << 62;
-    var bestManualDist = 1 << 62;
+    final sport = _sportKey(run.typeLabel);
+    QuickLogEntry? match;
     for (final entry in merged) {
-      if (entry.timestamp < windowStart || entry.timestamp > windowEnd) {
+      if ((entry.timestamp - run.startMs).abs() > 120000 ||
+          (!isWorkoutEntry(entry) && !isSyncedWorkoutEntry(entry)) ||
+          store.recordForEntry(entry.id) != null ||
+          (_isEntryLinkedElsewhere(entry.id) && !isSyncedWorkoutEntry(entry))) {
         continue;
       }
-      if (store.recordForEntry(entry.id) != null) continue;
-      if (_isEntryLinkedElsewhere(entry.id)) continue;
-      final dist = (entry.timestamp - run.startMs).abs();
-      if (isSyncedWorkoutEntry(entry)) {
-        if (dist < bestSyncedDist) {
-          bestSynced = entry;
-          bestSyncedDist = dist;
-        }
-      } else if (isImportedRunEntry(entry)) {
-        if (dist < bestImportedDist) {
-          bestImported = entry;
-          bestImportedDist = dist;
-        }
-      } else if (isWorkoutEntry(entry)) {
-        if (dist < bestManualDist) {
-          bestManual = entry;
-          bestManualDist = dist;
-        }
+      final label = RegExp(r'^(.+?)\s*·\s*(\d+)\s*min$', caseSensitive: false)
+          .firstMatch(entry.body.trim());
+      if (label == null || _sportKey(label.group(1)!) != sport) continue;
+      final minutes = int.tryParse(label.group(2)!);
+      if (minutes == null || (minutes - run.durationMinutes).abs() > 2) {
+        continue;
       }
+      if (match != null) return null;
+      match = entry;
     }
-    return bestSynced ?? bestImported ?? bestManual;
+    return match;
+  }
+
+  String _sportKey(String text) {
+    final normalized = text.trim().toLowerCase();
+    if (normalized == 'run' ||
+        normalized == 'running' ||
+        normalized == 'treadmill' ||
+        normalized == 'treadmill running' ||
+        normalized == 'trail running') {
+      return 'run';
+    }
+    if (normalized == 'walk' || normalized == 'walking') return 'walk';
+    return normalized;
   }
 
   /// Deletes a run in Runs (Juno §D5 cascade): removes the
@@ -354,10 +385,17 @@ class RunImportService {
     await store.warmFromDisk();
     final record = store.runById(runId);
     if (record == null) return null;
+    final owner = store.ownerEmail;
+    final generation = store.ownerGeneration;
+    bool sameOwner() => owner == store.ownerEmail &&
+        generation == store.ownerGeneration;
     final entryId = record.entryId;
     QuickLogEntry? entry;
     LogEntryOutboxRecord? cancelled;
-    if (entryId != null && !record.isTombstoned) {
+    // A file can enrich a connected workout without owning its History
+    // entry. Removing the file's private details must not delete that workout.
+    final ownsHistoryEntry = entryId != null && !_isEntryLinkedElsewhere(entryId);
+    if (entryId != null && !record.isTombstoned && ownsHistoryEntry) {
       // Snapshot the entry for Undo before anything is removed.
       var fetchFailed = false;
       try {
@@ -370,6 +408,7 @@ class RunImportService {
         entry = null;
         fetchFailed = true;
       }
+      if (!sameOwner()) return null;
       entry ??= outbox.recordFor(entryId)?.entry;
       final pending = outbox.recordFor(entryId);
       // Vera condition 4: the entry is server-known (not pending
@@ -398,10 +437,13 @@ class RunImportService {
         if (!await _deleteOnServer(entryId)) return null;
       }
     }
+    if (!sameOwner()) return null;
     final removed = await store.removeRun(runId);
     if (removed == null) return null;
     return RunDeleteSnapshot(
       record: removed,
+      ownerEmail: owner,
+      ownerGeneration: generation,
       entry: entry,
       cancelledRecord: cancelled,
     );
@@ -412,6 +454,9 @@ class RunImportService {
   /// (the History Undo discipline: a failed entry restore means
   /// the undo did not happen, and false is reported honestly).
   Future<bool> undoDelete(RunDeleteSnapshot snapshot) async {
+    bool sameOwner() => snapshot.ownerEmail == store.ownerEmail &&
+        snapshot.ownerGeneration == store.ownerGeneration;
+    if (!sameOwner()) return false;
     final entry = snapshot.entry;
     final cancelled = snapshot.cancelledRecord;
     if (cancelled != null) {
@@ -421,6 +466,7 @@ class RunImportService {
       if (!staged) return false;
       unawaited(_flushOutbox());
     }
+    if (!sameOwner()) return false;
     return store.restoreRun(snapshot.record);
   }
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -1111,6 +1112,94 @@ void main() {
           .values[DailyScoreSync.storageKey]!) as Map<String, dynamic>;
       expect((blob['records'] as List), hasLength(1));
     });
+  });
+
+  group('daily score enqueue during a POST', () {
+    const date = '2026-10-16';
+    final original = _record(date, restingHrScore: null);
+    final replacement = _record(date,
+        source: dailyScoreSourceManualRefresh,
+        computedAt: 2000,
+        hrvSeries: dailyScoreHrvSeriesRmssd);
+
+    Future<void> run({
+      required bool firstAccepted,
+      required bool changeOwner,
+      DailyScoreSyncRecord? additional,
+    }) async {
+      final rig = _SyncRig();
+      final firstStarted = Completer<void>();
+      final firstReply = Completer<bool>();
+      final batches = <List<DailyScoreSyncRecord>>[];
+      final sync = DailyScoreSync.withDeps(
+        store: rig.store,
+        poster: (batch) async {
+          batches.add(List.of(batch));
+          if (batches.length == 1) {
+            firstStarted.complete();
+            return firstReply.future;
+          }
+          return true;
+        },
+        fetcher: rig.server.get,
+        ownerProvider: () async => rig.owner,
+        read: rig.queueDisk.read,
+        write: rig.queueDisk.write,
+        delete: rig.queueDisk.delete,
+      );
+
+      expect(await sync.enqueueRecord(original), isTrue);
+      await firstStarted.future;
+      if (changeOwner) {
+        rig.owner = _ownerB;
+        expect(await sync.clearIfOwnerMismatch(_ownerB), isTrue);
+      }
+      expect(await sync.enqueueRecord(replacement), isTrue);
+      if (additional != null) {
+        expect(await sync.enqueueRecord(additional), isTrue);
+      }
+      final joined = sync.flush();
+      firstReply.complete(firstAccepted);
+      await sync.drain();
+
+      if (firstAccepted && !changeOwner) {
+        expect(await joined, isTrue);
+        expect(batches, [
+          [original],
+          [replacement, ?additional],
+        ]);
+        expect(await sync.pendingRecords(), isEmpty);
+      } else {
+        expect(await joined, isFalse);
+        expect(batches, [[original]]);
+        expect(await sync.pendingRecords(), [replacement]);
+        final restarted = DailyScoreSync.withDeps(
+          store: rig.store,
+          poster: rig.server.post,
+          fetcher: rig.server.get,
+          ownerProvider: () async => rig.owner,
+          read: rig.queueDisk.read,
+          write: rig.queueDisk.write,
+          delete: rig.queueDisk.delete,
+        );
+        expect(
+          (await restarted.pendingRecords()).map((record) => record.toJson()),
+          [replacement.toJson()],
+        );
+        expect(await sync.flush(), isTrue);
+        expect(batches, [[original], [replacement]]);
+      }
+    }
+
+    test('a replacement queued during a successful POST is sent without another trigger',
+        () => run(firstAccepted: true, changeOwner: false,
+            additional: _record('2026-10-17')));
+
+    test('a failed POST does not trigger another POST or lose the replacement',
+        () => run(firstAccepted: false, changeOwner: false));
+
+    test('an owner switch prevents the old POST from draining the new queue',
+        () => run(firstAccepted: true, changeOwner: true));
   });
 
   group('owner safety', () {

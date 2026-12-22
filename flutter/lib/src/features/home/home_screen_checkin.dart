@@ -20,8 +20,16 @@ extension _HomeCheckIn on _HomeScreenState {
     final attack = controller.consumePendingDetails();
     if (attack == null) return;
     _migraineFormShowing = true;
-    showMigraineDetailsForm(context, controller: controller, attack: attack)
-        .whenComplete(() => _migraineFormShowing = false);
+    final presentation = attack.isGuided
+        ? openGuidedMigraineFlow(context, controller: controller,
+            onOpenLoggedEntry: (id) {
+              if (!mounted) return;
+              Navigator.of(context).push<void>(SlidePageRoute<void>(
+                  reducedMotion: animationsDisabled(context),
+                  builder: (_) => HistoryScreen(focusEntryId: id, backend: _backend)));
+            })
+        : showMigraineDetailsForm(context, controller: controller, attack: attack);
+    presentation.whenComplete(() => _migraineFormShowing = false);
   }
 
   /// Merged check-in — resolves ALL of today's check-in state
@@ -30,47 +38,45 @@ extension _HomeCheckIn on _HomeScreenState {
   /// the number card hidden and no summary shown — the honest
   /// state, never a guess.
   Future<void> _loadCheckInState() async {
+    final generation = ++_checkInLoadGeneration;
+    bool current() => mounted && generation == _checkInLoadGeneration;
     try {
-      // Kick the outbox disk load against the session account, so a
-      // record staged by a killed session is part of the derivation
-      // (and of the retry flush the derivation kicks).
-      String? email;
-      try {
-        email = await _backend.readEmail();
-      } catch (_) {
-        email = null;
-      }
+      final session = await _backend.captureCoachActionSession();
+      final email = await _backend.readEmail();
       await _outbox.load(ownerEmail: email);
-      final pull = await _backend.fetchSyncPull();
-      if (pull == null && OfflineSyncSnapshot.instance.isEnabled) {
-        // Offline-streak package: no connection — derive from the
-        // last answered pull so the check-in (a Daily Summary leg)
-        // still reads and can be completed offline.
-        final snap = OfflineSyncSnapshot.instance;
+      final livePull = _backend.fetchSyncPull();
+      final snap = OfflineSyncSnapshot.instance;
+      if (snap.isEnabled && email != null && session != null) {
         final cats = await snap.categories(owner: email);
         final saved = await snap.entries(owner: email);
-        if (cats == null || saved == null || !mounted) return;
-        _feelingCategoryId = resolveFeelingCategoryId(cats);
-        _flareCategoryId = resolveFlareCategoryId(cats);
-        _deriveCheckInState(saved);
-        if (mounted) _update(() {});
+        final active = await _backend.captureCoachActionSession();
+        if (current() && active == session && cats != null && saved != null) {
+          _feelingCategoryId = resolveFeelingCategoryId(cats);
+          _flareCategoryId = resolveFlareCategoryId(cats);
+          final cacheDate = snap.savedAt;
+          final today = dateStrOf(DateTime.now());
+          _knownEntryBase = (cacheDate != null && dateStrOf(cacheDate) == today) ||
+              saved.any((e) => dateStrOf(DateTime.fromMillisecondsSinceEpoch(e.timestamp)) == today);
+          _deriveCheckInState(saved);
+          _update(() {});
+        }
+      }
+      final pull = await livePull;
+      if (pull == null || pull['entries'] is! List || pull['categories'] is! List ||
+          await _backend.captureCoachActionSession() != session || !current()) {
         return;
       }
-      if (pull == null) return;
       final nicknameRaw = pull['nickname'];
       if (nicknameRaw is String) _nickname = nicknameRaw;
-      final entries = await _backend.fetchLogEntryDtos();
-      final categories = await _backend.fetchLogCategories();
-      if (!mounted) return;
-      _feelingCategoryId = resolveFeelingCategoryId(categories);
-      _flareCategoryId = resolveFlareCategoryId(categories);
-      _deriveCheckInState(entries);
-      // A plain setState so the number card / flare slot appear
-      // even when the derivation itself changed no record (the
-      // category resolving is itself a render change).
-      if (mounted) _update(() {});
+      final sources = OfflineSyncSnapshot.decodeMorningScoreSources(
+          pull['entries'] as List, pull['categories'] as List);
+      _feelingCategoryId = resolveFeelingCategoryId(sources.categories);
+      _flareCategoryId = resolveFlareCategoryId(sources.categories);
+      _knownEntryBase = true;
+      _deriveCheckInState(sources.entries);
+      _update(() {});
     } catch (_) {
-      // Honest hidden state — nothing renders on a guess.
+      // A failed refresh never removes the last confirmed entries.
     }
   }
 
@@ -78,6 +84,16 @@ extension _HomeCheckIn on _HomeScreenState {
   /// outbox's pending local entries (a pending record counts).
   void _deriveCheckInState(List<QuickLogEntry> base) {
     _mergedEntries = _outbox.merge(base);
+    if (_knownEntryBase && mounted) {
+      final today = dateStrOf(DateTime.now());
+      final count = _mergedEntries.where((e) =>
+          dateStrOf(DateTime.fromMillisecondsSinceEpoch(e.timestamp)) == today).length;
+      final cache = HomeDataCache.instance;
+      if (cache.applyLogCountToday(count)) {
+        _update(() => _vitals = cache.snapshot.vitals);
+        unawaited(cache.persist());
+      }
+    }
     _deriveFromMerged();
   }
 

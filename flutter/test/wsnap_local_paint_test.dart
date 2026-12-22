@@ -8,6 +8,8 @@ import 'package:tabs_lab/src/data/health_history_queries.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/health_history_sync.dart';
 import 'package:tabs_lab/src/data/health_repository.dart';
+import 'package:tabs_lab/src/data/offline_sync.dart';
+import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/weekly_snapshot.dart';
 import 'package:tabs_lab/src/data/weekly_snapshot_cache.dart';
 import 'package:tabs_lab/src/features/home/weekly_snapshot_card.dart';
@@ -101,7 +103,98 @@ Widget _card(HealthRepository repo, WeeklySnapshotCache cache) => MaterialApp(
       ),
     );
 
+class _PendingLogsBackend extends TabsBackend {
+  final pull = Completer<Map<String, dynamic>?>();
+  @override
+  Future<Map<String, dynamic>?> fetchSyncPull() => pull.future;
+}
+
 void main() {
+  testWidgets('Logs with no cached week shows retry on a failed pull, '
+      'never a zero total or a last-synced stamp', (tester) async {
+    final hc = _CountingHc();
+    final backend = _PendingLogsBackend();
+    final repo = HealthRepository(hc: hc, backend: backend);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: SingleChildScrollView(
+          child: WeeklySnapshotCard(
+            cache: WeeklySnapshotCache.testInstance(),
+            loadData: (metric) => metric == SnapshotMetric.logs
+                ? repo.loadSnapshot(metric)
+                : Future.value(emptyMetricData(metric)),
+            localData: (metric) => repo.peekLocalSnapshot(
+                metric, owner: 'no-cached-week@example.com'),
+          ),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sleep Hours').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Logs').last);
+    await tester.pump();
+    expect(find.text('Loading your week...'), findsOneWidget);
+
+    backend.pull.complete(null);
+    await tester.pumpAndSettle();
+    expect(find.text('Could not load your week. Tap refresh to try again.'),
+        findsOneWidget);
+    expect(find.byTooltip('Refresh weekly snapshot'), findsOneWidget);
+    expect(find.text('Weekly Total: 0 logs'), findsNothing);
+    expect(find.textContaining('Last synced'), findsNothing);
+    expect(find.text('Loading your week...'), findsNothing);
+    expect(hc.calls, 0);
+  });
+
+  testWidgets('Logs first visit paints an owner-matched History snapshot '
+      'and keeps it after a failed refresh', (tester) async {
+    const owner = 'owner@example.com';
+    final mem = _Mem();
+    final disk = OfflineSyncSnapshot.instance;
+    disk.debugSetStore(read: mem.read, write: mem.write, delete: mem.delete);
+    disk.debugReset();
+    addTearDown(disk.debugReset);
+    await disk.warmFromDisk(currentEmail: owner);
+    await disk.savePull({
+      'entries': [
+        {'timestamp': DateTime.now().millisecondsSinceEpoch},
+        {'timestamp': DateTime.now().millisecondsSinceEpoch},
+      ],
+    }, owner: owner);
+    disk.debugReset();
+    await disk.warmFromDisk(currentEmail: owner);
+    final hc = _CountingHc();
+    final backend = _PendingLogsBackend();
+    final repo = HealthRepository(hc: hc, backend: backend);
+    expect(repo.peekLocalSnapshot(SnapshotMetric.logs,
+        owner: 'different@example.com'), isNull);
+    expect(repo.peekLocalSnapshot(SnapshotMetric.logs), isNull);
+
+    Future<void> pumpCard() => tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: SingleChildScrollView(child: WeeklySnapshotCard(
+        cache: WeeklySnapshotCache.testInstance(),
+        loadData: (metric) => metric == SnapshotMetric.logs
+            ? repo.loadSnapshot(metric)
+            : Future.value(emptyMetricData(metric)),
+        localData: (metric) => repo.peekLocalSnapshot(metric, owner: owner),
+      ))),
+    ));
+    await pumpCard();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sleep Hours').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Logs').last);
+    await tester.pump();
+    expect(find.text('Weekly Total: 2 logs'), findsOneWidget);
+    expect(find.textContaining('Last synced'), findsOneWidget);
+    expect(find.text('Loading your week...'), findsNothing);
+    backend.pull.complete(null);
+    await tester.pumpAndSettle();
+    expect(find.text('Weekly Total: 2 logs'), findsOneWidget);
+    expect(hc.calls, 0);
+  });
+
   setUp(() {
     final mem = _Mem();
     HcCoverageStore.instance

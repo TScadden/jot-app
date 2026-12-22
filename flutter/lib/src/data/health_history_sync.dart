@@ -13,6 +13,9 @@ import 'package:tabs_lab/src/data/energy_battery.dart'
         BatteryHrSample,
         EnergyBatteryConfig,
         aggregateBatteryEu,
+        batteryCalendarDate,
+        batteryDateKey,
+        batteryFreshWindowStart,
         isBatteryCalibrationDayEligible,
         isBatteryCalibrationValid,
         isDateInBatteryTrailingWindow;
@@ -32,6 +35,7 @@ import 'package:tabs_lab/src/data/heart_day_detail_store.dart';
 import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/data/heart_history_backfill.dart';
 import 'package:tabs_lab/src/data/spike_input.dart' show extractSpikeHighMs;
+import 'package:tabs_lab/src/data/spike_capture_timing_store.dart';
 import 'package:tabs_lab/src/data/workout_sync.dart';
 import 'package:tabs_lab/src/data/progress_report.dart'
     show DataSourceStatus, deriveMetricStatus;
@@ -284,6 +288,7 @@ class HealthHistorySync {
         _seriesStore = HeartDaySeriesStore.instance,
         _detailStore = HeartDayDetailStore.instance,
         _batteryStore = EnergyBatteryStore.instance,
+        _timingStore = SpikeCaptureTimingStore.instance,
         _readTimeout = HealthConnectService.readTimeout;
 
   /// Injectable for tests / WS2 wiring. [readTimeoutOverride]
@@ -313,6 +318,7 @@ class HealthHistorySync {
     HeartDaySeriesStore? seriesStore,
     HeartDayDetailStore? detailStore,
     EnergyBatteryStore? batteryStore,
+    SpikeCaptureTimingStore? timingStore,
   }) =>
       HealthHistorySync._(
           hc ?? HealthConnectService(),
@@ -325,7 +331,9 @@ class HealthHistorySync {
           coverageStore ?? HcCoverageStore.instance,
           seriesStore ?? HeartDaySeriesStore.instance,
           detailStore,
-          batteryStore);
+          batteryStore,
+          timingStore ?? (store == null || identical(store, HealthHistoryStore.instance)
+              ? SpikeCaptureTimingStore.instance : null));
 
   HealthHistorySync._(
       this._hc,
@@ -338,7 +346,8 @@ class HealthHistorySync {
       this._coverage,
       this._seriesStore,
       this._detailStore,
-      this._batteryStore);
+      this._batteryStore,
+      this._timingStore);
 
   HealthConnectService _hc;
   HealthHistoryStore _store;
@@ -369,6 +378,10 @@ class HealthHistorySync {
   /// path as each heart day's HR samples land. Injectable like [_detailStore];
   /// [instance] passes [EnergyBatteryStore.instance].
   final EnergyBatteryStore? _batteryStore;
+
+  final SpikeCaptureTimingStore? _timingStore;
+  @visibleForTesting
+  Future<void> debugPendingSpikeTimingWrite = Future.value();
 
   /// The Daily Score server-sync hook handed to the post-capture
   /// engine run (see the factory doc). Null = sync off.
@@ -867,24 +880,51 @@ class HealthHistorySync {
     }
   }
 
+  /// A foreground Battery retry uses the due-days pass, not a forced scan.
+  /// Its Home caller owns the consent check and bounded backoff.
+  Future<bool> captureForBatteryHistory({required bool Function() canStart}) {
+    final inFlight = _liveInFlight();
+    if (inFlight != null) return inFlight;
+    return _startCapture(
+      force: false,
+      batteryRetryDoor: true,
+      canStart: canStart,
+    );
+  }
+
   Future<bool> _startCapture({
     required bool force,
     bool bypassThrottle = false,
     bool backgroundDoor = false,
+    bool batteryRetryDoor = false,
+    bool Function()? canStart,
     Future<bool>? after,
   }) {
     final scalarLegs = Completer<bool>();
     final capture = Completer<bool>();
     final post = Completer<bool>();
     final coordinate = !backgroundDoor && usesAndroidHealthCaptureClaim;
+    void finishNotRun() {
+      if (!post.isCompleted) post.complete(false);
+      if (!capture.isCompleted) capture.complete(false);
+    }
     Future<void> start() async {
+      if (canStart?.call() == false) {
+        finishNotRun();
+        return;
+      }
       if (coordinate) {
         await adoptBackgroundCaptureFromDisk(history: _store, coverage: _coverage);
+      }
+      if (canStart?.call() == false) {
+        finishNotRun();
+        return;
       }
       final ran = await _captureFromHealthConnect(
         force: force,
         bypassThrottle: bypassThrottle,
         backgroundDoor: backgroundDoor,
+        batteryRetryDoor: batteryRetryDoor,
         coordinated: coordinate,
         onScalarLegsComplete: () {
           if (!scalarLegs.isCompleted) scalarLegs.complete(true);
@@ -907,8 +947,7 @@ class HealthHistorySync {
           await start();
         }
       } catch (_) {
-        if (!post.isCompleted) post.complete(false);
-        if (!capture.isCompleted) capture.complete(false);
+        finishNotRun();
       }
     }
 
@@ -1089,6 +1128,7 @@ class HealthHistorySync {
     required bool force,
     required bool bypassThrottle,
     required bool backgroundDoor,
+    bool batteryRetryDoor = false,
     bool coordinated = false,
     void Function()? onScalarLegsComplete,
     void Function(Future<bool>)? onPost,
@@ -1104,6 +1144,7 @@ class HealthHistorySync {
         force: force,
         bypassThrottle: bypassThrottle,
         backgroundDoor: backgroundDoor,
+        batteryRetryDoor: batteryRetryDoor,
         coordinated: coordinated,
         onScalarLegsComplete: onScalarLegsComplete,
         onPost: onPost,
@@ -1134,6 +1175,7 @@ class HealthHistorySync {
     required bool force,
     required bool bypassThrottle,
     required bool backgroundDoor,
+    bool batteryRetryDoor = false,
     bool coordinated = false,
     void Function()? onScalarLegsComplete,
     void Function(Future<bool>)? onPost,
@@ -1168,6 +1210,7 @@ class HealthHistorySync {
       if (!force &&
           !bypassThrottle &&
           !backgroundDoor &&
+          !batteryRetryDoor &&
           !isFirst &&
           lastForThrottle != null) {
         final age = now.millisecondsSinceEpoch - lastForThrottle;
@@ -1177,6 +1220,11 @@ class HealthHistorySync {
       _captureStage = 'due-setup';
       // ── Due-days pass setup (DESIGN §§1–2) ──────────────────
       final historyOwner = stamp.email;
+      final timingEpoch = _timingStore != null && historyOwner != null
+          ? SpikeCaptureTimingStore.captureForOwner(historyOwner)
+          : null;
+      final timingRows = <SpikeCaptureTimingDay>[];
+      final timingFloor = timingDayKey(DateTime(now.year, now.month, now.day - 29));
       var coverageReady = true;
       try {
         await _coverage
@@ -1282,7 +1330,8 @@ class HealthHistorySync {
         }
       }
 
-      Future<void> markCoverage(String type, Iterable<String> dates) async {
+      Future<void> markCoverage(String type, Iterable<String> dates,
+          {bool receivedData = false}) async {
         if (!canMarkCoverage()) return;
         try {
           await _coverage.markRead(
@@ -1290,15 +1339,21 @@ class HealthHistorySync {
             type: type,
             readAtMs: nowMs,
             now: now,
+            importedAtMs: receivedData && historyOwner != null
+                ? _now().millisecondsSinceEpoch
+                : null,
           );
         } catch (_) {}
       }
 
-      Future<void> markLeg(String type, int windowDays) =>
-          markCoverage(type, hcWindowDates(windowDays: windowDays, now: now));
+      Future<void> markLeg(String type, int windowDays,
+              {bool receivedData = false}) =>
+          markCoverage(type, hcWindowDates(windowDays: windowDays, now: now),
+              receivedData: receivedData);
 
-      Future<void> markSpikeCoverage(Iterable<String> dates) async {
-        await markCoverage('spikeSummary', dates);
+      Future<void> markSpikeCoverage(Iterable<String> dates,
+          {bool receivedData = false}) async {
+        await markCoverage('spikeSummary', dates, receivedData: receivedData);
         await markCoverage('spikeCounts', dates);
       }
 
@@ -1406,7 +1461,17 @@ class HealthHistorySync {
         if (clean &&
             await _store.mergeCaptureLeg(byDate.values,
                 stamp: stamp, obtainedAtMs: nowMs)) {
-          await markLeg(type, windowDays);
+          final receivedData = byDate.values.any((raw) {
+            final row = raw.sanitized();
+            return switch (type) {
+              'sleep' => row.sleepMinutes != null || row.deepSleepMinutes != null,
+              'restingHr' => row.restingHrBpm != null,
+              'hrv' => row.hrvRmssdMs != null || row.hrvSdnnMs != null,
+              'calories' => row.caloriesKcal != null,
+              _ => false,
+            };
+          });
+          await markLeg(type, windowDays, receivedData: receivedData);
         }
         byDate.clear();
       }
@@ -1983,14 +2048,30 @@ class HealthHistorySync {
                 d.compareTo(windowStartStr) >= 0 &&
                 d.compareTo(todayStr) <= 0)
             .toSet();
+        final freshFloor = batteryFreshWindowStart(todayStr);
+        final prioritizeBattery = _batteryStore != null &&
+            historyOwner != null &&
+            _batteryStore.recentHistoryCompleteFor(todayStr) != true;
+        final remaining = dueInWindow.where((d) => d != todayStr &&
+            (!batteryRetryDoor || d.compareTo(freshFloor) >= 0)).toList()
+          ..sort((a, b) {
+            if (prioritizeBattery) {
+              final aRecent = a.compareTo(freshFloor) >= 0;
+              final bRecent = b.compareTo(freshFloor) >= 0;
+              if (aRecent != bRecent) return aRecent ? -1 : 1;
+            }
+            return a.compareTo(b);
+          });
         final walkDates = <String>[
           if (dueInWindow.contains(todayStr)) todayStr,
-          ...dueInWindow.where((d) => d != todayStr).toList()..sort(),
+          ...remaining,
         ];
         final passStartedAt = _now();
+        final passBudget = batteryRetryDoor
+            ? const Duration(minutes: 1)
+            : spikeSummaryPassBudget;
         for (final dateStr in walkDates) {
-          if (_now().difference(passStartedAt) >=
-              spikeSummaryPassBudget) {
+          if (_now().difference(passStartedAt) >= passBudget) {
             break; // unstarted days stay due for the next pass
           }
           spikeWalkAttemptedDates.add(dateStr);
@@ -2067,16 +2148,43 @@ class HealthHistorySync {
             obtainedAtMs: nowMs,
           )) {
             spikeSummaryDurableDates.add(dateStr);
-            await markSpikeCoverage({dateStr});
+            await markSpikeCoverage({dateStr}, receivedData: summary != null);
+            // No extra Health Connect call: the same clean detection already
+            // segmented every event before ranking its top five. Only recent
+            // aggregate hour counts, not raw readings or starts, are retained
+            // in a separate owner-fenced local cache.
+            if (timingEpoch != null && summary != null &&
+                dateStr.compareTo(timingFloor) >= 0) {
+              final capturedAt = _now().millisecondsSinceEpoch;
+              final end = DateTime(day.year, day.month, day.day + 1)
+                  .millisecondsSinceEpoch;
+              final reported = dayOutcome.coveredThroughMs ?? end;
+              final through = [reported, end, capturedAt]
+                  .reduce((a, b) => a < b ? a : b);
+              final timing = SpikeCaptureTimingDay.fromStarts(
+                day: day, throughMs: through, capturedAtMs: capturedAt,
+                starts: summary.allEventStarts,
+              );
+              if (timing != null) timingRows.add(timing);
+            }
           }
           if (!_store.stampIsCurrent(stamp)) return false;
+          final spikeHighMs = extractSpikeHighMs(dayOutcome.value);
+          final spikeReadAtMs = _now().millisecondsSinceEpoch;
           _biometricsSync?.spikeInputs.record(
-            dateStr,
-            extractSpikeHighMs(dayOutcome.value),
-            atMs: _now().millisecondsSinceEpoch,
-            count: summary?.spikeCount,
-            owner: stamp,
+            dateStr, spikeHighMs, atMs: spikeReadAtMs,
+            count: summary?.spikeCount, owner: stamp,
           );
+          // Today's clean count is ready now; don't wait for the remaining
+          // historical-day walk before the signed-in watch can fetch it.
+          final todaySync = _biometricsSync;
+          if (dateStr == todayStr && summary != null &&
+              todaySync?.supportsLiveWatchDelivery == true) {
+            unawaited(todaySync!.sendFreshTodaySpikes(
+              dateStr, spikeCount: summary.spikeCount, highMs: spikeHighMs,
+              stamp: stamp, readAtMs: spikeReadAtMs,
+            ));
+          }
           // Heart Instant Load (Dec 6, 2026): the walk just
           // paid a full clean read of this day — KEEP the
           // series. Before this, the samples were discarded
@@ -2112,6 +2220,16 @@ class HealthHistorySync {
             spikeCount: summary?.spikeCount,
           ));
         }
+      }
+      if (timingEpoch != null && timingRows.isNotEmpty) {
+        // Optional derived data never holds the capture, score, or UI path.
+        final write = () async {
+          final session = await timingEpoch;
+          if (session == null || !_store.stampIsCurrent(stamp)) return;
+          await _timingStore!.recordBatch(session, timingRows, now: now);
+        }();
+        debugPendingSpikeTimingWrite = write;
+        unawaited(write);
       }
       final String? spikeSummaryErrorCode =
           spikeSummaryDaysFailed > 0 && spikeSummaryDaysClean == 0
@@ -2333,7 +2451,7 @@ class HealthHistorySync {
             spikeCount: walked.spikeCount,
           );
         }
-        await _backfillBatteryFromHistory(
+        final assessmentComplete = await _backfillBatteryFromHistory(
           todayStr: todayStr,
           nowMs: nowMs,
           historyStamp: stamp,
@@ -2344,6 +2462,33 @@ class HealthHistorySync {
           historyStamp: stamp,
           admission: batteryAdmission,
         );
+        if (historyOwner != null && _store.stampIsCurrent(stamp)) {
+          final batteryStamp = await _batteryStore.admitCapture(
+            owner: historyOwner,
+            admission: batteryAdmission,
+          );
+          if (batteryStamp != null && _store.stampIsCurrent(stamp)) {
+            final marks = canMarkCoverage() && coverageOwner == historyOwner
+                ? _coverage.marks
+                : const <String, Map<String, int>>{};
+            final freshFloor = batteryCalendarDate(
+                batteryFreshWindowStart(todayStr));
+            final today = batteryCalendarDate(todayStr);
+            var complete = assessmentComplete;
+            for (var day = freshFloor;
+                day.isBefore(today);
+                day = day.add(const Duration(days: 1))) {
+              final date = batteryDateKey(day);
+              if (!spikeSummaryDurableDates.contains(date) &&
+                  marks[date]?['spikeSummary'] == null) {
+                complete = false;
+                break;
+              }
+            }
+            _batteryStore.noteRecentHistoryCheck(
+                stamp: batteryStamp, date: todayStr, complete: complete);
+          }
+        }
         for (final walked in batteryWalkDays) {
           if (walked.dateStr != todayStr) continue;
           await _updateBatteryForDay(
@@ -2648,16 +2793,16 @@ class HealthHistorySync {
   /// validity from Health Connect's waking-window minute aggregates, with
   /// coverage measured by the engine's capped-gap rule (480-minute
   /// threshold).
-  Future<void> _backfillBatteryFromHistory({
+  Future<bool> _backfillBatteryFromHistory({
     required String todayStr,
     required int nowMs,
     required HealthHistoryStoreStamp historyStamp,
     required BatterySessionFence admission,
   }) async {
     final batteryStore = _batteryStore;
-    if (batteryStore == null) return;
+    if (batteryStore == null) return false;
     final owner = _store.ownerEmail;
-    if (owner == null || !_store.stampIsCurrent(historyStamp)) return;
+    if (owner == null || !_store.stampIsCurrent(historyStamp)) return false;
     try {
       // The stamp is bound under the session authority this capture was
       // admitted with; revoked work gets no stamp and stops here.
@@ -2666,13 +2811,13 @@ class HealthHistorySync {
         admission: admission,
       );
       if (batteryStamp == null || !_store.stampIsCurrent(historyStamp)) {
-        return;
+        return false;
       }
 
       final rows = await _store.readAll();
       if (!_store.stampIsCurrent(historyStamp) ||
           !batteryStore.stampIsCurrent(batteryStamp)) {
-        return;
+        return false;
       }
 
       // Only calibration-eligible dates are seeded (Tyson's ruling,
@@ -2693,8 +2838,9 @@ class HealthHistorySync {
           )
           .toList()
         ..sort();
-      if (candidateDates.isEmpty) return;
+      if (candidateDates.isEmpty) return true;
 
+      var complete = true;
       final seeded = <BatteryDaySummary>[];
       for (final dateStr in candidateDates) {
         if (batteryStore.peekDay(dateStr) != null ||
@@ -2736,9 +2882,12 @@ class HealthHistorySync {
         );
         if (!_store.stampIsCurrent(historyStamp) ||
             !batteryStore.stampIsCurrent(batteryStamp)) {
-          return;
+          return false;
         }
-        if (aggOutcome.errorCode != null) continue;
+        if (aggOutcome.errorCode != null || aggOutcome.partialCode != null) {
+          complete = false;
+          continue;
+        }
 
         // Waking coverage is measured with the engine's own rule, the
         // one accrueBatteryDay applies to walked days: an occupied
@@ -2806,8 +2955,10 @@ class HealthHistorySync {
       if (seeded.isNotEmpty) {
         await batteryStore.seedAggregateSummaries(seeded, stamp: batteryStamp);
       }
+      return complete && batteryStore.stampIsCurrent(batteryStamp);
     } catch (_) {
-      // Best-effort by design: backfill must never fail a capture pass.
+      // Failed assessment is retryable, not evidence of missing data.
+      return false;
     }
   }
 

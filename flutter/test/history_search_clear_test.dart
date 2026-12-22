@@ -145,4 +145,31 @@ void main() {
     expect(find.text('Brain fog all morning'), findsOneWidget);
     expect(find.text('Took a walk at noon'), findsOneWidget);
   });
+
+  testWidgets('Clear filters restores search, category, Today and result count',
+      (tester) async {
+    final server = _FakeServer([_fogEntry(), _walkEntry()]);
+    await tester.pumpWidget(MaterialApp(
+      home: HistoryScreen(backend: server.backend(), outbox: _freshOutbox()),
+    ));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('General · 0'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('TODAY ·'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'missing');
+    await tester.pumpAndSettle();
+    expect(find.text('0 entries'), findsOneWidget);
+    expect(find.text('No entries match your search or filters'), findsOneWidget);
+
+    await tester.tap(find.text('Clear filters'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        isEmpty);
+    expect(find.text('Brain fog all morning'), findsOneWidget);
+    expect(find.text('Took a walk at noon'), findsOneWidget);
+    expect(find.text('2 entries'), findsOneWidget);
+    expect(find.text('Clear filters'), findsNothing);
+  });
 }
