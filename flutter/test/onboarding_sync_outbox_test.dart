@@ -12,7 +12,6 @@ import 'package:tabs_lab/src/features/profile/profile_screen.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/onboarding/setup_loading_screen.dart';
 import 'package:tabs_lab/src/features/settings/account_actions.dart';
-import 'package:tabs_lab/src/features/settings/settings_screen.dart';
 
 import 'test_helpers.dart';
 
