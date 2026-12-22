@@ -228,7 +228,7 @@ void main() {
 
     test('freeze a11y label (#55) has no at-cap variant', () {
       expect(StoreCopy.freezeLabel(2),
-          'Streak Freeze, 300 gems. Covers one missed day. You have 2.');
+          'Streak Freeze, 600 gems. Covers one missed day. You have 2.');
     });
   });
 
@@ -972,7 +972,7 @@ void main() {
         tester
             .widget<Text>(find.byKey(const Key('gemStoreFreezeInsufficient')))
             .data,
-        GemCopy.insufficientLine(200),
+        GemCopy.insufficientLine(500),
       );
       await tester.pumpWidget(const MaterialApp(home: SizedBox()));
     });

@@ -229,7 +229,7 @@ class _ChestDropPresenterState extends State<ChestDropPresenter>
       _service.presentNext((drop) async {
         await showChestOpenFlow(
           navContext,
-          chest: ChestItem(id: drop.id, tier: drop.tier),
+          chest: ChestItem(id: drop.id, tier: drop.tier, kind: drop.kind),
           service: widget.chestService,
           deferredStart: true,
         );

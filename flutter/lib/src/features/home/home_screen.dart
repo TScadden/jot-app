@@ -82,6 +82,7 @@ import 'package:tabs_lab/src/features/home/gem_store_screen.dart';
 import 'package:tabs_lab/src/features/home/streak_screen.dart';
 import 'package:tabs_lab/src/features/home/today_summary_card.dart';
 import 'package:tabs_lab/src/features/home/weekly_snapshot_card.dart';
+import 'package:tabs_lab/src/features/profile/profile_screen.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/notel_glass.dart';

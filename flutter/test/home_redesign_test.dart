@@ -350,13 +350,15 @@ void main() {
       expect(find.text('Wrapped'), findsOneWidget);
       // Home mock redesign (Dec 18, 2026): Streak and Gems rows
       // keep those screens reachable now that the pills left
-      // Home — nine rows.
+      // Home. CHEST SET package (Dec 22, 2026) adds Profile at the
+      // top — ten rows.
       expect(find.text('Streak'), findsOneWidget);
       expect(find.text('Gems'), findsOneWidget);
+      expect(find.text('Profile'), findsOneWidget);
       expect(
         find.descendant(
             of: find.byType(Drawer), matching: find.byType(InkWell)),
-        findsNWidgets(9),
+        findsNWidgets(10),
       );
       expect(
         tester

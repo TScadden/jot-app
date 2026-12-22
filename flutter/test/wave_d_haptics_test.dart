@@ -417,15 +417,16 @@ void main() {
 
     testWidgets('freeze purchase success fires exactly one haptic; '
         'insufficient fires none', (tester) async {
-      // Success: verified 200 spend.
+      // Success: verified 200 spend (the freeze costs 600 since
+      // Dec 22, 2026, so the balance must clear it).
       await pumpStore(
         tester,
         cosmeticsService: cosmetics(),
         gemService: gems(
-          balance: 445,
+          balance: 745,
           spend: (_) async => (
             statusCode: 200,
-            body: {'gemBalance': 245, 'purchasedFreezes': 1},
+            body: {'gemBalance': 145, 'purchasedFreezes': 1},
           ),
         ),
       );

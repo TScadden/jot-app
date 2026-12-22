@@ -117,62 +117,78 @@ void main() {
       expect(r.newBalance, 110);
     });
 
-    test('upgrade on tap 1: Daily -> Streak, pays 25', () {
+    test('upgrade on tap 1: the reel lands uncommon, pays 25', () {
       final r = build(ChestTier.daily, [true, false, false]);
+      expect(r.revealSteps, [
+        ChestRarity.uncommon,
+        ChestRarity.uncommon,
+        ChestRarity.uncommon,
+      ]);
       expect(r.finalTier, ChestTier.streak);
       expect(r.gemsGranted, 25);
       expect(r.newBalance, 125);
     });
 
-    test('upgrade on tap 2: Daily -> Streak, pays 25', () {
+    test('upgrade on tap 2: the climb shows on step 2', () {
       final r = build(ChestTier.daily, [false, true, false]);
+      expect(r.revealSteps, [
+        ChestRarity.common,
+        ChestRarity.uncommon,
+        ChestRarity.uncommon,
+      ]);
       expect(r.finalTier, ChestTier.streak);
       expect(r.gemsGranted, 25);
     });
 
-    test('upgrade on tap 3: Daily -> Streak, pays 25', () {
+    test('upgrade on tap 3: the climb lands on the last step', () {
       final r = build(ChestTier.daily, [false, false, true]);
+      expect(r.revealSteps, [
+        ChestRarity.common,
+        ChestRarity.common,
+        ChestRarity.uncommon,
+      ]);
       expect(r.finalTier, ChestTier.streak);
       expect(r.gemsGranted, 25);
     });
 
-    test('Daily double upgrade reaches MEGA and pays 100', () {
-      expect(
-        build(ChestTier.daily, [true, true, false]).finalTier,
-        ChestTier.mega,
-      );
-      expect(
-        build(ChestTier.daily, [false, true, true]).finalTier,
-        ChestTier.mega,
-      );
-      final r = build(ChestTier.daily, [true, true, true], balance: 445);
-      expect(r.finalTier, ChestTier.mega);
-      expect(r.gemsGranted, 100);
-      expect(r.newBalance, 545);
+    test('each toggled tap climbs one rarity band, and the landed '
+        'band is what pays', () {
+      // The grant follows the RARITY now, not the legacy tier:
+      // common 10, uncommon 25, rare 50, epic 150.
+      final two = build(ChestTier.daily, [true, true, false]);
+      expect(two.revealSteps, [
+        ChestRarity.uncommon,
+        ChestRarity.rare,
+        ChestRarity.rare,
+      ]);
+      expect(two.rarity, ChestRarity.rare);
+      expect(two.gemsGranted, 50);
+      final three = build(ChestTier.daily, [true, true, true], balance: 445);
+      expect(three.rarity, ChestRarity.epic);
+      expect(three.gemsGranted, 150);
+      expect(three.newBalance, 595);
+      // The legacy tier walk still runs alongside it.
+      expect(two.finalTier, ChestTier.mega);
+      expect(three.finalKind, ChestKind.milestone);
     });
 
-    test('Streak: no upgrade pays 25, one upgrade pays 100', () {
-      expect(build(ChestTier.streak, [false, false, false]).gemsGranted, 25);
-      final r = build(ChestTier.streak, [true, false, false]);
+    test('the climb cannot run past the top band', () {
+      final r = build(ChestTier.streak, [true, true, true]);
+      expect(r.revealSteps.last, ChestRarity.epic);
       expect(r.finalTier, ChestTier.mega);
-      expect(r.gemsGranted, 100);
-      // A second true cannot push past MEGA.
-      expect(
-        build(ChestTier.streak, [true, true, true]).finalTier,
-        ChestTier.mega,
-      );
     });
 
-    test('MEGA is terminal: no toggle pattern changes it', () {
-      for (final taps in [
-        [false, false, false],
-        [true, false, false],
-        [true, true, true],
+    test('the legacy MEGA tier is still terminal, but the rarity '
+        'climb is what pays', () {
+      for (final (taps, gems) in [
+        ([false, false, false], 10),
+        ([true, false, false], 25),
+        ([true, true, true], 150),
       ]) {
         final r = build(ChestTier.mega, taps, balance: 7);
         expect(r.finalTier, ChestTier.mega);
-        expect(r.gemsGranted, 100);
-        expect(r.newBalance, 107);
+        expect(r.gemsGranted, gems);
+        expect(r.newBalance, 7 + gems);
       }
     });
 
@@ -276,8 +292,8 @@ void main() {
       expect(find.text('Simulated balance: 110 gems'), findsOneWidget);
     });
 
-    testWidgets('Play with Upgrade on tap 1 upgrades the stage '
-        'label and pays the Streak payout', (tester) async {
+    testWidgets('Play with Upgrade on tap 1 climbs the reel one band '
+        'and pays the uncommon payout', (tester) async {
       await pumpPanel(tester, balance: 100);
       await tester.tap(find.byKey(const Key('chestSimUpgrade1')));
       await tester.pump();
@@ -286,13 +302,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       expect(
         (tester.widget<Text>(find.byKey(const Key('chestTierLabel')))).data,
-        'DAILY',
+        'COMMON',
       );
       await tester.tap(find.byKey(const Key('chestOpenStage')));
       await tester.pump();
       expect(
         (tester.widget<Text>(find.byKey(const Key('chestTierLabel')))).data,
-        'STREAK',
+        'UNCOMMON',
       );
       // Finish the run.
       await tester.pump(const Duration(milliseconds: 500));

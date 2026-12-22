@@ -48,13 +48,14 @@ class ChestSimEntry extends StatefulWidget {
   /// simulated run from plain values, in memory only.
   ///
   /// [tapUpgrades] holds one setter per chance tap (true = that
-  /// tap upgrades); shorter lists pad with false. The final tier
-  /// comes from the production tier walk, so the tier caps are
-  /// the real ones: a Streak chest upgrades at most once in
-  /// effect, a Daily chest at most twice, and MEGA is terminal —
-  /// no toggle pattern can move it. The grant is the FINAL tier's
-  /// production payout (Daily 10 / Streak 25 / MEGA 100), and the
-  /// new balance is the simulated balance plus that grant.
+  /// tap climbs one rarity band); shorter lists pad with false.
+  /// Since the CHEST SET package (Dec 22, 2026) the server decides
+  /// the roll when the chest drops and sends the three reveal
+  /// steps the reel climbs through, so the panel composes those
+  /// steps here: the toggles say where the climb happens, and the
+  /// grant is the landed rarity's production payout. The legacy
+  /// tier walk is kept alongside it so the panel still exercises
+  /// the old fields a pre-Dec-22 chest row carries.
   @visibleForTesting
   static ChestOpenResult buildSimResult({
     required ChestTier startTier,
@@ -66,10 +67,22 @@ class ChestSimEntry extends StatefulWidget {
       (i) => i < tapUpgrades.length && tapUpgrades[i],
     );
     final finalTier = ChestOpenResult.tierAfter(startTier, outcomes, 3);
-    final gemsGranted = finalTier.payout;
+    // The reveal climb: one band per toggled tap, capped at the
+    // top band, held flat otherwise.
+    var band = 0;
+    final steps = <ChestRarity>[];
+    for (final up in outcomes) {
+      if (up) band = (band + 1).clamp(0, ChestRarity.values.length - 1);
+      steps.add(ChestRarity.values[band]);
+    }
+    final landed = steps.last;
+    final gemsGranted = landed.payout;
     return ChestOpenResult(
       tapOutcomes: outcomes,
       finalTier: finalTier,
+      finalKind: ChestKind.fromWire(finalTier.wireName),
+      rarity: landed,
+      revealSteps: steps,
       gemsGranted: gemsGranted,
       newBalance: simBalance + gemsGranted,
     );

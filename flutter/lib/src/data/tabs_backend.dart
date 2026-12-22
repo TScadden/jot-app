@@ -2563,6 +2563,21 @@ class TabsBackend {
   Future<Map<String, dynamic>?> openChestRaw(String chestId) =>
       _postJsonMap('/api/chests/${Uri.encodeComponent(chestId)}/open', const {});
 
+  /// XP and levels (CHEST SET package, Dec 22, 2026):
+  /// `GET /api/xp` → `{level, xpTotal, xpIntoLevel, xpForNextLevel,
+  /// bonusLevels}`. Raw body out; null on failure.
+  Future<Map<String, dynamic>?> fetchXpRaw() => _getJson('/api/xp');
+
+  /// Award XP for one key: `POST /api/xp/award {key}`. The amount
+  /// is derived server-side from the key — a client-supplied amount
+  /// is ignored — and a replay of the same key never awards twice.
+  /// 409 `award_not_ready` means the server has not seen the
+  /// evidence yet and the key must be RETRIED later, not dropped;
+  /// it surfaces here through the status code.
+  Future<({int? statusCode, Map<String, dynamic>? body})> awardXpRaw(
+    String key,
+  ) => _postAuthedWithStatus('/api/xp/award', {'key': key});
+
   /// Gem Store purchase (Nov 27, 2026; Otto's fixed contract):
   /// `POST /api/store/purchase {itemId, idempotencyKey}` → 200
   /// `{balance, cosmetics}`; 409 `{error: 'insufficient_gems',

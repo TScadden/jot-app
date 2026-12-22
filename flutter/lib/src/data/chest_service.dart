@@ -61,6 +61,143 @@ abstract final class ChestCopy {
   static const String continueLabel = 'CONTINUE';
 }
 
+/// The nine chests the founder approved on Dec 22, 2026. The server
+/// sends the lowercase name as a chest's `tier`; the two legacy
+/// names from the Nov 26 model (`streak`, `mega`) map onto the
+/// closest new art rather than needing sprites of their own.
+enum ChestKind {
+  daily,
+  water,
+  sleep,
+  heart,
+  movement,
+  labs,
+  milestone,
+  comeback,
+  mystery;
+
+  static ChestKind fromWire(Object? raw) {
+    if (raw is! String) return ChestKind.daily;
+    switch (raw.toLowerCase()) {
+      case 'water':
+        return ChestKind.water;
+      case 'sleep':
+        return ChestKind.sleep;
+      case 'heart':
+        return ChestKind.heart;
+      case 'movement':
+        return ChestKind.movement;
+      case 'labs':
+        return ChestKind.labs;
+      case 'milestone':
+      case 'mega': // legacy tier, Nov 26 model
+        return ChestKind.milestone;
+      case 'comeback':
+        return ChestKind.comeback;
+      case 'mystery':
+        return ChestKind.mystery;
+      case 'streak': // legacy tier, Nov 26 model
+      case 'daily':
+      default:
+        return ChestKind.daily;
+    }
+  }
+
+  /// The chest's name on screen.
+  String get label => switch (this) {
+    ChestKind.daily => 'Daily',
+    ChestKind.water => 'Water',
+    ChestKind.sleep => 'Sleep',
+    ChestKind.heart => 'Heart',
+    ChestKind.movement => 'Movement',
+    ChestKind.labs => 'Labs',
+    ChestKind.milestone => 'Milestone',
+    ChestKind.comeback => 'Comeback',
+    ChestKind.mystery => 'Mystery',
+  };
+
+  /// Inbox row name.
+  String get rowName => '$label Chest';
+
+  /// The old three-tier bucket this chest reads as, for the code
+  /// paths that still speak tiers.
+  ChestTier get legacyTier => switch (this) {
+    ChestKind.daily => ChestTier.daily,
+    ChestKind.milestone => ChestTier.mega,
+    _ => ChestTier.streak,
+  };
+}
+
+/// What a chest rolled. The rarity decides the chest you got and
+/// what it pays (founder, Dec 22, 2026): common 60% / uncommon 22% /
+/// rare 11% / epic 5% / mythic 1.5% / legendary 0.5%. The odds
+/// themselves live on the server — the client only ever renders the
+/// roll it was handed.
+enum ChestRarity {
+  common,
+  uncommon,
+  rare,
+  epic,
+  mythic,
+  legendary;
+
+  static ChestRarity? tryParse(Object? raw) {
+    if (raw is! String) return null;
+    for (final r in ChestRarity.values) {
+      if (r.name == raw.toLowerCase()) return r;
+    }
+    return null;
+  }
+
+  /// Reel label, in caps.
+  String get stageLabel => switch (this) {
+    ChestRarity.common => 'COMMON',
+    ChestRarity.uncommon => 'UNCOMMON',
+    ChestRarity.rare => 'RARE',
+    ChestRarity.epic => 'EPIC',
+    ChestRarity.mythic => 'MYTHIC',
+    ChestRarity.legendary => 'LEGENDARY',
+  };
+
+  /// Gems a chest of this rarity pays. Mythic and legendary pay no
+  /// gems at all — their reward is the token and the free level.
+  int get payout => switch (this) {
+    ChestRarity.common => 10,
+    ChestRarity.uncommon => 25,
+    ChestRarity.rare => 50,
+    ChestRarity.epic => 150,
+    ChestRarity.mythic => 0,
+    ChestRarity.legendary => 0,
+  };
+}
+
+/// The reward a chest pays beyond gems.
+enum ChestReward {
+  doubleGems,
+  freeLevel,
+  freeze;
+
+  static ChestReward? tryParse(Object? raw) {
+    if (raw is! String) return null;
+    switch (raw) {
+      case 'double_gems':
+        return ChestReward.doubleGems;
+      case 'free_level':
+        return ChestReward.freeLevel;
+      case 'freeze':
+        return ChestReward.freeze;
+    }
+    return null;
+  }
+
+  /// The line the open screen shows under the gems.
+  String get label => switch (this) {
+    ChestReward.doubleGems => 'Double gems on your next chest',
+    ChestReward.freeLevel => 'A free level',
+    ChestReward.freeze => 'A streak freeze',
+  };
+}
+
 /// The three chest tiers. Server strings are the lowercase names;
 /// payouts are the locked mechanics (founder, Nov 25, 2026):
 /// Daily 10 / Streak 25 / MEGA 100 gems by FINAL tier.
@@ -130,19 +267,35 @@ enum ChestTier {
 class ChestItem {
   final String id;
   final ChestTier tier;
+
+  /// Which of the nine chests this is. Parsed from the same `tier`
+  /// string: the server widened it from three tiers to nine chest
+  /// types on Dec 22, 2026, and legacy rows fall back to the
+  /// closest art.
+  final ChestKind kind;
   final DateTime? createdAt;
 
-  const ChestItem({required this.id, required this.tier, this.createdAt});
+  const ChestItem({
+    required this.id,
+    required this.tier,
+    this.kind = ChestKind.daily,
+    this.createdAt,
+  });
 
   static ChestItem? fromJson(Object? raw) {
     if (raw is! Map) return null;
     final id = raw['id'];
-    final tier = ChestTier.tryParse(raw['tier']);
-    if (id is! String || id.isEmpty || tier == null) return null;
+    final rawTier = raw['tier'];
+    if (id is! String || id.isEmpty || rawTier is! String) return null;
     final createdRaw = raw['createdAt'];
     return ChestItem(
       id: id,
-      tier: tier,
+      // A nine-type name has no legacy tier of its own: map it onto
+      // the closest one, which only the dev sim and the old sprite
+      // paths still read.
+      tier: ChestTier.tryParse(rawTier) ??
+          ChestKind.fromWire(rawTier).legacyTier,
+      kind: ChestKind.fromWire(rawTier),
       createdAt: createdRaw is String ? DateTime.tryParse(createdRaw) : null,
     );
   }
@@ -154,12 +307,28 @@ class ChestItem {
 class ChestOpenResult {
   final List<bool> tapOutcomes;
   final ChestTier finalTier;
+
+  /// The chest the roll landed on, and the rarity behind it. Both
+  /// were decided when the chest dropped; the taps only reveal them.
+  final ChestKind finalKind;
+  final ChestRarity? rarity;
+
+  /// The rarity the reel shows after each tap, straight from the
+  /// server, so the client never has to work the climb out itself.
+  final List<ChestRarity> revealSteps;
+
+  /// What the chest paid beyond gems, if anything.
+  final ChestReward? reward;
   final int gemsGranted;
   final int newBalance;
 
   const ChestOpenResult({
     required this.tapOutcomes,
     required this.finalTier,
+    this.finalKind = ChestKind.daily,
+    this.rarity,
+    this.revealSteps = const [],
+    this.reward,
     required this.gemsGranted,
     required this.newBalance,
   });
@@ -173,16 +342,37 @@ class ChestOpenResult {
       if (o is! bool) return null;
       outcomes.add(o);
     }
-    final finalTier = ChestTier.tryParse(raw['finalTier']);
+    final rawFinal = raw['finalTier'];
     final gems = raw['gemsGranted'];
     final balance = raw['newBalance'];
-    if (finalTier == null || gems is! int || balance is! int) return null;
+    if (rawFinal is! String || gems is! int || balance is! int) return null;
+    final stepsRaw = raw['revealSteps'];
+    final steps = <ChestRarity>[];
+    if (stepsRaw is List) {
+      for (final s in stepsRaw) {
+        final r = ChestRarity.tryParse(s);
+        if (r != null) steps.add(r);
+      }
+    }
     return ChestOpenResult(
       tapOutcomes: outcomes,
-      finalTier: finalTier,
+      finalTier: ChestTier.tryParse(rawFinal) ?? ChestTier.daily,
+      finalKind: ChestKind.fromWire(rawFinal),
+      rarity: ChestRarity.tryParse(raw['rarity']),
+      revealSteps: steps,
+      reward: ChestReward.tryParse(raw['reward']),
       gemsGranted: gems,
       newBalance: balance,
     );
+  }
+
+  /// The rarity the reel shows after [tapsUsed] taps. Falls back to
+  /// the start rarity when the server sent no steps (a chest dropped
+  /// under the Nov 26 model).
+  ChestRarity rarityAfter(int tapsUsed) {
+    if (revealSteps.isEmpty) return rarity ?? ChestRarity.common;
+    final i = (tapsUsed - 1).clamp(0, revealSteps.length - 1);
+    return tapsUsed <= 0 ? ChestRarity.common : revealSteps[i];
   }
 
   /// The tier the chest shows after [tapsUsed] chance taps from
@@ -208,7 +398,16 @@ class ChestDrop {
   final String id;
   final ChestTier tier;
 
-  const ChestDrop({required this.id, required this.tier});
+  /// Which of the nine chests dropped (CHEST SET package,
+  /// Dec 22, 2026). The server sends the chest's own name in the
+  /// payload's `tier` field; legacy rows map onto Daily/Milestone.
+  final ChestKind kind;
+
+  const ChestDrop({
+    required this.id,
+    required this.tier,
+    this.kind = ChestKind.daily,
+  });
 
   /// Parse the `chestDropped` field out of a settlement /
   /// daily-summary payload. Null when the field is absent, null,
@@ -218,9 +417,16 @@ class ChestDrop {
     final raw = payload['chestDropped'];
     if (raw is! Map) return null;
     final id = raw['id'];
-    final tier = ChestTier.tryParse(raw['tier']);
-    if (id is! String || id.isEmpty || tier == null) return null;
-    return ChestDrop(id: id, tier: tier);
+    final wire = raw['tier'];
+    if (id is! String || id.isEmpty || wire is! String || wire.isEmpty) {
+      return null;
+    }
+    // A chest name we don't know is still a chest: fall back to the
+    // Daily art rather than dropping the prompt. Only a missing or
+    // non-string name is malformed.
+    final kind = ChestKind.fromWire(wire);
+    final tier = ChestTier.tryParse(wire) ?? kind.legacyTier;
+    return ChestDrop(id: id, tier: tier, kind: kind);
   }
 }
 
@@ -299,6 +505,18 @@ class ChestService extends ChangeNotifier {
   List<ChestItem> get inventory => _inventory;
   bool get loaded => _loaded;
   int get totalCount => _inventory.length;
+
+  /// Unopened chests grouped by which of the nine chests they are
+  /// (CHEST SET package, Dec 22, 2026). Replaces the tier grouping
+  /// for display: a chest is a Water chest or a Labs chest now,
+  /// not a tier.
+  Map<ChestKind, List<ChestItem>> get groupedByKind {
+    final out = <ChestKind, List<ChestItem>>{};
+    for (final chest in _inventory) {
+      (out[chest.kind] ??= <ChestItem>[]).add(chest);
+    }
+    return out;
+  }
 
   Map<ChestTier, int> get countsByTier {
     final counts = <ChestTier, int>{};

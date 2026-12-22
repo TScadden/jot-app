@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:tabs_lab/src/data/chest_service.dart';
 import 'package:tabs_lab/src/features/home/chest_drop_presenter.dart';
+import 'package:tabs_lab/src/features/home/chest_art.dart';
 import 'package:tabs_lab/src/features/home/chest_open_flow.dart';
 import 'package:tabs_lab/src/features/home/chests_sheet.dart';
 import 'package:tabs_lab/src/features/home/streak_celebration_presenter.dart';
@@ -13,8 +14,14 @@ import 'package:tabs_lab/src/features/home/streak_celebration_screen.dart';
 /// directly after the streak celebration — no dialog, no
 /// click-to-open — queued FIFO, never auto-consumed.
 
-ChestItem chestItem(String id, ChestTier tier) =>
-    ChestItem(id: id, tier: tier, createdAt: DateTime.utc(2026, 12, 3));
+/// A legacy-shaped chest row: the server's old `tier` wire name maps
+/// onto one of the nine chests (streak -> Daily, mega -> Milestone).
+ChestItem chestItem(String id, ChestTier tier) => ChestItem(
+      id: id,
+      tier: tier,
+      kind: ChestKind.fromWire(tier.wireName),
+      createdAt: DateTime.utc(2026, 12, 3),
+    );
 
 ChestOpenResult scriptFor(ChestTier finalTier) => ChestOpenResult(
   tapOutcomes: const [false, false, false],
@@ -44,8 +51,9 @@ class FakeChests {
   );
 }
 
-const dropA = ChestDrop(id: 'a', tier: ChestTier.streak);
-const dropB = ChestDrop(id: 'b', tier: ChestTier.mega);
+const dropA = ChestDrop(id: 'a', tier: ChestTier.streak, kind: ChestKind.daily);
+const dropB =
+    ChestDrop(id: 'b', tier: ChestTier.mega, kind: ChestKind.milestone);
 
 void main() {
   setUp(() {
@@ -76,8 +84,18 @@ void main() {
     await tester.pump();
   }
 
-  String stageTier(WidgetTester tester) =>
+  /// The reel's word. Since the CHEST SET package (Dec 22, 2026)
+  /// the reel spins through RARITIES and always starts on COMMON:
+  /// the roll was decided when the chest dropped and the taps only
+  /// reveal it, so the opening word no longer names the chest.
+  String stageRarity(WidgetTester tester) =>
       (tester.widget<Text>(find.byKey(const Key('chestTierLabel')))).data!;
+
+  /// Which of the nine chests is on stage, read off the art.
+  String stageChest(WidgetTester tester) {
+    final art = tester.widgetList<ChestArt>(find.byType(ChestArt)).first;
+    return (art.key! as ValueKey<String>).value.split('_').last;
+  }
 
   group('ChestDropService queue (unit)', () {
     test('FIFO: presentNext consumes in order, one at a time', () async {
@@ -152,7 +170,8 @@ void main() {
         find.byKey(const ValueKey('chest_auto_present')),
         findsOneWidget,
       );
-      expect(stageTier(tester), 'STREAK');
+      expect(stageRarity(tester), 'COMMON', reason: 'the reel opens on common');
+      expect(stageChest(tester), 'daily', reason: "the legacy streak chest's art");
       expect(fake.openCalls, 0, reason: 'deferred: no open on entry');
     });
 
@@ -209,7 +228,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       // First drop on stage; the second waits — never stacked.
       expect(find.byType(ChestOpenScreen), findsOneWidget);
-      expect(stageTier(tester), 'STREAK');
+      expect(stageRarity(tester), 'COMMON', reason: 'the reel opens on common');
+      expect(stageChest(tester), 'daily', reason: "the legacy streak chest's art");
       expect(ChestDropService.instance.queueLength, 1);
       // Engage the first: the opener fires for 'a' first.
       await tester.tap(find.byKey(const Key('chestOpenStage')));
@@ -222,7 +242,8 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
       expect(find.byType(ChestOpenScreen), findsOneWidget);
-      expect(stageTier(tester), 'MEGA');
+      expect(stageChest(tester), 'milestone',
+          reason: "the legacy MEGA chest's art");
       // Engage the second: opener fires for 'b'.
       await tester.tap(find.byKey(const Key('chestOpenStage')));
       await tester.pump();
@@ -256,13 +277,15 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byType(ChestOpenScreen), findsOneWidget);
-      expect(stageTier(tester), 'STREAK');
+      expect(stageRarity(tester), 'COMMON', reason: 'the reel opens on common');
+      expect(stageChest(tester), 'daily', reason: "the legacy streak chest's art");
       await tester.tap(find.byKey(const Key('chestOpenClose')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
       expect(fake.openCalls, 0, reason: 'the first was never engaged');
       expect(find.byType(ChestOpenScreen), findsOneWidget);
-      expect(stageTier(tester), 'MEGA');
+      expect(stageChest(tester), 'milestone',
+          reason: "the legacy MEGA chest's art");
     });
 
     testWidgets(
@@ -306,7 +329,8 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byType(ChestOpenScreen), findsOneWidget);
-      expect(stageTier(tester), 'STREAK');
+      expect(stageRarity(tester), 'COMMON', reason: 'the reel opens on common');
+      expect(stageChest(tester), 'daily', reason: "the legacy streak chest's art");
       expect(fake.openCalls, 0,
           reason: 're-presentation still never fires the open call');
       expect(fake.service.totalCount, 1, reason: 'never consumed');
