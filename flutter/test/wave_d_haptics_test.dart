@@ -185,7 +185,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 100));
       }
       expect(find.text('Headache'), findsOneWidget);
-      expect(find.text('Recent suggestions'), findsOneWidget);
+      expect(find.text('Recent'), findsOneWidget);
     }
 
     testWidgets('successful submit fires exactly one haptic',

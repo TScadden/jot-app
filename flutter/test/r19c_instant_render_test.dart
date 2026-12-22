@@ -466,17 +466,17 @@ void main() {
 
       // The cached tray still RENDERS (the point of 19c): the Load
       // Suggestions action is on screen…
-      expect(find.text('Load Suggestions'), findsOneWidget);
+      expect(find.text('Load'), findsOneWidget);
       // …but disabled while the gate is stale.
-      final button = tester.widget<TextButton>(find.ancestor(
-        of: find.text('Load Suggestions'),
-        matching: find.byType(TextButton),
+      final button = tester.widget<ButtonStyleButton>(find.ancestor(
+        of: find.text('Load'),
+        matching: find.byWidgetPredicate((w) => w is ButtonStyleButton),
       ));
       expect(button.onPressed, isNull);
 
       // Try every pre-refresh action anyway: tap Load, tap the
       // category (auto-fetch path), wait out the tap's fetch delay.
-      await tester.tap(find.text('Load Suggestions'),
+      await tester.tap(find.text('Load'),
           warnIfMissed: false);
       await tester.tap(find.text('Symptoms').first);
       await tester.pump(const Duration(milliseconds: 400));
@@ -499,14 +499,14 @@ void main() {
       await tester.pump();
       await tester.pump();
       await tester.pump();
-      expect(find.text('Load Suggestions'), findsOneWidget);
-      final button = tester.widget<TextButton>(find.ancestor(
-        of: find.text('Load Suggestions'),
-        matching: find.byType(TextButton),
+      expect(find.text('Load'), findsOneWidget);
+      final button = tester.widget<ButtonStyleButton>(find.ancestor(
+        of: find.text('Load'),
+        matching: find.byWidgetPredicate((w) => w is ButtonStyleButton),
       ));
       expect(button.onPressed, isNotNull);
 
-      await tester.tap(find.text('Load Suggestions'));
+      await tester.tap(find.text('Load'));
       await tester.pump();
       await tester.pump();
       expect(posts, 1);

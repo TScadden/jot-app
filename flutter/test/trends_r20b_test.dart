@@ -120,14 +120,7 @@ void main() {
       // 9am bar count, scoped to the chart: since Round 36 the
       // day-scoped Category Focus count legitimately renders its own
       // '1' for today's single Symptoms entry.
-      expect(
-        find.descendant(
-          of: find.byType(ListView),
-          matching: find.text('1'),
-        ),
-        findsOneWidget,
-      );
-      expect(find.text('3'), findsNothing);
+      expect(barCount(tester, 9), 1);
 
       await tester.tap(find.text('4 Total Entries'));
       await tester.pump();
@@ -139,8 +132,8 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Today'), findsNothing); // day selector hidden
-      expect(find.text('3'), findsOneWidget);
-      expect(find.text('1'), findsOneWidget); // yesterday 3pm bar
+      expect(barCount(tester, 9), 3);
+      expect(barCount(tester, 15), 1); // yesterday 3pm bar
 
       await tester.tap(find.text('4 Total Entries'));
       await tester.pump();
@@ -149,7 +142,7 @@ void main() {
       expect(find.text('LOG ACTIVITY BY HOUR'), findsOneWidget);
       expect(find.text('Today'), findsOneWidget);
       expect(find.text('Tap to view all time'), findsOneWidget);
-      expect(find.text('3'), findsNothing);
+      expect(barCount(tester, 9), 1);
     });
 
     testWidgets('returning from all-time lands on today', (tester) async {
@@ -173,7 +166,7 @@ void main() {
       await pumpTrends(tester, togglePull());
       await tester.tap(find.text('4 Total Entries')); // → all-time
       await tester.pump();
-      await tester.tap(find.text('9am'));
+      await tester.tap(find.byKey(const ValueKey('trends_hour_9')));
       await tester.pump();
       expect(find.text('LOGS AT 9 AM'), findsOneWidget);
       for (final body in ['today nine', 'yday nine a', 'yday nine b']) {
@@ -191,7 +184,7 @@ void main() {
       tester,
     ) async {
       await pumpTrends(tester, togglePull());
-      await tester.tap(find.text('9am')); // day-mode hour filter
+      await tester.tap(find.byKey(const ValueKey('trends_hour_9'))); // day-mode hour filter
       await tester.pump();
       expect(find.text('LOGS AT 9 AM'), findsOneWidget);
       expect(find.text('Tap to reset filter'), findsOneWidget);
@@ -203,13 +196,13 @@ void main() {
       expect(find.text('LOG ACTIVITY BY HOUR'), findsOneWidget);
       expect(find.text('Today'), findsOneWidget);
       expect(find.text('Tap to view all time'), findsOneWidget);
-      expect(find.text('3'), findsNothing);
+      expect(barCount(tester, 9), 1);
 
       // Next tap (no filter) toggles into all-time.
       await tester.tap(find.text('4 Total Entries'));
       await tester.pump();
       expect(find.text('LOG ACTIVITY BY HOUR · ALL TIME'), findsOneWidget);
-      expect(find.text('3'), findsOneWidget);
+      expect(barCount(tester, 9), 3);
     });
 
     testWidgets('symptoms dialog scrolls: last chip reachable, '
@@ -255,7 +248,7 @@ void main() {
 
       await tester.tap(find.byIcon(Icons.list));
       await tester.pump();
-      expect(find.text('MOST USED SYMPTOMS'), findsOneWidget);
+      expect(find.text('Most used symptoms'), findsOneWidget);
       expect(find.text('Close'), findsOneWidget);
 
       final scrollView = find.byType(SingleChildScrollView);
@@ -278,13 +271,13 @@ void main() {
       // Scroll the chip area until the last chip is reachable, then tap.
       await tester.scrollUntilVisible(chip, 120, scrollable: scrollable);
       // Header and Close stayed pinned during the scroll.
-      expect(find.text('MOST USED SYMPTOMS'), findsOneWidget);
+      expect(find.text('Most used symptoms'), findsOneWidget);
       expect(tester.getRect(find.text('Close')).bottom, lessThanOrEqualTo(640));
       await tester.tap(chip);
       await tester.pump();
 
       // Selection applied: dialog closed, symptom logs listed.
-      expect(find.text('MOST USED SYMPTOMS'), findsNothing);
+      expect(find.text('Most used symptoms'), findsNothing);
       await tester.scrollUntilVisible(
         find.text("LOGS FOR 'ZEBRALAST'"),
         200,
@@ -293,4 +286,16 @@ void main() {
       expect(find.text("LOGS FOR 'ZEBRALAST'"), findsOneWidget);
     });
   });
+}
+
+/// Log polish (Dec 19): the hour chart no longer prints a count over
+/// each bar; each bar's Semantics label carries it ("9am, 3 logs").
+int barCount(WidgetTester tester, int hour) {
+  final sem = tester.widget<Semantics>(find
+      .ancestor(
+          of: find.byKey(ValueKey('trends_hour_$hour')),
+          matching: find.byType(Semantics))
+      .first);
+  final label = sem.properties.label ?? '';
+  return int.parse(RegExp(r', (\d+) logs').firstMatch(label)!.group(1)!);
 }

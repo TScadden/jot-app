@@ -22,6 +22,7 @@ import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
 import 'package:tabs_lab/src/theme/slide_page_route.dart';
 import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
+import 'log_polish.dart';
 
 /// Round 19 — the Quick Log screen (the log tab — pencil icon in the
 /// bottom dock). A faithful Flutter port of native `QuickLogScreen.kt`
@@ -1035,26 +1036,30 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
           'Quick Log',
           style: TextStyle(
             color: NotelColors.textPrimary,
-            fontWeight: FontWeight.bold,
-            fontSize: 22, // M3 titleLarge, native parity
+            fontWeight: FontWeight.w900,
+            letterSpacing: -0.3,
+            fontSize: 28, // Log polish (Dec 19): Home/Tools title size
           ),
         ),
+        titleSpacing: 18,
+        toolbarHeight: 64,
         actions: [
           // Round 19b (founder, Oct 12 2026): the "Today so far"
           // calendar icon that sat here was removed — redundant next
           // to the History button. Top bar is Trends + History only.
-          IconButton(
+          // Log polish (Dec 19): round glass buttons (Tools parity).
+          LogRoundButton(
             onPressed: _openTrends,
-            icon: const Icon(Icons.trending_up),
+            icon: Icons.trending_up,
             tooltip: 'Trends',
-            color: NotelColors.textSecondary,
           ),
-          IconButton(
+          const SizedBox(width: 4),
+          LogRoundButton(
             onPressed: () => _openHistory(),
-            icon: const Icon(Icons.history),
+            icon: Icons.history,
             tooltip: 'History',
-            color: NotelColors.textSecondary,
           ),
+          const SizedBox(width: 12),
         ],
       ),
       // Round 19c: the shell (details field, labels, Log flow) draws
@@ -1083,6 +1088,11 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
                       _buildRecentSuggestions()
                     else if (!_firstRefreshDone)
                       _buildRecentSuggestionsSkeleton(),
+                    const LogSectionTitle(
+                      'Suggestions',
+                      padding: EdgeInsets.only(
+                          left: 18, right: 18, top: 14, bottom: 2),
+                    ),
                     _buildAiTray(activeCatColor),
                     _buildQuickNoteCard(activeCatColor),
                     const SizedBox(height: 12),
@@ -1162,30 +1172,28 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
             // keyboard path cannot double-post.
             textInputAction: TextInputAction.done,
             onSubmitted: (_) => _saveEntry(),
-            style: TextStyle(color: NotelColors.textPrimary, fontSize: 14),
+            style: TextStyle(color: NotelColors.textPrimary, fontSize: 16),
             cursorColor: activeCatColor,
             decoration: InputDecoration(
               counterText: '',
-              hintText: 'Add optional details about these symptoms…',
+              hintText: 'Add details about how you feel…',
           hintStyle: TextStyle(
             color: NotelColors.textSecondary,
-            fontSize: 13,
+            fontSize: 16,
           ),
           filled: true,
           fillColor: NotelColors.surface,
           contentPadding: const EdgeInsets.symmetric(
-            horizontal: 16,
-            vertical: 16,
+            horizontal: 18,
+            vertical: 18,
           ),
           enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(16),
-            borderSide: BorderSide(
-              color: activeCatColor.withValues(alpha: 0.25),
-            ),
+            borderRadius: BorderRadius.circular(18),
+            borderSide: BorderSide(color: NotelColors.cardBorder),
           ),
           focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(16),
-            borderSide: BorderSide(color: activeCatColor),
+            borderRadius: BorderRadius.circular(18),
+            borderSide: BorderSide(color: NotelColors.primary),
           ),
           // SCORECARD-3 #1 (cosmetic): honour this field's own doc
           // comment — while a save is in flight the suffix is a
@@ -1204,27 +1212,41 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
                   ),
                 )
               : _hasTypedText
-              ? IconButton(
-                  onPressed: _saveEntry,
-                  icon: const Icon(Icons.add),
-                  tooltip: 'Log typed note',
-                  color: activeCatColor,
+              ? Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: IconButton.filled(
+                    onPressed: _saveEntry,
+                    icon: const Icon(Icons.add),
+                    tooltip: 'Log typed note',
+                    style: IconButton.styleFrom(
+                      backgroundColor: NotelColors.primary,
+                      foregroundColor: Colors.white,
+                    ),
+                  ),
                 )
               // Voice input has no iOS handler — hide the mic where
               // VoiceInput.isSupported is false (Juno sweep A-S1).
               : VoiceInput.isSupported
-                  ? IconButton(
-                      onPressed: _mic,
-                      icon: const Icon(Icons.mic),
-                      tooltip: 'Voice Input',
-                      color: activeCatColor,
+                  ? Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: IconButton.filled(
+                        onPressed: _mic,
+                        icon: const Icon(Icons.mic),
+                        tooltip: 'Voice Input',
+                        style: IconButton.styleFrom(
+                          backgroundColor: NotelColors.primary,
+                          foregroundColor: Colors.white,
+                        ),
+                      ),
                     )
                   : null,
             ),
           ),
+          // Log polish (Dec 19): the counter only shows near the cap.
           CapCounter(
             controller: _manualController,
             cap: TextCaps.logEntryManualText,
+            showFrom: (TextCaps.logEntryManualText * 0.9).round(),
           ),
         ],
       ),
@@ -1232,16 +1254,9 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
   }
 
   Widget _buildCategoriesLabel() {
-    return Padding(
-      padding: EdgeInsets.only(left: 16, top: 12, bottom: 4),
-      child: Text(
-        'Categories',
-        style: TextStyle(
-          color: NotelColors.textPrimary,
-          fontWeight: FontWeight.bold,
-          fontSize: 14,
-        ),
-      ),
+    return const LogSectionTitle(
+      'Categories',
+      padding: EdgeInsets.only(left: 18, right: 18, top: 14, bottom: 6),
     );
   }
 
@@ -1284,29 +1299,14 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
             child: SizedBox(
               height: 48,
               child: Center(
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 8,
-                  ),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(12),
-                    color: selected ? catColor : NotelColors.surface,
-                    border: Border.all(
-                      color: selected
-                          ? catColor
-                          : catColor.withValues(alpha: 0.35),
-                    ),
-                  ),
-                  alignment: Alignment.center,
-                  child: Text(
-                    cat.name,
-                    style: TextStyle(
-                      color: selected ? _chipInk : NotelColors.textSecondary,
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
+                // Log polish (Dec 19): uniform pill; the category
+                // colour is a dot until selected, then the fill.
+                child: LogPill(
+                  label: cat.name,
+                  dotColor: catColor,
+                  selected: selected,
+                  selectedColor: catColor,
+                  selectedInk: _chipInk,
                 ),
               ),
             ),
@@ -1388,14 +1388,9 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
         height: 48,
         child: Center(
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(12),
-              color: NotelColors.surface,
-              border: Border.all(
-                color: NotelColors.primary.withValues(alpha: 0.25),
-              ),
-            ),
+            height: 40,
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            decoration: logFlatDecoration(),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -1404,9 +1399,9 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
                 Text(
                   'Add',
                   style: TextStyle(
-                    color: NotelColors.textSecondary,
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
+                    color: NotelColors.textPrimary,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
               ],
@@ -1421,16 +1416,9 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Padding(
-          padding: EdgeInsets.only(left: 16, top: 8, bottom: 4),
-          child: Text(
-            'Recent suggestions',
-            style: TextStyle(
-              color: NotelColors.textPrimary,
-              fontWeight: FontWeight.bold,
-              fontSize: 14,
-            ),
-          ),
+        const LogSectionTitle(
+          'Recent',
+          padding: EdgeInsets.only(left: 18, right: 18, top: 14, bottom: 6),
         ),
         SizedBox(
           // R49 Q2: row 44→48 so the chips' hit area reaches 48dp
@@ -1454,23 +1442,15 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
                   height: 48,
                   child: Center(
                     child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(10),
-                        color: NotelColors.surfaceHigh,
-                        border: Border.all(
-                          color: NotelColors.surfaceHigh.withValues(alpha: 0.5),
-                        ),
-                      ),
+                      height: 40,
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      decoration: logFlatDecoration(),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Icon(
-                            Icons.history,
-                            size: 14,
+                            Icons.replay,
+                            size: 16,
                             color: NotelColors.textSecondary,
                           ),
                           const SizedBox(width: 6),
@@ -1478,7 +1458,8 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
                             label,
                             style: TextStyle(
                               color: NotelColors.textPrimary,
-                              fontSize: 12,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w500,
                             ),
                           ),
                           // F5: a staged (not yet server-confirmed)
@@ -1591,29 +1572,72 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
         ],
       );
     } else if (!_autoAiSuggestions && _chips.isEmpty) {
-      body = Column(
-        children: [
-          Text(
-            'No suggestions loaded',
-            style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
-          ),
-          const SizedBox(height: 8),
-          TextButton(
-            // Vera BLOCKING 2: rendered from the cache seed, but
-            // disabled until fresh membership is verified this
-            // session (`_fetchSuggestions` also refuses pre-refresh).
-            onPressed: _freshMembershipVerified
-                ? () => _fetchSuggestions(forceRefresh: true)
-                : null,
-            child: const Text(
-              'Load Suggestions',
-              style: TextStyle(
-                color: NotelColors.primary,
-                fontWeight: FontWeight.bold,
+      // Log polish (Dec 19): one card with a Load button replaces
+      // the bare "No suggestions loaded" line + text link.
+      final catName = _selectedCategory?.name;
+      body = Container(
+        padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
+        decoration: logCardDecoration(radius: 20),
+        child: Row(
+          children: [
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                color: NotelColors.primary.withValues(alpha: 0.18),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Icon(Icons.auto_awesome, color: NotelColors.primaryText),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    catName == null ? 'Quick notes' : 'Quick notes for $catName',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: NotelColors.textPrimary,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Made from what you usually log',
+                    style: TextStyle(
+                      color: NotelColors.textSecondary,
+                      fontSize: 13,
+                    ),
+                  ),
+                ],
               ),
             ),
-          ),
-        ],
+            const SizedBox(width: 8),
+            FilledButton(
+              // Vera BLOCKING 2: rendered from the cache seed, but
+              // disabled until fresh membership is verified this
+              // session (`_fetchSuggestions` also refuses pre-refresh).
+              onPressed: _freshMembershipVerified
+                  ? () => _fetchSuggestions(forceRefresh: true)
+                  : null,
+              style: FilledButton.styleFrom(
+                backgroundColor: NotelColors.primary,
+                foregroundColor: Colors.white,
+                minimumSize: const Size(64, 44),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+              child: const Text(
+                'Load',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        ),
       );
     } else {
       body = _buildChipGrid(activeCatColor);
@@ -1670,15 +1694,10 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
         alignment: Alignment.centerLeft,
         margin: const EdgeInsets.only(right: 10),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(12),
-          color: selected ? activeCatColor : NotelColors.surface,
-          border: Border.all(
-            color: selected
-                ? activeCatColor
-                : activeCatColor.withValues(alpha: 0.25),
-          ),
-        ),
+        decoration: selected
+            ? logFlatDecoration(
+                radius: 14, color: activeCatColor, border: activeCatColor)
+            : logFlatDecoration(radius: 14),
         child: Text(
           chip,
           maxLines: 1,
@@ -1704,11 +1723,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 16),
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(16),
-        color: NotelColors.surface,
-        border: Border.all(color: NotelColors.primary.withValues(alpha: 0.18)),
-      ),
+      decoration: logCardDecoration(radius: 20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

@@ -166,15 +166,15 @@ void main() {
     ) async {
       await pumpTrends(tester, pull());
       expect(find.text('3 Total Entries'), findsOneWidget);
-      expect(find.text('2'), findsOneWidget); // 9am bucket
-      expect(find.text('1'), findsOneWidget); // 3pm bucket
+      expect(barCount(tester, 9), 2); // 9am bucket
+      expect(barCount(tester, 15), 1); // 3pm bucket
     });
 
     testWidgets('hour tap lists entries with real dates, newest first', (
       tester,
     ) async {
       await pumpTrends(tester, pull());
-      await tester.tap(find.text('9am'));
+      await tester.tap(find.byKey(const ValueKey('trends_hour_9')));
       await tester.pump();
       // Scroll to the LOWER card (oldest) so both are on screen.
       await tester.scrollUntilVisible(
@@ -207,7 +207,7 @@ void main() {
           onNavigateToEntry: (id) => navigated = id,
         ),
       );
-      await tester.tap(find.text('9am'));
+      await tester.tap(find.byKey(const ValueKey('trends_hour_9')));
       await tester.pump();
       await tester.scrollUntilVisible(
         find.text('morning dose'),
@@ -270,7 +270,7 @@ void main() {
 
       await tester.tap(find.byIcon(Icons.list));
       await tester.pump();
-      expect(find.text('MOST USED SYMPTOMS'), findsOneWidget);
+      expect(find.text('Most used symptoms'), findsOneWidget);
       // 3 + 2 + 1 merged into a single 'Nausea' chip with count 6.
       expect(find.text('Nausea'), findsOneWidget);
       expect(find.text('6'), findsOneWidget);
@@ -290,7 +290,7 @@ void main() {
         'categories': sCategories(),
         'profile': <String, dynamic>{},
       });
-      await tester.tap(find.text('9am'));
+      await tester.tap(find.byKey(const ValueKey('trends_hour_9')));
       await tester.pump();
       expect(find.text('LOGS AT 9 AM'), findsOneWidget);
 
@@ -426,7 +426,7 @@ void main() {
       expect(find.text('Today'), findsOneWidget);
       expect(find.text('No logs yet'), findsNothing); // there ARE logs
       expect(find.text('LOGS AT 9 AM'), findsNothing);
-      await tester.tap(find.text('9am'));
+      await tester.tap(find.byKey(const ValueKey('trends_hour_9')));
       await tester.pump();
       // Hour selected but empty: no entries section appears.
       expect(find.text('Entries for this hour'), findsNothing);
@@ -434,4 +434,16 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   });
+}
+
+/// Log polish (Dec 19): the hour chart no longer prints a count over
+/// each bar; each bar's Semantics label carries it ("9am, 3 logs").
+int barCount(WidgetTester tester, int hour) {
+  final sem = tester.widget<Semantics>(find
+      .ancestor(
+          of: find.byKey(ValueKey('trends_hour_$hour')),
+          matching: find.byType(Semantics))
+      .first);
+  final label = sem.properties.label ?? '';
+  return int.parse(RegExp(r', (\d+) logs').firstMatch(label)!.group(1)!);
 }

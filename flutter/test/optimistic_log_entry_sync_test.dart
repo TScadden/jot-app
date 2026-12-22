@@ -25,6 +25,7 @@ import 'package:tabs_lab/src/features/quicklog/quick_log_screen.dart';
 import 'package:tabs_lab/src/features/settings/account_actions.dart';
 
 import 'test_helpers.dart';
+import 'package:tabs_lab/src/features/quicklog/log_polish.dart';
 
 /// Optimistic logging + entry editing (founder directive, Oct 27,
 /// 2026): a log tap or an entry edit must apply on screen instantly,
@@ -533,7 +534,7 @@ void main() {
         tester,
         () => find.byType(Dialog).evaluate().isNotEmpty,
       );
-      await tester.tap(find.text('GENERAL'));
+      await tester.tap(pickerChip('General'));
       for (var i = 0; i < 5; i++) {
         await tester.pump(const Duration(milliseconds: 50));
       }
@@ -644,7 +645,7 @@ void main() {
         tester,
         () => find.byType(Dialog).evaluate().isNotEmpty,
       );
-      await tester.tap(find.text('GENERAL'));
+      await tester.tap(pickerChip('General'));
       await _pumpUntil(
         tester,
         () => LogEntryOutbox.instance.failedIds.contains('42'),
@@ -1232,3 +1233,9 @@ void main() {
     });
   });
 }
+
+/// Log polish (Dec 19): category picker chips are sentence-case
+/// LogPills; scope the finder so the dialog's title row and the
+/// History card behind it never match.
+Finder pickerChip(String name) =>
+    find.descendant(of: find.byType(LogPill), matching: find.text(name));
