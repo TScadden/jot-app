@@ -26,6 +26,7 @@ import 'package:tabs_lab/src/data/heart_day_series_store.dart'
     show HeartDaySeriesStore;
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/weather_api.dart';
+import 'package:tabs_lab/src/features/home/energy_battery_stack.dart';
 import 'package:tabs_lab/src/features/home/home_screen.dart';
 import 'package:tabs_lab/src/features/settings/account_actions.dart';
 
@@ -185,9 +186,10 @@ Future<List<HrSample>> _unexpectedSamples(String date) async =>
     throw StateError('Closed day $date requested raw HR');
 
 class _CaptureHc extends HealthConnectService {
-  _CaptureHc({this.samplesByDate = const {}});
+  _CaptureHc({this.samplesByDate = const {}, this.unavailableDates = const {}});
 
   final Map<String, List<HrSample>> samplesByDate;
+  final Set<String> unavailableDates;
 
   @override
   Future<List<({String date, int bpm})>> readRestingHrHistory(int days) async =>
@@ -223,6 +225,9 @@ class _CaptureHc extends HealthConnectService {
     bool runToCompletion = false,
   }) async {
     final dateStr = batteryDateKey(DateTime.utc(day.year, day.month, day.day));
+    if (unavailableDates.contains(dateStr)) {
+      return const HcReadOutcome(value: [], errorCode: 'SYNTHETIC_HR_TIMEOUT');
+    }
     return HcReadOutcome(value: samplesByDate[dateStr] ?? const []);
   }
 }
@@ -284,6 +289,7 @@ Future<HealthHistorySync> _buildCaptureSync({
   required DailyBiometrics todayBiometrics,
   Map<String, List<HrSample>> samplesByDate = const {},
   Set<String> cachedHeartDays = const {},
+  Set<String> unavailableHeartDays = const {},
   int baselineDays = 10,
 }) async {
   final historyDisk = <String, String>{};
@@ -378,7 +384,10 @@ Future<HealthHistorySync> _buildCaptureSync({
   await seriesStore.pendingWrites;
 
   return HealthHistorySync.withDeps(
-    hc: _CaptureHc(samplesByDate: samplesByDate),
+    hc: _CaptureHc(
+      samplesByDate: samplesByDate,
+      unavailableDates: unavailableHeartDays,
+    ),
     store: historyStore,
     now: () => now,
     coverageStore: coverageStore,
@@ -767,11 +776,52 @@ void main() {
       ),
       samplesByDate: samplesByDate,
       cachedHeartDays: samplesByDate.keys.toSet(),
+      unavailableHeartDays: {today},
       baselineDays: 18,
     );
     await sync.captureInBackground();
     expect(battery.validCalibrationDayCount(beforeDate: today), 7);
     expect(battery.calibration, isNotNull);
+    expect(battery.peekDay(today), isNull);
+
+    // The same calendar day, with current Heart data now available.
+    final resumed = await _buildCaptureSync(
+      batteryStore: battery,
+      now: now.add(const Duration(minutes: 1)),
+      todayBiometrics: DailyBiometrics(
+        date: today,
+        restingHrBpm: 62,
+        sleepMinutes: 480,
+        hrvRmssdMs: 50,
+      ),
+      samplesByDate: {
+        today: [
+          for (var minute = 0; minute <= 30; minute += 5)
+            HrSample(
+              timeMs: DateTime(now.year, now.month, now.day, 8, minute)
+                  .millisecondsSinceEpoch,
+              bpm: 90,
+            ),
+        ],
+      },
+      baselineDays: 18,
+    );
+    await resumed.captureInBackground();
+    final summary = battery.peekDay(today)!;
+    final display = resolveTodayBattery(
+      store: battery,
+      today: today,
+      expectedOwnerEmail: _owner,
+      scoreInputs: (
+        scoreValue: summary.scoreValue,
+        legsPresent: summary.legsPresent,
+        rhrBaseline: summary.rhrBaselineUsed,
+        rhrAboveBaseline: false,
+      ),
+      now: now.add(const Duration(minutes: 1)),
+    );
+    expect(display.stackState.mode, BatteryStackMode.active);
+    expect(display.stackState.remainingPercent, isNotNull);
   });
 
   test(
