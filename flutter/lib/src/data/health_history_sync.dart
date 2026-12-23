@@ -991,6 +991,14 @@ class HealthHistorySync {
   static DateTime? _inFlightStartedAt;
   static void Function()? _abandonInFlight;
 
+  /// Drops the in-flight capture's start time while leaving the flight
+  /// itself in place, reproducing the wedged state seen on a real
+  /// device (in flight, no start time, nothing progressing). Test seam
+  /// only: the production path that reaches it has not been pinned
+  /// down, so what is pinned here is the recovery, not the cause.
+  @visibleForTesting
+  static void debugDropFlightStartedAt() => _inFlightStartedAt = null;
+
   /// The in-flight capture to join, unless it has stalled.
   ///
   /// Watch freeze fix (Dec 19, 2026): a capture that stalls (a Health
@@ -1003,9 +1011,21 @@ class HealthHistorySync {
   /// than with a timer, so no timer outlives a capture.
   static Future<bool>? _liveInFlight() {
     final inFlight = _inFlightCapture;
+    if (inFlight == null) return null;
     final startedAt = _inFlightStartedAt;
-    if (inFlight == null || startedAt == null) return inFlight;
-    if (DateTime.now().difference(startedAt) < captureStallLimit) {
+    // A flight with no start time used to be returned unchecked, so
+    // the stall limit below never applied to it and it stayed in
+    // flight for the life of the isolate — every app open joined a
+    // future that would never settle, and nothing was captured,
+    // scored or pushed to the watch again until the app was killed.
+    // The founder's device sat in exactly that state for 22 hours
+    // (Dec 23, 2026: inFlight true, startedAtMs null, stage idle, no
+    // capture run recorded since the previous evening, and his watch
+    // stuck with no Daily Score). A flight we cannot time is a
+    // flight we cannot vouch for: abandon it and let the caller
+    // start a fresh one, which is what the stall limit is for.
+    if (startedAt != null &&
+        DateTime.now().difference(startedAt) < captureStallLimit) {
       return inFlight;
     }
     _abandonInFlight?.call();

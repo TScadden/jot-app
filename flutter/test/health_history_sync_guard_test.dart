@@ -296,6 +296,41 @@ void main() {
       hc.gates[0].complete(const []);
       await _flush();
     });
+
+    test(
+        'a flight with no start time is abandoned too, instead of being '
+        'joined for the life of the isolate', () async {
+      final store = _fakeStore(_FakeStore());
+      final hc = _GatedHc();
+      final stalled = HealthHistorySync.withDeps(
+        hc: hc,
+        store: store,
+        readTimeoutOverride: const Duration(hours: 1),
+      ).capture();
+      await _flush();
+      expect(hc.restingHrCalls, 1);
+
+      // Observed on a real device for 22 hours: in flight, no start
+      // time, stage idle, no capture run recorded. The stall limit
+      // used to skip a flight it could not time, so every later open
+      // joined this future and nothing was captured again.
+      HealthHistorySync.debugDropFlightStartedAt();
+
+      final hc2 = _GatedHc();
+      final fresh = HealthHistorySync.withDeps(
+        hc: hc2,
+        store: store,
+        readTimeoutOverride: const Duration(hours: 1),
+      ).capture();
+      expect(await stalled, isFalse);
+      await _flush();
+      expect(hc2.restingHrCalls, 1);
+      hc2.gates.single.complete(const []);
+      expect(await fresh, isTrue);
+
+      hc.gates[0].complete(const []);
+      await _flush();
+    });
   });
 
   group('bounded reads', () {
