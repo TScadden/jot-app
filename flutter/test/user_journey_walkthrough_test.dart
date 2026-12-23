@@ -16,7 +16,6 @@ import 'package:tabs_lab/src/data/quick_log_cache.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/widget_sync.dart';
-import 'package:tabs_lab/src/features/badges/badges_screen.dart';
 import 'package:tabs_lab/src/features/shell/main_shell.dart';
 import 'package:tabs_lab/src/features/badges/badge_strings.dart';
 import 'package:tabs_lab/src/features/badges/badges_screen.dart';
@@ -117,13 +116,6 @@ Future<void> _frames(WidgetTester t,[int count=12]) async{
   } finally {
     FlutterError.onError=prior;
   }
-}
-Future<void> _dismissBadgeUnlock(WidgetTester t) async{
-  if(find.byType(BadgeUnlockDialog).evaluate().isEmpty) return;
-  await t.tap(find.descendant(of:find.byType(BadgeUnlockDialog),matching:find.text('Done')));
-  await t.pump();
-  await t.pump(const Duration(milliseconds:400));
-  await t.pump();
 }
 Future<void> _tap(WidgetTester t, Finder f) async{
   expect(f,findsWidgets);
@@ -431,16 +423,6 @@ void main(){
       await _frames(t);
       await _dismissBadgeDialog(t);
       Finder dockIcon(IconData icon)=>find.descendant(of:find.byType(NavDock),matching:find.byIcon(icon));
-      // The seeded history crosses badge rungs, so Home can raise
-      // the one-time badge unlock dialog over itself — exactly the
-      // production backfill case, and the same thing
-      // home_redesign_test dismisses. Whether it appears depends on
-      // the local date (this harness's seeded days land on a rung
-      // under TZ=UTC but not under America/Denver), and while it is
-      // up its modal barrier swallows every dock tap, which is what
-      // made this case fail in UTC on main. Dismiss it first, as a
-      // user would.
-      await _dismissBadgeUnlock(t);
       await _tap(t,dockIcon(Icons.edit));
       expect(find.byType(QuickLogScreen),findsOneWidget);
       await t.enterText(find.byType(TextField).first,'Keep this draft');
