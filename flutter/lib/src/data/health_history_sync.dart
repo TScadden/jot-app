@@ -2701,9 +2701,28 @@ class HealthHistorySync {
       // verdict writes, a hard-failed read stops the run), so
       // an interrupted wake loses nothing: written verdicts
       // persist and unwritten days stay gaps for the next wake.
+      // BACKGROUND DOOR ORDERING (Dec 23, 2026). The awaited fill
+      // below used to sit HERE, in front of `record-pass`, so the
+      // most expensive best-effort work in the pass stood between
+      // the pass and the one thing in it that is not best-effort:
+      // `markCaptured`. Android stops the WorkManager worker that
+      // runs background captures at 10 minutes. On a device whose
+      // passes run 7-21 minutes (a watch writing a heart rate every
+      // second: tens of thousands of samples a day, up to 7 chunked
+      // day reads here) the worker was killed inside the fill, every
+      // pass, so the pass never recorded, `lastCaptureMs` stayed
+      // frozen, and the watch's Daily Score was withheld for want of
+      // a capture to vouch for it — while the pass started over and
+      // paid for all of it again. Nothing after `record-pass`
+      // depends on the fill, and the fill's own contract is that an
+      // interrupted run loses nothing (written verdicts persist,
+      // unwritten days stay gaps), so the pass now records first and
+      // fills afterwards, still awaited so the isolate stays alive
+      // for it.
+      Future<void> Function()? backgroundFill;
       final detailStore = _detailStore;
       if (detailStore != null) {
-        final fillTail = () async {
+        Future<void> fill() async {
           try {
             await detailStore.warmFromDisk(
                 currentEmail: _store.ownerEmail);
@@ -2719,11 +2738,12 @@ class HealthHistorySync {
             // never throws): a failed fill leaves the gaps
             // for the next capture.
           }
-        }();
+        }
+
         if (backgroundDoor) {
-          await fillTail;
+          backgroundFill = fill;
         } else {
-          unawaited(fillTail);
+          unawaited(fill());
         }
       }
       _captureStage = 'record-pass';
@@ -2752,6 +2772,10 @@ class HealthHistorySync {
           return sent;
         });
         onPost?.call(receipt);
+      }
+      if (backgroundFill != null) {
+        _captureStage = 'tail-fill';
+        await backgroundFill();
       }
       return true;
     } catch (e, st) {
