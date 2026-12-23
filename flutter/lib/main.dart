@@ -714,6 +714,14 @@ class _TabsLabAppState extends State<TabsLabApp>
 /// `LoginViewModel`). Cold start layers the same native splash rule
 /// over Round 31's session restore: see [_AppFlowState._restoreSession].
 class AppFlow extends StatefulWidget {
+  /// Test hook: whether an app-open capture is parked behind the
+  /// opening splash right now (see `_triggerAppOpenCapture`). True
+  /// from the moment a cold start asks for the capture until
+  /// `_onOpeningFinished` releases it. Production code never reads
+  /// it.
+  @visibleForTesting
+  static bool debugAppOpenCaptureHeld = false;
+
   /// Injectable for tests; defaults to the real backend client.
   final AuthApiClient? authApi;
 
@@ -793,22 +801,9 @@ class _AppFlowState extends State<AppFlow>
   static const _splashDismissMs = 3900;
   static const _exitMs = 550;
 
-  /// When the parked under-tree comes back on stage (see the park in
-  /// [build]): 100ms before the exit sweep starts, inside the splash's
-  /// own 3800-3900ms dead air, where the logo has finished fading out
-  /// and nothing on screen is moving. The frame that pays the
-  /// deferred layout and paint lands there instead of in the sweep.
-  static const _underParkRevealMs = _splashDismissMs - 100;
-
   late final AnimationController _exitController;
   late final Animation<double> _exit;
   bool _splashVisible = true;
-
-  /// Whether the stage under the opening splash is parked Offstage
-  /// (built and ticking, not laid out or painted). Always false from
-  /// [_underParkRevealMs] on; irrelevant once [_splashVisible] is
-  /// false.
-  bool _underParked = true;
   _FlowStage _stage = _FlowStage.welcome;
   bool _restoringStoredSession = true;
   bool _storedSessionReadFailed = false;
@@ -2044,7 +2039,31 @@ class _AppFlowState extends State<AppFlow>
     unawaited(_waterLogMirror?.reconcileNow().catchError((_) => null));
   }
 
+  /// Whether an app-open capture asked to run while the opening
+  /// splash was up and is waiting for [_onOpeningFinished].
+  bool _appOpenCaptureHeld = false;
+
   Future<bool> _triggerAppOpenCapture() {
+    // Opening-splash hold (Dec 23, 2026) — the app-open capture is
+    // the heaviest thing a cold start does on the UI isolate: it
+    // walks Health Connect day by day and, since the today-salvage
+    // (#360), a partial read of today now also summarises every
+    // sample it got, merges a capture leg, and writes the day's
+    // series to disk. On a device whose day holds tens of thousands
+    // of readings — where today's read is partial on EVERY pass —
+    // that work went from never running to running on every launch,
+    // and the cold-start door fires it while the opening is still
+    // playing. Nothing on screen needs it before Home is visible
+    // (Home reloads when the capture settles), so it waits out the
+    // opening the same way this flow's tap destinations do.
+    // (Founder, Dec 23: "the intro splash screen is lagging out
+    // now", and laggier still on 100317, which is the build the
+    // salvage landed in.)
+    if (_splashVisible) {
+      _appOpenCaptureHeld = true;
+      AppFlow.debugAppOpenCaptureHeld = true;
+      return Future<bool>.value(false);
+    }
     final capture = HealthHistorySync.instance.captureOnAppOpen();
     // HOTFIX wear-push-spikes (Dec 10, 2026): a wear push when
     // the app-open capture SETTLES. The launch push in main()
@@ -2776,15 +2795,6 @@ class _AppFlowState extends State<AppFlow>
       parent: _exitController,
       curve: Curves.easeInCubic,
     );
-    // Bring the parked under-tree on stage just before the sweep
-    // (see _underParkRevealMs and the park in build).
-    Future.delayed(
-      const Duration(milliseconds: _underParkRevealMs),
-      () {
-        if (!mounted || !_underParked) return;
-        setState(() => _underParked = false);
-      },
-    );
     // The splash's own 3900ms timeline runs first, then this exit
     // sweep slides it up and off.
     // Audit 6c (Oct 27, 2026) — reduced motion: skip the 550ms exit
@@ -2819,6 +2829,13 @@ class _AppFlowState extends State<AppFlow>
   /// moved behind the opening.
   void _onOpeningFinished() {
     ReportGenerationService.instance.setPresentationHeld(false);
+    // The app-open capture a cold start asked for during the
+    // opening runs now (see _triggerAppOpenCapture).
+    if (_appOpenCaptureHeld) {
+      _appOpenCaptureHeld = false;
+      AppFlow.debugAppOpenCaptureHeld = false;
+      unawaited(_triggerAppOpenCapture());
+    }
     _deliverPendingScoreTap();
     _deliverPendingDailySummaryOpen();
     _deliverPendingCommunityOpen();
@@ -3291,32 +3308,7 @@ class _AppFlowState extends State<AppFlow>
     final screenHeight = MediaQuery.sizeOf(context).height;
     return Stack(
       children: [
-        // Opening-splash under-tree park (Dec 23, 2026): the stage
-        // below the opening — on a logged-in cold start that is the
-        // whole shell, Home included — is built and mounted while
-        // the splash plays, but the splash covers it for every one
-        // of those 3900ms, so laying it out and painting it buys
-        // nothing and costs the opening its frame budget. Measured
-        // on a throwaway probe (mount the real Stack, time 60
-        // pumped frames): with the shell on stage the opening's
-        // frames ran a 5ms median / 12ms p90 with a 95ms spike;
-        // parked Offstage they run 2ms / 3ms. (Founder, Dec 23:
-        // "the intro splash screen is lagging out now".)
-        //
-        // Only layout and paint are skipped. Tickers stay ON, so
-        // Home's entrance animations still run and settle behind
-        // the splash exactly as before, and every load the stage
-        // kicks off in initState is untouched. The stage comes on
-        // stage [_underParkRevealMs] before the exit sweep starts,
-        // while the splash is a still, empty black screen that has
-        // already faded its content out — the one frame that pays
-        // the deferred layout and paint (52ms on the probe) lands
-        // where nothing is moving, instead of inside the sweep.
-        Offstage(
-          offstage: _splashVisible && _underParked,
-          child: Stack(
-            children: [
-              if (_stage == _FlowStage.welcome &&
+        if (_stage == _FlowStage.welcome &&
             (_restoringStoredSession || _storedSessionReadFailed))
           Scaffold(
             backgroundColor: NotelColors.palette.background,
@@ -3436,9 +3428,6 @@ class _AppFlowState extends State<AppFlow>
               revenueCatService: _revenueCat,
               migraineController: _migraineController,
               onLogout: _onLogout),
-            ],
-          ),
-        ),
         if (_splashVisible && animationsDisabled(context))
           // Audit 6c — reduced motion: the splash renders plain, with
           // no exit-sweep Transform/Opacity wrappers applied; it is
