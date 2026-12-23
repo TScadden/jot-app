@@ -18,6 +18,8 @@ import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/widget_sync.dart';
 import 'package:tabs_lab/src/features/badges/badges_screen.dart';
 import 'package:tabs_lab/src/features/shell/main_shell.dart';
+import 'package:tabs_lab/src/features/badges/badge_strings.dart';
+import 'package:tabs_lab/src/features/badges/badges_screen.dart';
 import 'package:tabs_lab/src/features/shell/nav_dock.dart';
 import 'package:tabs_lab/src/features/quicklog/quick_log_screen.dart';
 import 'package:tabs_lab/src/features/quicklog/history_screen.dart';
@@ -128,6 +130,17 @@ Future<void> _tap(WidgetTester t, Finder f) async{
   await t.ensureVisible(f.first);
   await t.pump();
   await t.tap(f.first);
+  await _frames(t);
+}
+/// The shell can open the badge-unlock dialog on its first frames
+/// (a badge unlocks as Home's data lands). It is modal, so it
+/// covers the dock — a real user dismisses it before navigating,
+/// and so does this walkthrough.
+Future<void> _dismissBadgeDialog(WidgetTester t) async{
+  final done=find.widgetWithText(TextButton,BadgeStrings.dismiss);
+  if(find.byType(BadgeUnlockDialog).evaluate().isEmpty) return;
+  if(done.evaluate().isEmpty) return;
+  await t.tap(done.first);
   await _frames(t);
 }
 Future<void> _back(WidgetTester t) async{
@@ -416,6 +429,7 @@ void main(){
       await t.pumpWidget(MaterialApp(theme:ThemeData.dark(),home:MainShell(email:_owner,
           settingsStore:settings,quickLogBackend:backend)));
       await _frames(t);
+      await _dismissBadgeDialog(t);
       Finder dockIcon(IconData icon)=>find.descendant(of:find.byType(NavDock),matching:find.byIcon(icon));
       // The seeded history crosses badge rungs, so Home can raise
       // the one-time badge unlock dialog over itself — exactly the

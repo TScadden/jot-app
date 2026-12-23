@@ -1,7 +1,10 @@
+import 'dart:ui' show Offset;
+
 import 'dart:convert';
 
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/workout_table.dart';
+import 'package:tabs_lab/src/data/workout_zone_cache.dart';
 
 /// Workout layer for the Body Info & Impact Map (founder direction
 /// Nov 20, 2026). A workout is a normal log entry carrying the
@@ -260,18 +263,37 @@ class BodyWorkoutState {
 /// Derives workout zones from log [entries] at [nowMs]. Entries
 /// whose text matches nothing contribute nothing (they stay plain
 /// notes). Newest entries first in [BodyWorkoutState.recentEntries].
+/// [zoneOverrides] maps a normalized phrase (see
+/// `normalizeWorkoutPhrase`) to the zones the AI fallback resolved
+/// it to. It is consulted ONLY for lines the table cannot read, so
+/// the table always wins and a cached phrase keeps lighting its
+/// zones offline, on every later load.
 BodyWorkoutState evaluateBodyWorkouts(
   List<QuickLogEntry> entries,
   WorkoutTable table,
-  int nowMs,
-) {
+  int nowMs, {
+  Map<String, List<String>> zoneOverrides = const {},
+}) {
   final zones = <String, BodyWorkoutZone>{};
   final recent = <BodyWorkoutEntry>[];
   final workouts = entries.where(isWorkoutEntry).toList()
     ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
 
   for (final entry in workouts) {
-    final parsed = table.parse(entry.body);
+    var parsed = table.parse(entry.body);
+    if (!parsed.matched && zoneOverrides.isNotEmpty) {
+      final cached = zoneOverrides[normalizeWorkoutPhrase(entry.body)];
+      if (cached != null && cached.isNotEmpty) {
+        parsed = ParsedWorkout(
+          primaryZones: cached.toSet(),
+          secondaryZones: const {},
+          intensity: parsed.intensity,
+          sets: parsed.sets,
+          minutes: parsed.minutes,
+          label: workoutLabelForZones(cached),
+        );
+      }
+    }
     if (!parsed.matched) continue;
     final windowH = (48 * parsed.intensity).clamp(24.0, 96.0);
     final ageH = (nowMs - entry.timestamp) / (60 * 60 * 1000.0);
@@ -305,4 +327,70 @@ BodyWorkoutState evaluateBodyWorkouts(
     apply(parsed.secondaryZones, 0.45, false);
   }
   return BodyWorkoutState(zones: zones, recentEntries: recent);
+}
+
+/// Where each zone sits on the figure, as a fraction of the art's
+/// width and height. Used to hang a label beside the zone it
+/// describes (Body Load hero, Dec 2026). Derived from the same
+/// boxes as the zone masks (`tools/build_body_zone_masks.py`).
+const Map<String, Offset> frontZoneAnchors = {
+  'head': Offset(0.502, 0.082),
+  'chest': Offset(0.502, 0.227),
+  'core': Offset(0.502, 0.347),
+  'shoulder_l': Offset(0.300, 0.230),
+  'shoulder_r': Offset(0.704, 0.230),
+  'bicep_l': Offset(0.273, 0.300),
+  'bicep_r': Offset(0.730, 0.300),
+  'forearm_l': Offset(0.238, 0.425),
+  'forearm_r': Offset(0.766, 0.425),
+  'quad_l': Offset(0.398, 0.577),
+  'quad_r': Offset(0.604, 0.577),
+  'shin_l': Offset(0.388, 0.821),
+  'shin_r': Offset(0.616, 0.821),
+};
+
+const Map<String, Offset> backZoneAnchors = {
+  'head': Offset(0.502, 0.082),
+  'traps': Offset(0.500, 0.188),
+  'back': Offset(0.502, 0.327),
+  'glutes': Offset(0.504, 0.482),
+  'shoulder_l': Offset(0.300, 0.230),
+  'shoulder_r': Offset(0.704, 0.230),
+  'tricep_l': Offset(0.273, 0.300),
+  'tricep_r': Offset(0.730, 0.300),
+  'forearm_l': Offset(0.238, 0.425),
+  'forearm_r': Offset(0.766, 0.425),
+  'hamstring_l': Offset(0.398, 0.621),
+  'hamstring_r': Offset(0.604, 0.621),
+  'calf_l': Offset(0.388, 0.821),
+  'calf_r': Offset(0.616, 0.821),
+};
+
+/// A display label for zones that came from the AI fallback, so an
+/// AI-resolved workout row reads like a table-matched one ("Chest",
+/// "Chest & Legs", "Full body").
+String workoutLabelForZones(List<String> zones) {
+  final groups = <String>[];
+  void add(String name, bool Function(String) test) {
+    if (zones.any(test) && !groups.contains(name)) groups.add(name);
+  }
+
+  add('Chest', (z) => z == 'chest');
+  add('Back', (z) => z == 'back' || z == 'traps');
+  add('Shoulders', (z) => z.startsWith('shoulder'));
+  add('Arms', (z) => z.startsWith('bicep') || z.startsWith('tricep') ||
+      z.startsWith('forearm'));
+  add('Core', (z) => z == 'core');
+  add(
+    'Legs',
+    (z) =>
+        z.startsWith('quad') ||
+        z.startsWith('hamstring') ||
+        z.startsWith('calf') ||
+        z.startsWith('shin') ||
+        z == 'glutes',
+  );
+  if (groups.isEmpty) return 'Workout';
+  if (groups.length >= 4) return 'Full body';
+  return groups.join(' & ');
 }

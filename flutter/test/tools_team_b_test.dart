@@ -320,7 +320,7 @@ void main() {
           }),
         ),
       );
-      expect(find.text('Body Info & Impact Map'), findsOneWidget);
+      expect(find.text('Body Load'), findsOneWidget);
       // The visualizer subtitle (top of screen) proves the blob's
       // conditions parsed and counted before any scrolling.
       expect(find.text('2 conditions tracked'), findsOneWidget);

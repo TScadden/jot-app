@@ -22,11 +22,13 @@ import 'test_helpers.dart';
 /// Drags the screen's ListView up until [finder] matches (lazy
 /// list children below the fold are not built until scrolled to).
 Future<void> scrollTo(WidgetTester tester, Finder finder) async {
-  for (var i = 0; i < 6 && finder.evaluate().isEmpty; i++) {
+  for (var i = 0; i < 14 && finder.evaluate().isEmpty; i++) {
     await tester.drag(find.byType(ListView), const Offset(0, -350));
     await tester.pumpAndSettle();
   }
   expect(finder, findsOneWidget);
+  await tester.ensureVisible(finder);
+  await tester.pumpAndSettle();
 }
 
 WorkoutTable shippedTable() {
@@ -378,8 +380,7 @@ void main() {
         MaterialApp(home: BodyInfoScreen(backend: backendWithPull(pull))),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Body Impact Visualizer'), findsOneWidget);
-      expect(find.text('Worked'), findsOneWidget);
+      expect(find.textContaining('carrying load'), findsOneWidget);
       await scrollTo(tester, find.text('Log a Workout'));
       await scrollTo(tester, find.text('Legs — Workout'));
       // The workout row must not trigger the empty state.

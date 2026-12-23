@@ -439,11 +439,11 @@ void main() {
       _bigSurface(tester);
       await _pump(
           tester, BodyInfoScreen(backend: bodyBackend(aiResponds: false)));
-      expect(find.text('Active Body Impact Zones'), findsOneWidget);
-      expect(find.text('Head & Neurological'), findsOneWidget);
+      expect(find.text("What's active"), findsOneWidget);
+      expect(find.text('Head & Neurological'), findsWidgets);
       expect(find.text('1 Active'), findsOneWidget);
-      expect(find.text('1 active body zones tracked'), findsOneWidget);
-      await tester.tap(find.text('Head & Neurological'));
+      expect(find.text('1 zone carrying load'), findsOneWidget);
+      await tester.tap(find.text('Head & Neurological').last);
       await tester.pumpAndSettle();
       expect(find.text('LOGGED ENTRY DETAILS'), findsOneWidget);
       expect(find.text('"Feeling dizzy"'), findsOneWidget);

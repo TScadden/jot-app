@@ -9,6 +9,8 @@ import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/uuid_v4.dart';
 import 'package:tabs_lab/src/data/voice_input.dart';
 import 'package:tabs_lab/src/data/workout_table.dart';
+import 'package:tabs_lab/src/data/workout_zone_ai.dart';
+import 'package:tabs_lab/src/data/workout_zone_cache.dart';
 import 'package:tabs_lab/src/features/tools/body_workout.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
@@ -628,7 +630,22 @@ class BodyInfoScreen extends StatefulWidget {
 
   final OfflineSyncSnapshot? snapshot;
 
-  const BodyInfoScreen({super.key, this.backend, this.snapshot});
+  /// Injectable for tests: the phrase → zones memory behind the AI
+  /// fallback, and the fallback call itself.
+  final WorkoutZoneCache? zoneCache;
+  final Future<List<String>?> Function({
+    required TabsBackend backend,
+    required String text,
+    required List<String> allowedZones,
+  })? zoneResolver;
+
+  const BodyInfoScreen({
+    super.key,
+    this.backend,
+    this.snapshot,
+    this.zoneCache,
+    this.zoneResolver,
+  });
 
   @override
   State<BodyInfoScreen> createState() => _BodyInfoScreenState();
@@ -644,6 +661,14 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
   List<BodyImpact> _impacts = const [];
   List<BodyCondition> _conditions = const [];
   String? _expandedId;
+  _ActiveFilter _activeFilter = _ActiveFilter.all;
+
+  /// Phrases the table could not read, and the zones the AI
+  /// resolved them to. Loaded from storage, grown as workouts are
+  /// logged, and folded into every zone evaluation.
+  late final WorkoutZoneCache _zoneCache;
+  Map<String, List<String>> _zoneOverrides = const {};
+  bool _resolvingZones = false;
 
   // Workout layer + figure state (Nov 20, 2026 revamp).
   List<QuickLogEntry> _entries = const [];
@@ -678,6 +703,25 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
   void initState() {
     super.initState();
     _backend = widget.backend ?? TabsBackend();
+    _zoneCache = widget.zoneCache ?? WorkoutZoneCache();
+    // Loads without blocking the first render; when it resolves,
+    // previously AI-resolved workouts light their zones again,
+    // with no network.
+    _zoneCache.load().then((entries) {
+      if (!mounted || entries.isEmpty) return;
+      setState(() {
+        _zoneOverrides = entries;
+        final table = _workoutTable;
+        if (table != null) {
+          _workouts = evaluateBodyWorkouts(
+            _entries,
+            table,
+            DateTime.now().millisecondsSinceEpoch,
+            zoneOverrides: _zoneOverrides,
+          );
+        }
+      });
+    });
     _load();
     // The persisted manual override loads WITHOUT blocking the
     // first render (secure storage can be slow, and in widget
@@ -749,7 +793,12 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
         }
         _workoutTable = table;
         _workouts = table != null
-            ? evaluateBodyWorkouts(rows, table, nowMs)
+            ? evaluateBodyWorkouts(
+                rows,
+                table,
+                nowMs,
+                zoneOverrides: _zoneOverrides,
+              )
             : BodyWorkoutState.empty;
         _loading = false;
       });
@@ -851,13 +900,24 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
           onPressed: () => Navigator.of(context).pop(),
         ),
         title: Text(
-          'Body Info & Impact Map',
+          'Body Load',
           style: TextStyle(
             fontSize: 20,
             fontWeight: FontWeight.bold,
             color: NotelColors.textPrimary,
           ),
         ),
+        actions: [
+          IconButton(
+            icon: Icon(
+              Icons.help_outline,
+              color: NotelColors.textSecondary,
+              semanticLabel: 'About Body Load',
+            ),
+            tooltip: 'About Body Load',
+            onPressed: _showAbout,
+          ),
+        ],
       ),
       body: _loading
           ? const SkeletonGroup(
@@ -885,40 +945,25 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
                       style: TextStyle(color: NotelColors.textSecondary))),
                     TextButton(onPressed: _load, child: const Text('Try again')),
                   ]),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Track how medications, labs, peptide shots, and symptoms affect your body zones in real time.',
-                      style: TextStyle(
-                        fontSize: 14,
-                        color: NotelColors.textSecondary,
-                      ),
-                    ),
-                    SizedBox(height: 4),
-                    Text(
-                      'Note: Medication & peptide dose cards are active exclusively for entries logged directly from the Medications tab.',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w500,
-                        color: NotelColors.primary,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                _visualizerCard(),
-                const SizedBox(height: 16),
-                _workoutCard(),
-                const SizedBox(height: 16),
-                _impactsHeader(),
+                const SizedBox(height: 4),
+                _heroCard(),
                 const SizedBox(height: 12),
+                if (_clearsToday().isNotEmpty) ...[
+                  _clearsTodayCard(),
+                  const SizedBox(height: 4),
+                ],
+                _activeHeader(),
+                const SizedBox(height: 10),
                 if (_impacts.isEmpty && _workouts.recentEntries.isEmpty)
                   _emptyState()
                 else ...[
-                  ..._impacts.map(_impactCard),
-                  ..._workouts.recentEntries.map(_workoutRow),
+                  if (_activeFilter != _ActiveFilter.worked)
+                    ..._impacts.map(_impactCard),
+                  if (_activeFilter != _ActiveFilter.impact)
+                    ..._workouts.recentEntries.map(_workoutRow),
                 ],
+                const SizedBox(height: 16),
+                _workoutCard(),
                 if (_conditions.isNotEmpty) ...[
                   const SizedBox(height: 16),
                   _conditionsHeader(),
@@ -938,54 +983,52 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
   static const _workoutColor = Color(0xFFFFB020);
   static const _panelColor = Color(0xFF0C1429);
 
-  Widget _visualizerCard() {
+  /// Hero: the figure fills the top of the screen with a label on
+  /// each lit zone (option B, founder pick Dec 23, 2026). The
+  /// labels replace the old legend — every glow says what it is.
+  Widget _heroCard() {
+    final lit = _litZoneLabels();
+    final zoneCount = _litZoneCount();
     return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: NotelColors.surface.withValues(alpha: 0.85),
-        borderRadius: BorderRadius.circular(24),
+        gradient: const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0xFF17122E), Color(0xFF080B16)],
+        ),
+        borderRadius: BorderRadius.circular(26),
         border: Border.all(color: NotelColors.legacyDarkHairline),
       ),
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 10),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            'Body Impact Visualizer',
-            style: TextStyle(
-              fontSize: 22,
-              fontWeight: FontWeight.bold,
-              color: NotelColors.textPrimary,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            _recordsUnavailable
-                ? 'Body records unavailable'
-                : _readOnly && _impacts.isEmpty
-                ? 'No active zones in saved records'
-                : _impacts.isNotEmpty
-                ? '${_impacts.length} active body zones tracked'
-                : _conditions.isEmpty
-                ? 'All body zones normal'
-                : '${_conditions.length} condition${_conditions.length == 1 ? '' : 's'} tracked',
-            style: TextStyle(
-              fontSize: 14,
-              color: NotelColors.textSecondary,
-            ),
-          ),
-          const SizedBox(height: 14),
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            spacing: 8,
-            runSpacing: 8,
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _segmentedToggle(
-                options: const ['Man', 'Woman'],
-                selected: _figure == BodyFigureVariant.male ? 'Man' : 'Woman',
-                onSelect: (v) => _setFigure(
-                  v == 'Man'
-                      ? BodyFigureVariant.male
-                      : BodyFigureVariant.female,
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      zoneCount == 0
+                          ? 'Nothing active right now'
+                          : '$zoneCount ${zoneCount == 1 ? 'zone' : 'zones'} carrying load',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                        color: NotelColors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      _heroSubtitle(),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: NotelColors.textSecondary,
+                      ),
+                    ),
+                  ],
                 ),
               ),
               _segmentedToggle(
@@ -997,20 +1040,437 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 12),
-          _figurePanel(),
-          const SizedBox(height: 12),
-          const Wrap(
-            alignment: WrapAlignment.center,
-            spacing: 16,
-            runSpacing: 8,
+          const SizedBox(height: 4),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              const figureHeight = 420.0;
+              final figureWidth = figureHeight / 2;
+              return SizedBox(
+                height: figureHeight,
+                width: constraints.maxWidth,
+                child: Stack(
+                  children: [
+                    Positioned(
+                      left: (constraints.maxWidth - figureWidth) / 2,
+                      width: figureWidth,
+                      height: figureHeight,
+                      child: _figurePanel(),
+                    ),
+                    for (final m in _layOutMarkers(lit, figureHeight))
+                      Positioned(
+                        top: m.top,
+                        left: m.onLeft ? 0 : null,
+                        right: m.onLeft ? null : 0,
+                        child: _zoneMarker(m),
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 6),
+          Center(
+            child: _segmentedToggle(
+              options: const ['Man', 'Woman'],
+              selected: _figure == BodyFigureVariant.male ? 'Man' : 'Woman',
+              onSelect: (v) => _setFigure(
+                v == 'Man' ? BodyFigureVariant.male : BodyFigureVariant.female,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _heroSubtitle() {
+    // These four states carry meaning the figure can't: keep their
+    // wording (it was the old visualizer subtitle) so saved-records
+    // and empty accounts still read correctly.
+    if (_recordsUnavailable) return 'Body records unavailable';
+    if (_readOnly && _impacts.isEmpty) {
+      return 'No active zones in saved records';
+    }
+    if (_impacts.isEmpty && _workouts.recentEntries.isEmpty) {
+      return _conditions.isEmpty
+          ? 'All body zones normal'
+          : '${_conditions.length} condition'
+                '${_conditions.length == 1 ? '' : 's'} tracked';
+    }
+    final clearing = _clearsToday().length;
+    final worked = _workouts.recentEntries.length;
+    final parts = <String>[
+      if (clearing > 0) '$clearing clear${clearing == 1 ? 's' : ''} today',
+      if (worked > 0) '$worked worked, fading over two days',
+    ];
+    return parts.isEmpty ? 'Tap a row below for the detail' : parts.join(' · ');
+  }
+
+  /// Every zone lit on the current view, newest first, with the
+  /// label and color its marker should use.
+  List<_ZoneLabel> _litZoneLabels() {
+    final view = _figureView;
+    final viewZones = view == 'front' ? frontBodyZones : backBodyZones;
+    final out = <_ZoneLabel>[];
+    final used = <String>{};
+    for (final imp in _impacts) {
+      final zones = imp.regionId == 'SYSTEMIC'
+          ? const <String>[]
+          : (impactZonesForRegion[imp.regionId] ?? const <String>[]);
+      for (final z in zones) {
+        if (!viewZones.contains(z) || !used.add(z)) continue;
+        out.add(
+          _ZoneLabel(
+            zone: z,
+            label: '${bodyZoneLabels[z] ?? imp.regionName} · '
+                '${_shortStatus(imp.status)}',
+            color: imp.mild ? _mildColor : _impactColor,
+            timestampMs: imp.timestampMs,
+          ),
+        );
+      }
+    }
+    for (final w in _workouts.recentEntries) {
+      final label = w.parsed.label ?? 'Workout';
+      for (final z in w.parsed.primaryZones) {
+        if (!viewZones.contains(z) || !used.add(z)) continue;
+        out.add(
+          _ZoneLabel(
+            zone: z,
+            label: '$label · ${w.parsed.detailLabel ?? 'worked'}',
+            color: _workoutColor,
+            timestampMs: w.entry.timestamp,
+          ),
+        );
+        break; // one marker per workout, not one per muscle
+      }
+    }
+    out.sort((a, b) => b.timestampMs.compareTo(a.timestampMs));
+    return out.take(5).toList();
+  }
+
+  /// Marker text has one line: drop any parenthetical the engine
+  /// adds to a status, and anything past the first separator.
+  static String _shortStatus(String status) {
+    var out = status;
+    final paren = out.indexOf('(');
+    if (paren > 0) out = out.substring(0, paren);
+    for (final sep in [' / ', ' — ', ' - ']) {
+      final i = out.indexOf(sep);
+      if (i > 0) out = out.substring(0, i);
+    }
+    return out.trim().toLowerCase();
+  }
+
+  int _litZoneCount() {
+    final view = _figureView;
+    final viewZones = view == 'front' ? frontBodyZones : backBodyZones;
+    final zones = <String>{};
+    for (final imp in _impacts) {
+      final list = imp.regionId == 'SYSTEMIC'
+          ? allBodyZones
+          : (impactZonesForRegion[imp.regionId] ?? const <String>[]);
+      zones.addAll(list.where(viewZones.contains));
+    }
+    zones.addAll(_workouts.zones.keys.where(viewZones.contains));
+    return zones.length;
+  }
+
+  /// Places markers down the side nearest their zone, pushed apart
+  /// so two labels never overlap.
+  List<_PlacedMarker> _layOutMarkers(List<_ZoneLabel> labels, double height) {
+    const markerHeight = 26.0;
+    const gap = 6.0;
+    final anchors = _figureView == 'front'
+        ? frontZoneAnchors
+        : backZoneAnchors;
+    final placed = <_PlacedMarker>[];
+    final sorted = [...labels]
+      ..sort((a, b) {
+        final ay = anchors[a.zone]?.dy ?? 0.5;
+        final by = anchors[b.zone]?.dy ?? 0.5;
+        return ay.compareTo(by);
+      });
+    final lastBottom = <bool, double>{true: 0, false: 0};
+    for (final l in sorted) {
+      final anchor = anchors[l.zone] ?? const Offset(0.5, 0.5);
+      final onLeft = anchor.dx <= 0.5;
+      var top = anchor.dy * height - markerHeight / 2;
+      final floor = lastBottom[onLeft]!;
+      if (top < floor) top = floor;
+      if (top > height - markerHeight) top = height - markerHeight;
+      lastBottom[onLeft] = top + markerHeight + gap;
+      placed.add(_PlacedMarker(label: l, top: top, onLeft: onLeft));
+    }
+    return placed;
+  }
+
+  Widget _zoneMarker(_PlacedMarker m) {
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 168),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      decoration: BoxDecoration(
+        color: const Color(0xCC0A0C16),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: NotelColors.legacyDarkHairline),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 6,
+            height: 6,
+            decoration: BoxDecoration(
+              color: m.label.color,
+              shape: BoxShape.circle,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              m.label.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.bold,
+                color: NotelColors.textPrimary,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Impacts whose active window ends within the next 24 hours,
+  /// soonest first — what the "Clears today" strip plots.
+  List<BodyImpact> _clearsToday() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    const day = 24 * 60 * 60 * 1000;
+    final out = _impacts
+        .where((i) => i.expiresAtMs > now && i.expiresAtMs - now <= day)
+        .toList();
+    out.sort((a, b) => a.expiresAtMs.compareTo(b.expiresAtMs));
+    return out;
+  }
+
+  Widget _clearsTodayCard() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    const day = 24 * 60 * 60 * 1000;
+    final items = _clearsToday();
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+      decoration: BoxDecoration(
+        color: NotelColors.surface.withValues(alpha: 0.85),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: NotelColors.legacyDarkHairline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              _LegendDot(color: _impactColor, label: 'Impact'),
-              _LegendDot(color: _mildColor, label: 'Mild'),
-              _LegendDot(color: _workoutColor, label: 'Worked'),
+              Text(
+                'Clears today',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.bold,
+                  color: NotelColors.textPrimary,
+                ),
+              ),
+              Text(
+                'now ${_hour12(DateTime.fromMillisecondsSinceEpoch(now))}',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: NotelColors.textSecondary,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          for (final i in items) ...[
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    i.regionName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: NotelColors.textSecondary,
+                    ),
+                  ),
+                ),
+                Text(
+                  i.timeRemainingText(now),
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                    color: i.mild ? _mildColor : _impactColor,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(99),
+              child: LinearProgressIndicator(
+                value: ((i.expiresAtMs - now) / day).clamp(0.02, 1.0),
+                minHeight: 7,
+                backgroundColor: NotelColors.legacyDarkHairlineFaint,
+                valueColor: AlwaysStoppedAnimation<Color>(
+                  i.mild ? _mildColor : _impactColor,
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+          ],
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              for (final t in const ['now', '+6h', '+12h', '+18h', '+24h'])
+                Text(
+                  t,
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.bold,
+                    color: NotelColors.textSecondary,
+                  ),
+                ),
             ],
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _activeHeader() {
+    final impactCount = _impacts.length;
+    final workedCount = _workouts.recentEntries.length;
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            "What's active",
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+              color: NotelColors.textPrimary,
+            ),
+          ),
+        ),
+        if (_aiAnalyzing)
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: const [
+                SizedBox(
+                  width: 12,
+                  height: 12,
+                  child: CircularProgressIndicator(
+                    color: NotelColors.primary,
+                    strokeWidth: 1.5,
+                  ),
+                ),
+                SizedBox(width: 6),
+                Text(
+                  'AI Analyzing...',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                    color: NotelColors.primary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        if (impactCount > 0 && workedCount > 0)
+          _segmentedToggle(
+            options: const ['All', 'Impact', 'Worked'],
+            selected: switch (_activeFilter) {
+              _ActiveFilter.all => 'All',
+              _ActiveFilter.impact => 'Impact',
+              _ActiveFilter.worked => 'Worked',
+            },
+            onSelect: (v) => setState(
+              () => _activeFilter = switch (v) {
+                'Impact' => _ActiveFilter.impact,
+                'Worked' => _ActiveFilter.worked,
+                _ => _ActiveFilter.all,
+              },
+            ),
+          )
+        else
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: NotelColors.primary.withValues(alpha: 0.15),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text(
+              '${impactCount + workedCount} Active',
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+                color: NotelColors.primary,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// The two explainer paragraphs that used to sit above the figure
+  /// and pushed it off the first screen.
+  void _showAbout() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: NotelColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (context) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'About Body Load',
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+                color: NotelColors.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'Track how medications, labs, peptide shots, and symptoms '
+              'affect your body zones in real time.',
+              style: TextStyle(
+                fontSize: 14,
+                height: 1.35,
+                color: NotelColors.textSecondary,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'Note: Medication & peptide dose cards are active exclusively '
+              'for entries logged directly from the Medications tab.',
+              style: TextStyle(
+                fontSize: 12.5,
+                height: 1.35,
+                fontWeight: FontWeight.w500,
+                color: NotelColors.primary,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1133,19 +1593,14 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
       );
     }
 
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(vertical: 10),
+    return DecoratedBox(
       decoration: BoxDecoration(
         color: _panelColor,
         borderRadius: BorderRadius.circular(18),
       ),
-      child: Center(
-        child: SizedBox(
-          height: 320,
-          child: AspectRatio(
-            aspectRatio: 0.5,
-            child: LayoutBuilder(
+      child: AspectRatio(
+          aspectRatio: 0.5,
+          child: LayoutBuilder(
               builder: (context, constraints) {
                 return Stack(
                   children: [
@@ -1220,9 +1675,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
                   ],
                 );
               },
-            ),
           ),
-        ),
       ),
     );
   }
@@ -1494,20 +1947,67 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
             _entries,
             table,
             DateTime.now().millisecondsSinceEpoch,
+            zoneOverrides: _zoneOverrides,
           );
         }
         _workoutCtrl.clear();
       });
       final parsed = table?.parse(text);
-      _setWorkoutMsg(
-        parsed != null && parsed.matched
-            ? 'Workout logged — zones are lit.'
-            : 'Logged as a note — no zones matched, so nothing lit up.',
-      );
+      if (parsed != null && parsed.matched) {
+        _setWorkoutMsg('Workout logged — zones are lit.');
+      } else if (_zoneOverrides.containsKey(normalizeWorkoutPhrase(text))) {
+        // Asked before, remembered since: no call, no wait.
+        _setWorkoutMsg('Workout logged — zones are lit.');
+      } else {
+        _setWorkoutMsg('Logged — reading which muscles that hit…');
+        await _resolveZonesWithAi(text, table);
+      }
     } catch (_) {
       _setWorkoutMsg('Could not save that workout — try again.', error: true);
     } finally {
       if (mounted) setState(() => _loggingWorkout = false);
+    }
+  }
+
+  /// The AI fallback: only for a line the table could not read at
+  /// all. The answer is written to the cache, so the same phrase
+  /// never costs a second call, and a failure leaves the entry a
+  /// plain note — what happened before this existed.
+  Future<void> _resolveZonesWithAi(String text, WorkoutTable? table) async {
+    if (_resolvingZones) return;
+    setState(() => _resolvingZones = true);
+    try {
+      final resolver = widget.zoneResolver ?? fetchWorkoutZones;
+      final zones = await resolver(
+        backend: _backend,
+        text: text,
+        allowedZones: allBodyZones,
+      );
+      if (!mounted) return;
+      if (zones == null || zones.isEmpty) {
+        _setWorkoutMsg(
+          'Logged as a note — no zones matched, so nothing lit up.',
+        );
+        return;
+      }
+      await _zoneCache.remember(text, zones);
+      if (!mounted) return;
+      setState(() {
+        _zoneOverrides = _zoneCache.entries;
+        if (table != null) {
+          _workouts = evaluateBodyWorkouts(
+            _entries,
+            table,
+            DateTime.now().millisecondsSinceEpoch,
+            zoneOverrides: _zoneOverrides,
+          );
+        }
+      });
+      _setWorkoutMsg(
+        'Workout logged — ${workoutLabelForZones(zones).toLowerCase()} lit up.',
+      );
+    } finally {
+      if (mounted) setState(() => _resolvingZones = false);
     }
   }
 
@@ -1636,70 +2136,6 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
           ],
         ),
       ),
-    );
-  }
-
-  Widget _impactsHeader() {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Expanded(
-          child: Text(
-            'Active Body Impact Zones',
-            style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.bold,
-              color: NotelColors.textPrimary,
-            ),
-          ),
-        ),
-        if (_aiAnalyzing)
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-            margin: const EdgeInsets.only(right: 8),
-            decoration: BoxDecoration(
-              color: NotelColors.primary.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: const Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                SizedBox(
-                  width: 12,
-                  height: 12,
-                  child: CircularProgressIndicator(
-                    color: NotelColors.primary,
-                    strokeWidth: 1.5,
-                  ),
-                ),
-                SizedBox(width: 6),
-                Text(
-                  'AI Analyzing...',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
-                    color: NotelColors.primary,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-          decoration: BoxDecoration(
-            color: NotelColors.primary.withValues(alpha: 0.15),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Text(
-            '${_impacts.length} Active',
-            style: const TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.bold,
-              color: NotelColors.primary,
-            ),
-          ),
-        ),
-      ],
     );
   }
 
@@ -2044,33 +2480,33 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
   }
 }
 
-/// One figure-legend entry: a colored dot + its label.
-class _LegendDot extends StatelessWidget {
-  final Color color;
+/// Which rows the "What's active" list shows.
+enum _ActiveFilter { all, impact, worked }
+
+/// One lit zone's marker content, before placement.
+class _ZoneLabel {
+  final String zone;
   final String label;
+  final Color color;
+  final int timestampMs;
 
-  const _LegendDot({required this.color, required this.label});
+  const _ZoneLabel({
+    required this.zone,
+    required this.label,
+    required this.color,
+    required this.timestampMs,
+  });
+}
 
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 10,
-          height: 10,
-          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-        ),
-        const SizedBox(width: 6),
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-            color: NotelColors.textSecondary,
-          ),
-        ),
-      ],
-    );
-  }
+/// A marker once it has a side and a vertical position.
+class _PlacedMarker {
+  final _ZoneLabel label;
+  final double top;
+  final bool onLeft;
+
+  const _PlacedMarker({
+    required this.label,
+    required this.top,
+    required this.onLeft,
+  });
 }
