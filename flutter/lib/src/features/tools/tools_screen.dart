@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/billing_service.dart';
 import 'package:tabs_lab/src/data/labs_api.dart';
+import 'package:tabs_lab/src/data/health_records_repository.dart';
 import 'package:tabs_lab/src/data/migraine_controller.dart';
 import 'package:tabs_lab/src/data/patterns_cache_session.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
@@ -17,6 +18,7 @@ import 'package:tabs_lab/src/features/tools/body_info_screen.dart';
 import 'package:tabs_lab/src/features/tools/food_screen.dart';
 import 'package:tabs_lab/src/features/tools/habits_screen.dart';
 import 'package:tabs_lab/src/features/tools/health_coach_screen.dart';
+import 'package:tabs_lab/src/features/tools/health_records_screen.dart';
 import 'package:tabs_lab/src/features/tools/key_metrics_screen.dart';
 import 'package:tabs_lab/src/features/tools/labs_screen.dart';
 import 'package:tabs_lab/src/features/tools/labs_strings.dart';
@@ -143,6 +145,14 @@ const List<ToolTile> defaultToolTiles = [
   ToolTile('food', 'Food', Icons.restaurant, 'Sensitivity Checker'),
   ToolTile('research', 'Research', Icons.menu_book, 'Health research library'),
 ];
+
+// Hidden until an authenticated, owner-bound adapter is explicitly wired.
+const ToolTile healthRecordsToolTile = ToolTile(
+  'health_records',
+  'Health Records',
+  Icons.medical_services_outlined,
+  'Completed visits, scans and procedures',
+);
 
 /// Labs (DRAFT, Dec 2026) — the Labs tile (ACCEPTANCE C1: same tile
 /// pattern, title "Labs", description "Lab results & trends", NO "NEW"
@@ -306,6 +316,9 @@ class ToolsScreen extends StatefulWidget {
 
   final WrappedService? wrappedService;
 
+  /// Optional, session-bound adapter; null keeps the unfinished route hidden.
+  final HealthRecordsRepository? healthRecordsRepository;
+
   /// Injectable membership response for widget tests only.
   final Future<Map<String, dynamic>?> Function()? membershipReader;
 
@@ -324,6 +337,7 @@ class ToolsScreen extends StatefulWidget {
     this.liveLoader,
     this.liveReads,
     this.wrappedService,
+    this.healthRecordsRepository,
     this.membershipReader,
     this.reentry,
   });
@@ -381,6 +395,7 @@ class _ToolsScreenState extends State<ToolsScreen>
       _scroll.addListener(() => browse._offset = _scroll.offset);
     }
     _store = widget.orderStore ?? ToolOrderStore();
+    _tiles = _ordered(const []);
     _enter = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 300),
@@ -522,9 +537,13 @@ class _ToolsScreenState extends State<ToolsScreen>
   /// Labs (DRAFT): the tile list for this session — defaults, the saved
   /// order applied, and the Labs tile placed when the gate passed.
   List<ToolTile> _ordered(List<String> saved) {
-    if (!_labsEnabled) return applyTileOrder(defaultToolTiles, saved);
+    final defaults = [
+      ...defaultToolTiles,
+      if (widget.healthRecordsRepository != null) healthRecordsToolTile,
+    ];
+    if (!_labsEnabled) return applyTileOrder(defaults, saved);
     return placeLabsTile(
-        applyTileOrder([...defaultToolTiles, labsToolTile], saved), saved);
+        applyTileOrder([...defaults, labsToolTile], saved), saved);
   }
 
   /// Applies a Labs gate verdict to the tile list (the seed and
@@ -604,6 +623,15 @@ class _ToolsScreenState extends State<ToolsScreen>
     });
   }
 
+  @override
+  void didUpdateWidget(covariant ToolsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.healthRecordsRepository,
+        widget.healthRecordsRepository)) {
+      _tiles = _ordered(_tiles.map((tile) => tile.id).toList());
+    }
+  }
+
   Future<void> _saveOrder() =>
       _store.saveOrder(_tiles.map((t) => t.id).toList());
 
@@ -613,6 +641,8 @@ class _ToolsScreenState extends State<ToolsScreen>
     if (_editMode) return;
     final migraine = widget.migraineController;
     if (tile.id == _migraineAttackTile.id && migraine == null) return;
+    final records = widget.healthRecordsRepository;
+    if (tile.id == healthRecordsToolTile.id && records == null) return;
     final Widget screen = switch (tile.id) {
       'migraine_attack' => _MigraineAttackToolPage(controller: migraine!),
       'habits' => const HabitsScreen(),
@@ -639,6 +669,7 @@ class _ToolsScreenState extends State<ToolsScreen>
       ),
       'runs' => const RunsToolScreen(),
       'labs' => const LabsScreen(),
+      'health_records' => HealthRecordsScreen(repository: records!),
       'water' => const WaterScreen(),
       _ => ToolPlaceholderScreen(tile: tile),
     };
