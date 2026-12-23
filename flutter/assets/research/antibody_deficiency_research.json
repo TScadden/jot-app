@@ -1,0 +1,23 @@
+{
+ "conditionTags": [
+  "IgG Subclass Deficiency",
+  "Specific Antibody Deficiency (SAD)",
+  "Selective IgA Deficiency"
+ ],
+ "detail": "A 2024 review in Frontiers in Pediatrics looks at inherited immune disorders that can first show up as a poor IgG response to polysaccharide antigens, the sugar coats of bacteria such as pneumococcus, while total IgG, IgA, and IgM and the response to protein vaccines all look normal. In other words, a standard antibody panel can read as unremarkable in someone who still cannot mount a useful response to the bacteria that cause pneumonia and sinus infections.\n\nThe authors argue that measuring anti-polysaccharide IgG antibodies and IgG subclasses as part of the initial workup would catch these rare disorders earlier, and that guidelines built on a basic panel alone may miss them. They point to clues that should prompt further immunologic and genetic testing: syndromic features, a family history, consanguinity, and recurrent infections with encapsulated bacteria. This is a review of published cases and mechanisms rather than a trial, so it speaks to how people are evaluated rather than to a new treatment.\n\nTabs is not endorsing or verifying this material. Talk to your doctor about which antibody tests fit your infection history.",
+ "id": "antibody_deficiency_research",
+ "sourceHandle": "",
+ "sourceName": "Frontiers in Pediatrics",
+ "sourcePlatform": "Article",
+ "sourceUrl": "https://pmc.ncbi.nlm.nih.gov/articles/PMC11203071",
+ "sourceVideoTitle": "Monogenic inborn errors of immunity with impaired IgG response to polysaccharide antigens",
+ "summary": "A 2024 Frontiers in Pediatrics review describes genetic immune disorders in which the IgG response to polysaccharide antigens, such as those in pneumococcal vaccines, is poor even though total immunoglobulin levels and protein-vaccine responses look normal.",
+ "takeaways": [
+  "a normal total igg does not rule out a specific antibody deficiency",
+  "vaccine-response and igg subclass testing can reveal gaps a basic panel misses",
+  "repeated infections with encapsulated bacteria are a reason to test further",
+  "this is a review of evaluation, not a new treatment"
+ ],
+ "title": "The antibody gaps a standard panel can miss",
+ "videoDurationSeconds": 0
+}

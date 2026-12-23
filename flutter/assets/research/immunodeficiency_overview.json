@@ -1,0 +1,24 @@
+{
+ "conditionTags": [
+  "Primary Immunodeficiency (PI)",
+  "IgG Subclass Deficiency",
+  "Specific Antibody Deficiency (SAD)",
+  "Hypogammaglobulinemia"
+ ],
+ "detail": "The National Institute of Allergy and Infectious Diseases (NIAID) describes primary immune deficiency diseases (PIDDs) as rare genetic disorders that impair part of the immune system. There are more than 200 recognized forms, and NIAID estimates they affect about 500,000 people in the United States. Without a working immune response, people with a PIDD can have chronic, debilitating infections, and some forms carry a higher cancer risk. Severity varies widely, which is why a PIDD may be diagnosed in infancy, in childhood, or not until adulthood.\n\nAntibody problems are the most common group, and they range from very low immunoglobulin levels (hypogammaglobulinemia) to narrower patterns such as a missing IgG subclass or a poor response to specific vaccine antigens while total antibody levels look normal. NIAID runs a Primary Immune Deficiency Clinic that offers specialist consultation for people suspected of having a PIDD, focused on reaching a diagnosis and on management recommendations, and a Centralized Sequencing Program that offers genome sequencing to its research participants. NIAID has studied the causes and complications of these diseases since the 1970s, with goals that include better diagnosis, new treatments, and genetic counseling.\n\nTabs is not endorsing or verifying this material. Talk to your doctor about whether an immunology referral fits your infection history.",
+ "id": "immunodeficiency_overview",
+ "sourceHandle": "",
+ "sourceName": "NIAID",
+ "sourcePlatform": "Article",
+ "sourceUrl": "https://www.niaid.nih.gov/diseases-conditions/primary-immune-deficiency-diseases-pidds",
+ "sourceVideoTitle": "Primary Immune Deficiency Diseases (PIDDs) | NIAID",
+ "summary": "NIAID describes primary immune deficiency diseases as a group of more than 200 rare, genetic conditions that impair the immune system and can be diagnosed in infancy, childhood, or adulthood depending on how severe they are.",
+ "takeaways": [
+  "more than 200 forms are recognized, and they differ a lot in severity",
+  "a primary immune deficiency can be diagnosed in adulthood, not only in childhood",
+  "antibody problems range from very low immunoglobulins to narrow, specific gaps",
+  "an immunologist is the specialist who sorts out which pattern you have"
+ ],
+ "title": "Primary immune deficiency: more than 200 conditions",
+ "videoDurationSeconds": 0
+}

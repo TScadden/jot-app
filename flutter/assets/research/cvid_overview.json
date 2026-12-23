@@ -1,0 +1,21 @@
+{
+ "conditionTags": [
+  "Common Variable Immunodeficiency (CVID)"
+ ],
+ "detail": "MedlinePlus Genetics describes common variable immune deficiency (CVID) as a disorder that weakens the immune system by leaving the body short on immunoglobulins. Everyone with CVID is low in IgG and IgA, and some are low in IgM as well, so repeated infections of the lungs, sinuses, and ears are common. MedlinePlus notes that pneumonia is frequent and, over years, can lead to chronic lung disease, and that gut infection or inflammation can bring diarrhea and weight loss. Because antibody responses are poor, vaccines such as those for measles and influenza may not give protection.\n\nAbout a quarter of people with CVID also have an autoimmune disorder, most often one that attacks blood cells, such as immune thrombocytopenia or autoimmune hemolytic anemia. Immune cells can build up and enlarge the lymph nodes or spleen, or form small lumps called granulomas in other organs, and MedlinePlus describes a higher risk of certain cancers, mainly non-Hodgkin lymphoma. The cause is unknown in roughly 90 percent of cases; a genetic cause is identified in about 10 percent, most often in the gene TNFRSF13B. Symptoms can begin at any age, but most people are diagnosed in their twenties or thirties.\n\nTabs is not endorsing or verifying this material. Talk to your doctor about evaluation for repeated infections.",
+ "id": "cvid_overview",
+ "sourceHandle": "",
+ "sourceName": "MedlinePlus Genetics",
+ "sourcePlatform": "Article",
+ "sourceUrl": "https://medlineplus.gov/genetics/condition/common-variable-immune-deficiency",
+ "sourceVideoTitle": "Common variable immune deficiency: MedlinePlus Genetics",
+ "summary": "MedlinePlus Genetics describes common variable immune deficiency as a disorder in which the body is short on two or three antibody types, leading to repeated infections of the lungs, sinuses, and ears, and to autoimmune and inflammatory complications in some people.",
+ "takeaways": [
+  "cvid means low igg and iga, and sometimes low igm as well",
+  "repeated lung, sinus, and ear infections are the usual first sign",
+  "about a quarter of people also develop an autoimmune condition",
+  "most people are diagnosed in their twenties or thirties, not in childhood"
+ ],
+ "title": "CVID: when the body makes too little antibody",
+ "videoDurationSeconds": 0
+}

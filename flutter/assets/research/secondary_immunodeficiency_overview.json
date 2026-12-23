@@ -1,0 +1,21 @@
+{
+ "conditionTags": [
+  "Secondary Immunodeficiency (Acquired)"
+ ],
+ "detail": "The MSD Manual describes secondary immunodeficiency, also called acquired immunodeficiency, as immune weakness that develops later in life because of another condition or a treatment rather than an inherited gene problem. Causes it lists include long-term illnesses such as diabetes and chronic kidney disease, HIV, cancers that involve the bone marrow such as leukemia and lymphoma, undernutrition, and medicines including immunosuppressants, steroids, and chemotherapy. Older adults and people in hospital are at higher risk.\n\nThe typical sign is infections that are frequent, severe, or slow to clear. Sinus and lung infections often come first, and thrush, gum disease, ear and skin infections, and numerous warts may follow, sometimes with fever, weight loss, and poor appetite. Doctors suspect immunodeficiency from the pattern of infections and the family history, then use blood tests, including a complete blood count, antibody levels, and flow cytometry, with biopsy or genetic testing where needed. For secondary cases the main approach is treating the underlying problem, for example controlling blood sugar in diabetes or treating HIV, along with prompt treatment of infections and, in selected cases, immune globulin.\n\nTabs is not endorsing or verifying this material. Talk to your doctor about what is driving repeated infections in your case.",
+ "id": "secondary_immunodeficiency_overview",
+ "sourceHandle": "",
+ "sourceName": "MSD Manual",
+ "sourcePlatform": "Article",
+ "sourceUrl": "https://www.msdmanuals.com/home/immune-disorders/immunodeficiency-disorders/overview-of-immunodeficiency-disorders",
+ "sourceVideoTitle": "Overview of Immunodeficiency Disorders (MSD Manual)",
+ "summary": "The MSD Manual describes secondary, or acquired, immunodeficiency as immune weakness that develops later in life from another illness or a medicine, with frequent, severe, or long-lasting infections as the typical sign.",
+ "takeaways": [
+  "secondary immunodeficiency develops from another illness or a medicine",
+  "frequent, severe, or long-lasting infections are the usual sign",
+  "treating the underlying cause is the main approach",
+  "blood counts, antibody levels, and flow cytometry are the usual first tests"
+ ],
+ "title": "Secondary immunodeficiency: when something else weakens immunity",
+ "videoDurationSeconds": 0
+}
