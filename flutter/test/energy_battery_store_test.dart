@@ -26,6 +26,7 @@ import 'package:tabs_lab/src/data/heart_day_series_store.dart'
     show HeartDaySeriesStore;
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/weather_api.dart';
+import 'package:tabs_lab/src/features/home/energy_battery_stack.dart';
 import 'package:tabs_lab/src/features/home/home_screen.dart';
 import 'package:tabs_lab/src/features/settings/account_actions.dart';
 
@@ -185,9 +186,10 @@ Future<List<HrSample>> _unexpectedSamples(String date) async =>
     throw StateError('Closed day $date requested raw HR');
 
 class _CaptureHc extends HealthConnectService {
-  _CaptureHc({this.samplesByDate = const {}});
+  _CaptureHc({this.samplesByDate = const {}, this.unavailableDates = const {}});
 
   final Map<String, List<HrSample>> samplesByDate;
+  final Set<String> unavailableDates;
 
   @override
   Future<List<({String date, int bpm})>> readRestingHrHistory(int days) async =>
@@ -223,6 +225,9 @@ class _CaptureHc extends HealthConnectService {
     bool runToCompletion = false,
   }) async {
     final dateStr = batteryDateKey(DateTime.utc(day.year, day.month, day.day));
+    if (unavailableDates.contains(dateStr)) {
+      return const HcReadOutcome(value: [], errorCode: 'SYNTHETIC_HR_TIMEOUT');
+    }
     return HcReadOutcome(value: samplesByDate[dateStr] ?? const []);
   }
 }
@@ -283,6 +288,9 @@ Future<HealthHistorySync> _buildCaptureSync({
   required DateTime now,
   required DailyBiometrics todayBiometrics,
   Map<String, List<HrSample>> samplesByDate = const {},
+  Set<String> cachedHeartDays = const {},
+  Set<String> unavailableHeartDays = const {},
+  int baselineDays = 10,
 }) async {
   final historyDisk = <String, String>{};
   final historyStore = HealthHistoryStore.testInstance();
@@ -297,7 +305,7 @@ Future<HealthHistorySync> _buildCaptureSync({
   // valid RHR baseline (62 bpm) and HRV baseline (50 ms).
   final todayDate = DateTime.utc(now.year, now.month, now.day);
   final rows = <DailyBiometrics>[
-    for (var i = 10; i >= 1; i--)
+    for (var i = baselineDays; i >= 1; i--)
       DailyBiometrics(
         date: batteryDateKey(todayDate.subtract(Duration(days: i))),
         restingHrBpm: 62,
@@ -361,8 +369,25 @@ Future<HealthHistorySync> _buildCaptureSync({
     writeIndex: (json) async => seriesIndex = json,
   );
 
+  await seriesStore.warmFromDisk(currentEmail: _owner);
+  for (final date in cachedHeartDays) {
+    final day = DateTime.parse(date);
+    final nextMidnight = DateTime(day.year, day.month, day.day + 1);
+    await seriesStore.writeDay(
+      dateStr: date,
+      samples: samplesByDate[date]!,
+      coveredThroughMs: nextMidnight.millisecondsSinceEpoch,
+      complete: true,
+      ownerEmail: _owner,
+    );
+  }
+  await seriesStore.pendingWrites;
+
   return HealthHistorySync.withDeps(
-    hc: _CaptureHc(samplesByDate: samplesByDate),
+    hc: _CaptureHc(
+      samplesByDate: samplesByDate,
+      unavailableDates: unavailableHeartDays,
+    ),
     store: historyStore,
     now: () => now,
     coverageStore: coverageStore,
@@ -706,6 +731,107 @@ void main() {
         reason: directive.group(0),
       );
     }
+  });
+
+  test('rebuilds Battery from already-covered recent Heart days', () async {
+    final clock = DateTime.now();
+    final now = DateTime(clock.year, clock.month, clock.day, 12);
+    final today = historyDateStr(now);
+    final battery = await _openStore(disk);
+    final samplesByDate = <String, List<HrSample>>{};
+    for (var ago = 1; ago <= 7; ago++) {
+      final day = DateTime(now.year, now.month, now.day - ago);
+      final key = historyDateStr(day);
+      if (ago <= 3) {
+        await battery.finalizeDay(
+          _summary(
+            date: key,
+            euSpent: 40,
+            remaining: 25,
+            crash: false,
+            calibrationValid: true,
+          ),
+          stamp: battery.ownerStamp,
+        );
+      } else {
+        final waking = DateTime(day.year, day.month, day.day, 7);
+        samplesByDate[key] = [
+          for (var minute = 0; minute <= 500; minute += 5)
+            HrSample(
+              timeMs: waking.add(Duration(minutes: minute)).millisecondsSinceEpoch,
+              bpm: 85,
+            ),
+        ];
+      }
+    }
+    expect(battery.validCalibrationDayCount(beforeDate: today), 3);
+    final sync = await _buildCaptureSync(
+      batteryStore: battery,
+      now: now,
+      todayBiometrics: DailyBiometrics(
+        date: today,
+        restingHrBpm: 62,
+        sleepMinutes: 480,
+        hrvRmssdMs: 50,
+      ),
+      samplesByDate: samplesByDate,
+      cachedHeartDays: samplesByDate.keys.toSet(),
+      unavailableHeartDays: {today},
+      baselineDays: 18,
+    );
+    await sync.captureInBackground();
+    expect(battery.validCalibrationDayCount(beforeDate: today), 7);
+    expect(battery.calibration, isNotNull);
+    expect(battery.peekDay(today), isNull);
+    final awaiting = resolveTodayBattery(
+      store: battery, today: today, expectedOwnerEmail: _owner,
+      scoreInputs: (
+        scoreValue: 70, legsPresent: 2,
+        rhrBaseline: 62.0, rhrAboveBaseline: false,
+      ), now: now,
+    );
+    expect(awaiting.stackState.mode, BatteryStackMode.noData);
+    expect(awaiting.breakdownData.canRetryHistory, isTrue,
+        reason: 'A calibrated owner missing today’s HR must be able to retry.');
+
+    // The same calendar day, with current Heart data now available.
+    final resumed = await _buildCaptureSync(
+      batteryStore: battery,
+      now: now.add(const Duration(minutes: 1)),
+      todayBiometrics: DailyBiometrics(
+        date: today,
+        restingHrBpm: 62,
+        sleepMinutes: 480,
+        hrvRmssdMs: 50,
+      ),
+      samplesByDate: {
+        today: [
+          for (var minute = 0; minute <= 30; minute += 5)
+            HrSample(
+              timeMs: DateTime(now.year, now.month, now.day, 8, minute)
+                  .millisecondsSinceEpoch,
+              bpm: 90,
+            ),
+        ],
+      },
+      baselineDays: 18,
+    );
+    await resumed.captureInBackground();
+    final summary = battery.peekDay(today)!;
+    final display = resolveTodayBattery(
+      store: battery,
+      today: today,
+      expectedOwnerEmail: _owner,
+      scoreInputs: (
+        scoreValue: summary.scoreValue,
+        legsPresent: summary.legsPresent,
+        rhrBaseline: summary.rhrBaselineUsed,
+        rhrAboveBaseline: false,
+      ),
+      now: now.add(const Duration(minutes: 1)),
+    );
+    expect(display.stackState.mode, BatteryStackMode.active);
+    expect(display.stackState.remainingPercent, isNotNull);
   });
 
   test(
