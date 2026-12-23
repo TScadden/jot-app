@@ -197,7 +197,9 @@ void main() {
       final server = _ReminderServer([_tysonRow(enabled: true)]);
       await _pump(tester, screen(server));
       expect(find.text('Take meds'), findsOneWidget);
-      expect(find.text('10:00 AM'), findsOneWidget);
+      // Dec 2026 layout: the card's schedule line is
+      // "<time> · <days>", and the hero names the same time.
+      expect(find.textContaining('10:00 AM'), findsWidgets);
       final sw = tester.widget<Switch>(find.byType(Switch).first);
       expect(sw.value, isTrue, reason: 'server says enabled; must render ON');
       expect(sw.onChanged, isNotNull);
