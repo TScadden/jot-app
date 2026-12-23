@@ -14,6 +14,7 @@ class ClinicalEventException implements Exception {
 /// One instance is bound to one authenticated generation.
 abstract class HealthRecordsRepository extends ChangeNotifier {
   bool get active;
+  bool get supportsIdentityPreservation => false;
   Future<HealthRecordsSnapshot> read();
   Future<void> create(HealthRecordDraft draft);
   Future<void> update(HealthRecord record, HealthRecordDraft draft);

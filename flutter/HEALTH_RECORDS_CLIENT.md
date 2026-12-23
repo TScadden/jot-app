@@ -1,8 +1,7 @@
 # Flutter Health Records draft (not wired to live API)
 
 This isolated draft adds an optional More tools route only when a session-bound
-repository is explicitly supplied. Production shell supplies none; existing
-Tools order, navigation and release are unchanged. Do not merge or ship until
+repository is explicitly supplied. The signed-in shell discovers availability from verified REST capability. Existing Tools order, navigation and release remain unchanged until server deploy. Do not merge or ship until
 server contract, permission checks, adapter and integration tests are complete.
 
 ## Audit
@@ -79,3 +78,23 @@ grant state; unknown never paints OFF, no optimistic revoke success.
 The existing app's Wrapped viewer only fetches generated deck payloads at
 /api/wrapped/:year. Server #182 alters the MCP preview totals reader, not
 generation, so there are no generated cards to defensibly consume here.
+
+## V2 follow-up
+
+The server draft now supports independent PATCH preserve flags. Client requires
+an explicit `identity_preservation_supported: true` capability on the live
+grant route and revalidates immediately before identity-bearing PATCH. Absent
+or false capability leaves edit locked on those rows. The adapter sends
+preserve flags only for present identities and omits corresponding fields
+entirely. It rejects unexpected cleared identity flags/labels in mutation
+responses. No key reconstruction; existing labels are read-only in the
+private editor, never in deck/share views.
+
+Generated deck contract now includes four conditional middle cards, field IDs
+g15–g18. The app maps g15 to its existing lab glyph and g16–g18 to matching
+calendar, scan, clock icons using the same topic art and typography. The
+payload parser reads optional counts-only clinicalCoverage and suppresses new
+cards unless the matching section is confirmed and headline/required coverage
+is positive. It never calculates stats, changes the server-supplied hero/body
+or creates cards from preview totals. The server-generated deck is the only
+card source. V1 omitted sections remain unchanged.

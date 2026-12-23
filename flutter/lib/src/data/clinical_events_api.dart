@@ -58,6 +58,10 @@ class ClinicalEventsApi extends HealthRecordsRepository {
   @override
   bool get active => _active;
 
+  @override
+  bool get supportsIdentityPreservation =>
+      _active && _grant?.identityPreservationSupported == true;
+
   void invalidate() {
     if (!_active) return;
     _active = false;
@@ -203,27 +207,47 @@ class ClinicalEventsApi extends HealthRecordsRepository {
   });
 
   @override
-  Future<void> update(HealthRecord record, HealthRecordDraft draft) => _write(
-    () async {
-      if (!_fresh ||
-          _records[record.id]?.revision != record.revision ||
-          !record.canEdit ||
-          _records[record.id]?.canEdit != true) {
-        throw const ClinicalEventException('stale');
-      }
-      final reply = await _call(
-        'PATCH',
-        '$_path/${_id(record.id)}',
-        body: {...draft.toPayload(create: false), 'revision': record.revision},
-      );
-      final updated = HealthRecord.fromJson(reply.body['event']);
-      if (updated.id != record.id ||
-          updated.revision != record.revision + 1 ||
-          updated.event.clientEventId != record.event.clientEventId) {
-        throw const ClinicalEventException('bad_response');
-      }
-    },
-  );
+  Future<void> update(HealthRecord record, HealthRecordDraft draft) =>
+      _write(() async {
+        final stored = _records[record.id];
+        if (!_fresh ||
+            stored == null ||
+            stored.revision != record.revision ||
+            !stored.canEditWith(supportsIdentityPreservation) ||
+            draft.clientEventId != stored.event.clientEventId ||
+            draft.providerLabel != null ||
+            draft.facilityLabel != null) {
+          throw const ClinicalEventException('stale');
+        }
+        // PATCH v1 ignored unknown flags, so require an affirmative capability
+        // and revalidate it live before ever submitting an identity edit.
+        if (stored.hasIdentity) {
+          final grant = await readGrant();
+          if (!grant.identityPreservationSupported) {
+            throw const ClinicalEventException('identity_unsupported');
+          }
+        }
+        final reply = await _call(
+          'PATCH',
+          '$_path/${_id(record.id)}',
+          body: {
+            ...draft.toPayload(create: false),
+            'revision': stored.revision,
+            if (stored.hasProviderIdentity) 'preserve_provider_identity': true,
+            if (stored.hasFacilityIdentity) 'preserve_facility_identity': true,
+          },
+        );
+        final updated = HealthRecord.fromJson(reply.body['event']);
+        if (updated.id != record.id ||
+            updated.revision != record.revision + 1 ||
+            updated.event.clientEventId != record.event.clientEventId ||
+            updated.hasProviderIdentity != stored.hasProviderIdentity ||
+            updated.hasFacilityIdentity != stored.hasFacilityIdentity ||
+            updated.privateProviderLabel != stored.privateProviderLabel ||
+            updated.privateFacilityLabel != stored.privateFacilityLabel) {
+          throw const ClinicalEventException('bad_response');
+        }
+      });
 
   @override
   Future<void> delete(HealthRecord record) => _write(() async {

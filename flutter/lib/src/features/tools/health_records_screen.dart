@@ -120,7 +120,10 @@ class _HealthRecordsScreenState extends State<HealthRecordsScreen>
   }
 
   Future<void> _edit([HealthRecord? record]) async {
-    if (!_editable || (record != null && !record.canEdit)) return;
+    if (!_editable ||
+        (record != null &&
+            !record.canEditWith(_repo.supportsIdentityPreservation)))
+      return;
     final repo = _repo;
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
@@ -289,11 +292,15 @@ class _HealthRecordsScreenState extends State<HealthRecordsScreen>
                         record.event.modality!.label,
                       if (record.effectiveDurationMinutes != null)
                         '${record.effectiveDurationMinutes} min',
-                      if (!record.canEdit)
-                        'Private identity retained · editing unavailable',
+                      if (record.hasIdentity)
+                        _repo.supportsIdentityPreservation
+                            ? 'Private identity retained'
+                            : 'Private identity retained · editing unavailable',
                     ].join(' · '),
                   ),
-                  onTap: _editable && record.canEdit
+                  onTap:
+                      _editable &&
+                          record.canEditWith(_repo.supportsIdentityPreservation)
                       ? () => _edit(record)
                       : null,
                   trailing: IconButton(
@@ -560,134 +567,147 @@ class _HealthRecordEditorState extends State<_HealthRecordEditor> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                DropdownButtonFormField<HealthRecordKind>(
-                  initialValue: _kind,
-                  decoration: const InputDecoration(
-                    labelText: 'Completed event type',
-                  ),
-                  items: [
-                    for (final kind in HealthRecordKind.values)
-                      DropdownMenuItem(value: kind, child: Text(kind.label)),
-                  ],
-                  onChanged: !_formEnabled
-                      ? null
-                      : (kind) => setState(() {
-                          _kind = kind!;
-                          _modality = null;
-                        }),
-                ),
-                if (_kind == HealthRecordKind.imaging)
-                  DropdownButtonFormField<ImagingModality>(
-                    initialValue: _modality,
+                  DropdownButtonFormField<HealthRecordKind>(
+                    initialValue: _kind,
                     decoration: const InputDecoration(
-                      labelText: 'Imaging modality (required)',
+                      labelText: 'Completed event type',
                     ),
                     items: [
-                      for (final modality in ImagingModality.values)
-                        DropdownMenuItem(
-                          value: modality,
-                          child: Text(modality.label),
-                        ),
+                      for (final kind in HealthRecordKind.values)
+                        DropdownMenuItem(value: kind, child: Text(kind.label)),
                     ],
                     onChanged: !_formEnabled
                         ? null
-                        : (value) => setState(() => _modality = value),
+                        : (kind) => setState(() {
+                            _kind = kind!;
+                            _modality = null;
+                          }),
                   ),
-                ListTile(
-                  title: const Text('Date (required)'),
-                  subtitle: Text(
-                    _date == null
-                        ? 'Choose actual date'
-                        : HealthRecordDraft.dateKey(_date!),
+                  if (_kind == HealthRecordKind.imaging)
+                    DropdownButtonFormField<ImagingModality>(
+                      initialValue: _modality,
+                      decoration: const InputDecoration(
+                        labelText: 'Imaging modality (required)',
+                      ),
+                      items: [
+                        for (final modality in ImagingModality.values)
+                          DropdownMenuItem(
+                            value: modality,
+                            child: Text(modality.label),
+                          ),
+                      ],
+                      onChanged: !_formEnabled
+                          ? null
+                          : (value) => setState(() => _modality = value),
+                    ),
+                  ListTile(
+                    title: const Text('Date (required)'),
+                    subtitle: Text(
+                      _date == null
+                          ? 'Choose actual date'
+                          : HealthRecordDraft.dateKey(_date!),
+                    ),
+                    trailing: const Icon(Icons.calendar_today),
+                    onTap: _formEnabled ? _pickDate : null,
                   ),
-                  trailing: const Icon(Icons.calendar_today),
-                  onTap: _formEnabled ? _pickDate : null,
-                ),
-                CheckboxListTile(
-                  title: const Text('Backfilling an earlier completed event'),
-                  value: _source == ClinicalSource.backfill,
-                  onChanged: !_formEnabled
-                      ? null
-                      : (value) => setState(
-                          () => _source = value == true
-                              ? ClinicalSource.backfill
-                              : ClinicalSource.manual,
-                        ),
-                ),
-                TextField(
-                  controller: _timezone,
-                  maxLength: 64,
-                  enabled: _formEnabled,
-                  decoration: const InputDecoration(
-                    labelText: 'Time zone (optional)',
-                    hintText: 'Example: America/Chicago',
-                  ),
-                  onChanged: (_) => _timingChanged = true,
-                ),
-                _timeTile('Actual start time (optional)', _start, true),
-                _timeTile('Actual end time (optional)', _end, false),
-                CheckboxListTile(
-                  title: const Text('Ended the following day'),
-                  value: _nextDay,
-                  onChanged: !_formEnabled
-                      ? null
-                      : (value) => setState(() {
-                          _nextDay = value == true;
-                          _timingChanged = true;
-                        }),
-                ),
-                TextField(
-                  controller: _duration,
-                  enabled: _formEnabled,
-                  keyboardType: TextInputType.number,
-                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                  maxLength: 5,
-                  decoration: const InputDecoration(
-                    labelText: 'Actual duration, minutes (optional)',
-                  ),
-                ),
-                if (widget.existing == null) ...[
-                  const Text(
-                    'Optional private labels help count distinct care providers and facilities. Names are not shared with AI. Use the same spelling for the same identity. Records with labels cannot be edited until identity-preserving edits are supported.',
+                  CheckboxListTile(
+                    title: const Text('Backfilling an earlier completed event'),
+                    value: _source == ClinicalSource.backfill,
+                    onChanged: !_formEnabled
+                        ? null
+                        : (value) => setState(
+                            () => _source = value == true
+                                ? ClinicalSource.backfill
+                                : ClinicalSource.manual,
+                          ),
                   ),
                   TextField(
-                    controller: _provider,
-                    maxLength: 120,
+                    controller: _timezone,
+                    maxLength: 64,
                     enabled: _formEnabled,
                     decoration: const InputDecoration(
-                      labelText: 'Provider label (optional)',
+                      labelText: 'Time zone (optional)',
+                      hintText: 'Example: America/Chicago',
                     ),
+                    onChanged: (_) => _timingChanged = true,
+                  ),
+                  _timeTile('Actual start time (optional)', _start, true),
+                  _timeTile('Actual end time (optional)', _end, false),
+                  CheckboxListTile(
+                    title: const Text('Ended the following day'),
+                    value: _nextDay,
+                    onChanged: !_formEnabled
+                        ? null
+                        : (value) => setState(() {
+                            _nextDay = value == true;
+                            _timingChanged = true;
+                          }),
                   ),
                   TextField(
-                    controller: _facility,
-                    maxLength: 120,
+                    controller: _duration,
                     enabled: _formEnabled,
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    maxLength: 5,
                     decoration: const InputDecoration(
-                      labelText: 'Facility label (optional)',
+                      labelText: 'Actual duration, minutes (optional)',
                     ),
                   ),
-                ],
-                CheckboxListTile(
-                  title: const Text('This event actually took place'),
-                  value: _confirmed,
-                  onChanged: !_formEnabled
-                      ? null
-                      : (value) => setState(() => _confirmed = value == true),
-                ),
-                if (_error != null)
-                  Text(
-                    _error!,
-                    style: TextStyle(color: NotelColors.palette.error),
+                  if (widget.existing == null) ...[
+                    const Text(
+                      'Optional private labels help count distinct care providers and facilities. Names are not shared with AI. Use the same spelling for the same identity.',
+                    ),
+                    TextField(
+                      controller: _provider,
+                      maxLength: 120,
+                      enabled: _formEnabled,
+                      decoration: const InputDecoration(
+                        labelText: 'Provider label (optional)',
+                      ),
+                    ),
+                    TextField(
+                      controller: _facility,
+                      maxLength: 120,
+                      enabled: _formEnabled,
+                      decoration: const InputDecoration(
+                        labelText: 'Facility label (optional)',
+                      ),
+                    ),
+                  ],
+                  if (widget.existing?.hasIdentity == true) ...[
+                    const Text(
+                      'Private identities are preserved unchanged when you save.',
+                    ),
+                    if (widget.existing!.hasProviderIdentity)
+                      Text(
+                        'Provider: ${widget.existing!.privateProviderLabel ?? "Private identity"}',
+                      ),
+                    if (widget.existing!.hasFacilityIdentity)
+                      Text(
+                        'Facility: ${widget.existing!.privateFacilityLabel ?? "Private identity"}',
+                      ),
+                  ],
+                  CheckboxListTile(
+                    title: const Text('This event actually took place'),
+                    value: _confirmed,
+                    onChanged: !_formEnabled
+                        ? null
+                        : (value) => setState(() => _confirmed = value == true),
                   ),
-                if (_saving) const LinearProgressIndicator(),
-                FilledButton(
-                  onPressed: _saving || _blocked ? null : _save,
-                  child: Text(
-                    _frozen != null
-                        ? 'Retry same event'
-                        : 'Save completed event',
+                  if (_error != null)
+                    Text(
+                      _error!,
+                      style: TextStyle(color: NotelColors.palette.error),
+                    ),
+                  if (_saving) const LinearProgressIndicator(),
+                  FilledButton(
+                    onPressed: _saving || _blocked ? null : _save,
+                    child: Text(
+                      _frozen != null
+                          ? 'Retry same event'
+                          : 'Save completed event',
+                    ),
                   ),
-                ),
                 ],
               ),
             ),

@@ -185,4 +185,77 @@ void main() {
       backend.close();
     },
   );
+  test(
+    'affirmative live preserve capability protects opaque identities',
+    () async {
+      var supports = true;
+      final mutations = <Map<String, dynamic>>[];
+      final backend = TabsBackend(
+        client: MockClient((request) async {
+          if (request.url.path.endsWith('/mcp-grant')) {
+            return response({
+              'enabled': false,
+              'grant_version': 0,
+              'identity_preservation_supported': supports,
+            });
+          }
+          if (request.method == 'GET') {
+            return response({
+              'events': [
+                row('private', identity: true),
+                {...row('both', identity: true), 'has_facility_identity': true},
+              ],
+              'count': 2,
+            });
+          }
+          mutations.add(jsonDecode(request.body) as Map<String, dynamic>);
+          return response({
+            'event': {
+              ...row(
+                request.url.pathSegments.last,
+                identity: true,
+                revision: 2,
+              ),
+              'has_facility_identity': request.url.pathSegments.last == 'both',
+            },
+          });
+        }),
+      );
+      final api = (await ClinicalEventsApi.connect(backend: backend))!;
+      final records = (await api.read()).records;
+      expect(api.supportsIdentityPreservation, isTrue);
+      expect(
+        records.first.canEditWith(api.supportsIdentityPreservation),
+        isTrue,
+      );
+      await api.update(records.first, records.first.event);
+      expect(mutations.single['preserve_provider_identity'], true);
+      expect(mutations.single.containsKey('provider'), isFalse);
+      expect(mutations.single.containsKey('facility'), isFalse);
+      expect(
+        mutations.single.containsKey('preserve_facility_identity'),
+        isFalse,
+      );
+      await api.read();
+      await api.update(records.last, records.last.event);
+      expect(mutations.last['preserve_provider_identity'], true);
+      expect(mutations.last['preserve_facility_identity'], true);
+      await api.read();
+      supports = false;
+      await expectLater(
+        api.update(records.first, records.first.event),
+        throwsA(
+          isA<ClinicalEventException>().having(
+            (e) => e.code,
+            'code',
+            'identity_unsupported',
+          ),
+        ),
+      );
+      expect(mutations.length, 2);
+      expect(api.supportsIdentityPreservation, isFalse);
+      api.dispose();
+      backend.close();
+    },
+  );
 }

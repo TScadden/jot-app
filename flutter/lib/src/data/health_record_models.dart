@@ -255,6 +255,8 @@ class HealthRecord {
   final int revision;
   final bool hasProviderIdentity;
   final bool hasFacilityIdentity;
+  final String? privateProviderLabel;
+  final String? privateFacilityLabel;
   final int? effectiveDurationMinutes;
 
   const HealthRecord({
@@ -263,12 +265,17 @@ class HealthRecord {
     this.revision = 1,
     this.hasProviderIdentity = false,
     this.hasFacilityIdentity = false,
+    this.privateProviderLabel,
+    this.privateFacilityLabel,
     this.effectiveDurationMinutes,
   });
 
   // PATCH is full replacement; do not attempt to reconstruct a private key
   // from a label or drop a sealed identity. Delete is explicit and safe.
-  bool get canEdit => !hasProviderIdentity && !hasFacilityIdentity;
+  bool get hasIdentity => hasProviderIdentity || hasFacilityIdentity;
+  bool get canEdit => !hasIdentity;
+  bool canEditWith(bool preservationSupported) =>
+      !hasIdentity || preservationSupported;
 
   factory HealthRecord.fromJson(Object? raw) {
     if (raw is! Map) throw const FormatException('Invalid event response.');
@@ -319,8 +326,8 @@ class HealthRecord {
         (v) => v.name == raw['source'],
         orElse: () => throw const FormatException('Invalid event response.'),
       ),
-      // Labels are not needed for aggregate-only client collection or display.
-      // Never retain them in the list or attempt to reconstruct keys.
+      // Owner labels are stored separately for the private editor only.
+      // The replacement payload never reconstructs an opaque key.
     );
     return HealthRecord(
       id: requireString('id'),
@@ -328,6 +335,8 @@ class HealthRecord {
       revision: revision,
       hasProviderIdentity: provider,
       hasFacilityIdentity: facility,
+      privateProviderLabel: optionalString('provider_label'),
+      privateFacilityLabel: optionalString('facility_label'),
       effectiveDurationMinutes: optionalInt('effective_duration_minutes'),
     );
   }
@@ -350,12 +359,22 @@ class HealthRecordsSnapshot {
 class ClinicalMcpGrant {
   final bool enabled;
   final int version;
-  const ClinicalMcpGrant(this.enabled, this.version);
+  final bool identityPreservationSupported;
+  const ClinicalMcpGrant(
+    this.enabled,
+    this.version, {
+    this.identityPreservationSupported = false,
+  });
   factory ClinicalMcpGrant.fromJson(Map<String, dynamic> body) {
     final enabled = body['enabled'], version = body['grant_version'];
     if (enabled is! bool || version is! int || version < 0) {
       throw const FormatException('Invalid grant response.');
     }
-    return ClinicalMcpGrant(enabled, version);
+    return ClinicalMcpGrant(
+      enabled,
+      version,
+      identityPreservationSupported:
+          body['identity_preservation_supported'] == true,
+    );
   }
 }

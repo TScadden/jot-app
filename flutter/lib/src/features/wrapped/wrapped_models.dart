@@ -72,6 +72,10 @@ const Map<String, WrappedField> kWrappedFields = {
   'g12': WrappedField('g12'),
   'g13': WrappedField('g13'),
   'g14': WrappedField('g14'),
+  'g15': WrappedField('g15'),
+  'g16': WrappedField('g16'),
+  'g17': WrappedField('g17'),
+  'g18': WrappedField('g18'),
 };
 
 /// Resolves a payload fieldId to its field; an unknown id falls
@@ -210,6 +214,79 @@ class WrappedCard {
 }
 
 /// The full deck payload (§9): one user's Wrapped for one year.
+/// Counts-only coverage carried by the generated clinical deck, never
+/// inferred from local records or MCP preview totals.
+class WrappedClinicalCoverage {
+  final String? clinicalStatus;
+  final String? labsStatus;
+  final int? eventsOnRecord;
+  final int? reportsOnRecord;
+  final int? loggedEventsInWindow;
+  final int? visitEventsInWindow;
+  final String? firstEventDate;
+  final String? lastEventDate;
+  final String? firstLabDate;
+  final String? lastLabDate;
+
+  const WrappedClinicalCoverage({
+    this.clinicalStatus,
+    this.labsStatus,
+    this.eventsOnRecord,
+    this.reportsOnRecord,
+    this.loggedEventsInWindow,
+    this.visitEventsInWindow,
+    this.firstEventDate,
+    this.lastEventDate,
+    this.firstLabDate,
+    this.lastLabDate,
+  });
+
+  static WrappedClinicalCoverage? parse(Object? raw) {
+    if (raw is! Map) return null;
+    final events = raw['clinical_events'];
+    final labs = raw['labs_insights'];
+    int? count(Object? value) => value is int && value >= 0 ? value : null;
+    String? date(Object? value) =>
+        value is String && RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(value)
+        ? value
+        : null;
+    String? status(Object? value) =>
+        value == 'confirmed' || value == 'unavailable' ? value as String : null;
+    return WrappedClinicalCoverage(
+      clinicalStatus: events is Map ? status(events['status']) : null,
+      labsStatus: labs is Map ? status(labs['status']) : null,
+      eventsOnRecord: events is Map ? count(events['events_on_record']) : null,
+      reportsOnRecord: labs is Map ? count(labs['reports_on_record']) : null,
+      loggedEventsInWindow: count(raw['logged_events_in_window']),
+      visitEventsInWindow: count(raw['visit_events_in_window']),
+      firstEventDate: events is Map ? date(events['first_event_date']) : null,
+      lastEventDate: events is Map ? date(events['last_event_date']) : null,
+      firstLabDate: labs is Map ? date(labs['first_lab_date']) : null,
+      lastLabDate: labs is Map ? date(labs['last_lab_date']) : null,
+    );
+  }
+
+  static const clinicalCardIds = {
+    'labs_enhanced',
+    'healthcare_visits',
+    'imaging',
+    'appointment_rhythm',
+  };
+
+  bool permits(WrappedCard card) {
+    final headline = int.tryParse(card.heroValue.replaceAll(',', ''));
+    if (headline == null || headline <= 0) return false;
+    if (card.cardId == 'labs_enhanced') {
+      return labsStatus == 'confirmed' && (reportsOnRecord ?? 0) > 0;
+    }
+    if (clinicalStatus != 'confirmed') return false;
+    if (card.cardId == 'healthcare_visits' && (visitEventsInWindow ?? 0) <= 0) {
+      return false;
+    }
+    return (loggedEventsInWindow ?? 0) > 0;
+  }
+}
+
 class WrappedPayload {
   final String userId;
   final int year;
@@ -219,6 +296,7 @@ class WrappedPayload {
   final String windowStart;
   final String windowEnd;
   final List<WrappedCard> cards;
+  final WrappedClinicalCoverage? clinicalCoverage;
 
   const WrappedPayload({
     required this.userId,
@@ -229,6 +307,7 @@ class WrappedPayload {
     required this.windowStart,
     required this.windowEnd,
     required this.cards,
+    this.clinicalCoverage,
   });
 
   static const closingPlaceholderRows = [
@@ -257,7 +336,9 @@ class WrappedPayload {
     final hours = RegExp(r'^(\d[\d,]*(?:\.\d+)?) hours across\b');
     final logs = faces['logs']?.heroValue ?? rowValue('framing', 'Log entries');
     final heart = faces['heart']?.heroValue;
-    final streak = days.firstMatch(rowValue('streaks', 'Best streak') ?? '')?.group(1);
+    final streak = days
+        .firstMatch(rowValue('streaks', 'Best streak') ?? '')
+        ?.group(1);
     final sleep = faces['sleep'];
     // The legacy sleep hero is in full days. Its ruled body opens with
     // the exact total hours, which avoids rounding up a tile from days.
@@ -275,11 +356,18 @@ class WrappedPayload {
   }
 
   factory WrappedPayload.fromJson(Map<String, dynamic> json) {
+    final coverage = WrappedClinicalCoverage.parse(json['clinicalCoverage']);
     final cardsRaw = json['cards'];
     final cards = <WrappedCard>[];
     if (cardsRaw is List) {
       for (final c in cardsRaw) {
-        if (c is Map<String, dynamic>) cards.add(WrappedCard.fromJson(c));
+        if (c is Map<String, dynamic>) {
+          final card = WrappedCard.fromJson(c);
+          if (!WrappedClinicalCoverage.clinicalCardIds.contains(card.cardId) ||
+              coverage?.permits(card) == true) {
+            cards.add(card);
+          }
+        }
       }
     }
     int asInt(dynamic v, int fallback) {
@@ -297,6 +385,7 @@ class WrappedPayload {
       windowStart: json['windowStart']?.toString() ?? '',
       windowEnd: json['windowEnd']?.toString() ?? '',
       cards: cards,
+      clinicalCoverage: coverage,
     );
   }
 }
