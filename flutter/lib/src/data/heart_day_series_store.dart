@@ -148,6 +148,7 @@ class HeartDaySeriesStore {
   void debugReset() {
     _days.clear();
     _knownDates.clear();
+    _persistedSignatures.clear();
     _ownerEmail = null;
     _warmed = false;
     _pendingWarm = null;
@@ -258,15 +259,35 @@ class HeartDaySeriesStore {
       final map = jsonDecode(raw);
       if (map is! Map) return null;
       if (map['date'] != expectDate) return null;
-      final list = map['samples'];
-      if (list is! List) return null;
       final samples = <HrSample>[];
-      for (final item in list) {
-        if (item is Map) {
-          final t = item['t'];
-          final b = item['bpm'];
+      final times = map['t'];
+      final bpms = map['b'];
+      if (times is List && bpms is List) {
+        // Compact shape (Dec 23, 2026): two flat int lists. A day of
+        // one-per-second watch samples is ~86k readings, and the old
+        // list-of-objects shape cost a Map per reading to write and
+        // another to read back.
+        final n = times.length < bpms.length ? times.length : bpms.length;
+        for (var i = 0; i < n; i++) {
+          final t = times[i];
+          final b = bpms[i];
           if (t is num && b is num) {
             samples.add(HrSample(timeMs: t.toInt(), bpm: b.toInt()));
+          }
+        }
+      } else {
+        // The original shape, still on disk for every day written
+        // before the compact one. Read for as long as such files can
+        // exist; days are pruned, so that is not forever.
+        final list = map['samples'];
+        if (list is! List) return null;
+        for (final item in list) {
+          if (item is Map) {
+            final t = item['t'];
+            final b = item['bpm'];
+            if (t is num && b is num) {
+              samples.add(HrSample(timeMs: t.toInt(), bpm: b.toInt()));
+            }
           }
         }
       }
@@ -284,15 +305,40 @@ class HeartDaySeriesStore {
     }
   }
 
-  String _encodeDay(HeartDaySeries day, String? owner) => jsonEncode({
+  /// Above this many samples in a day, the JSON encode moves to a
+  /// background isolate (see [_encodeDayAsync]). A day of a few
+  /// hundred samples encodes in well under a frame and is not worth
+  /// an isolate; a day of tens of thousands is not survivable on the
+  /// UI isolate (Dec 23, 2026 — the founder's device holds 38k-86k
+  /// samples for today alone, and encoding that blocks the thread
+  /// that draws the app for hundreds of milliseconds).
+  static const int _encodeOffThreadAboveSamples = 2000;
+
+  /// The compact on-disk shape: the samples as two flat int lists.
+  /// [_parseDay] still reads the original list-of-objects shape.
+  Map<String, Object?> _dayPayload(HeartDaySeries day, String? owner) => {
         'ownerEmail': owner,
         'date': day.dateStr,
         'coveredThroughMs': day.coveredThroughMs,
         'complete': day.complete,
-        'samples': [
-          for (final s in day.samples) {'t': s.timeMs, 'bpm': s.bpm}
-        ],
-      });
+        't': <int>[for (final s in day.samples) s.timeMs],
+        'b': <int>[for (final s in day.samples) s.bpm],
+      };
+
+  /// The day as JSON, off the UI isolate once the day is big enough
+  /// to be worth it. The flat lists are what crosses to the isolate:
+  /// cheap to send, and nothing the size of the day is ever built on
+  /// the UI isolate.
+  /// Returns a [String] outright for a small day, so the write keeps
+  /// landing in the same microtask it always did, and a [Future] only
+  /// when the work really went to an isolate.
+  FutureOr<String> _encodeDayAsync(HeartDaySeries day, String? owner) {
+    final payload = _dayPayload(day, owner);
+    if (day.samples.length <= _encodeOffThreadAboveSamples) {
+      return jsonEncode(payload);
+    }
+    return compute(_encodeDayPayload, payload);
+  }
 
   /// Loads the index and the paint-critical days (today,
   /// yesterday) into memory; other days load lazily through
@@ -417,14 +463,33 @@ class HeartDaySeriesStore {
     }
   }
 
+  /// What a persisted day holds, cheaply. Today is re-read and
+  /// re-written by every capture pass, and on a device whose day
+  /// holds tens of thousands of samples most of those passes write
+  /// byte-identical JSON. Comparing this first turns that into no
+  /// work at all (Dec 23, 2026).
+  static String _daySignature(HeartDaySeries day, String? owner) =>
+      '${owner ?? ''}|${day.dateStr}|${day.samples.length}'
+      '|${day.coveredThroughMs}|${day.complete}'
+      '|${day.samples.isEmpty ? '' : day.samples.first.timeMs}'
+      '|${day.samples.isEmpty ? '' : day.samples.last.timeMs}'
+      '|${day.samples.isEmpty ? '' : day.samples.last.bpm}';
+
+  final Map<String, String> _persistedSignatures = {};
+
   Future<void> _persistDay(HeartDaySeries day) {
     final task = _writeChain.then((_) async {
       // A date pruned after this write was queued is no
       // longer in the known set: skip the write, or the
       // prune's delete would be undone by the resurrection.
       if (!_knownDates.contains(day.dateStr)) return;
+      final signature = _daySignature(day, _ownerEmail);
+      if (_persistedSignatures[day.dateStr] == signature) return;
       try {
-        await _writeDayFile(day.dateStr, _encodeDay(day, _ownerEmail));
+        final encoded = _encodeDayAsync(day, _ownerEmail);
+        await _writeDayFile(
+            day.dateStr, encoded is String ? encoded : await encoded);
+        _persistedSignatures[day.dateStr] = signature;
         await _persistIndex(_knownDates.toList()..sort());
       } catch (_) {
         // A failed persist loses only the speed-up; the read
@@ -530,3 +595,10 @@ class HeartDaySeriesStore {
     unawaited(_persistIndex(_knownDates.toList()..sort()));
   }
 }
+
+
+/// [HeartDaySeriesStore._encodeDayAsync]'s isolate body. Must stay
+/// top-level — [compute] can only run a top-level or static
+/// function.
+String _encodeDayPayload(Map<String, Object?> payload) =>
+    jsonEncode(payload);

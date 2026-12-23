@@ -207,6 +207,82 @@ void main() {
       expect(fs.dayFiles.containsKey(_ds(today)), isTrue);
     });
 
+    test('a rewrite that changes nothing never touches the disk', () async {
+      // Today is re-read and re-written by every capture pass, and on
+      // a device whose day holds tens of thousands of samples most of
+      // those passes write byte-identical JSON (Dec 23, 2026 — the
+      // founder's app was janking app-wide while this ran).
+      final fs = _MemFs();
+      final store = fs.newStore();
+      var writes = 0;
+      store.debugSetIO(
+        readDay: (d) async => fs.dayFiles[d],
+        writeDay: (d, j) async {
+          writes++;
+          fs.dayFiles[d] = j;
+        },
+        deleteDay: (d) async => fs.dayFiles.remove(d),
+        readIndex: () async => fs.indexJson,
+        writeIndex: (j) async => fs.indexJson = j,
+      );
+      Future<void> write({int bpm = 58, int covered = 2000}) =>
+          store.writeDay(
+            dateStr: '2026-12-01',
+            samples: [_s(1000, bpm)],
+            coveredThroughMs: covered,
+            complete: true,
+          );
+      await write();
+      await _flush(store);
+      expect(writes, 1);
+      // Same content twice more: still one write.
+      await write();
+      await write();
+      await _flush(store);
+      expect(writes, 1);
+      // A real change goes through.
+      await write(bpm: 61);
+      await _flush(store);
+      expect(writes, 2);
+      await write(covered: 3000);
+      await _flush(store);
+      expect(writes, 3);
+    });
+
+    test('a day written in the compact shape reads back whole', () async {
+      final fs = _MemFs();
+      final a = fs.newStore();
+      await a.writeDay(
+        dateStr: '2026-12-01',
+        samples: [_s(1000, 58), _s(2000, 61), _s(3000, 0), _s(4000, 77)],
+        coveredThroughMs: 4000,
+        complete: true,
+      );
+      await _flush(a);
+      // Two flat int lists, not a list of objects per reading — and
+      // the zero rule has already dropped the failed read.
+      expect(fs.dayFiles['2026-12-01'], contains('"t":[1000,2000,4000]'));
+      expect(fs.dayFiles['2026-12-01'], contains('"b":[58,61,77]'));
+      final back = await fs.newStore().readDay('2026-12-01');
+      expect(back, isNotNull);
+      expect(back!.coveredThroughMs, 4000);
+      expect(back.complete, isTrue);
+      // The zero rule still applies on read.
+      expect(back.samples.map((s) => s.bpm).toList(), [58, 61, 77]);
+    });
+
+    test('a day stored in the original shape still reads', () async {
+      final fs = _MemFs();
+      fs.dayFiles['2026-12-01'] =
+          '{"ownerEmail":null,"date":"2026-12-01","coveredThroughMs":4000,'
+          '"complete":true,"samples":[{"t":1000,"bpm":58},'
+          '{"t":2000,"bpm":61}]}';
+      final back = await fs.newStore().readDay('2026-12-01');
+      expect(back, isNotNull);
+      expect(back!.samples.map((s) => s.bpm).toList(), [58, 61]);
+      expect(back.coveredThroughMs, 4000);
+    });
+
     test('peekDay is memory-only: an unwarmed store peeks null, '
         'readDay still finds the file', () async {
       final fs = _MemFs();
