@@ -376,4 +376,63 @@ void main() {
       expect(legacy.perType['spikeSummary']!.failed, 13);
     });
   });
+
+  group('stepped widening (Dec 23, 2026)', () {
+    test('a leg with no backlog reads exactly its legacy window', () {
+      expect(
+          hcScopedWindowDays(
+              legacyWindow: 31, dueSpan: 0, fullWindow: 180),
+          31);
+      expect(
+          hcScopedWindowDays(
+              legacyWindow: 31, dueSpan: 12, fullWindow: 180),
+          31,
+          reason: 'a span inside the window never narrows it');
+    });
+
+    test('a backlog widens by at most one step a pass, and works off', () {
+      // The founder's device: calories due 180 days back, the same
+      // 180-day read timing out on every pass, no day ever marked.
+      expect(
+          hcScopedWindowDays(
+              legacyWindow: 31, dueSpan: 180, fullWindow: 180),
+          61,
+          reason: 'not the full 180 that had already proved too deep');
+
+      // Each clean read marks what it covered, so the oldest due day
+      // moves forward and the next pass reaches further back.
+      var legacy = 31;
+      var span = 180;
+      final depths = <int>[];
+      for (var pass = 0; pass < 6 && span > legacy; pass++) {
+        final read = hcScopedWindowDays(
+            legacyWindow: legacy, dueSpan: span, fullWindow: 180);
+        depths.add(read);
+        span = read >= span ? 0 : span - read;
+      }
+      expect(depths, [61, 61, 58],
+          reason: 'the last pass only needs what is left');
+      expect(span, 0, reason: 'the backlog is cleared, not stranded');
+    });
+
+    test('a first or backfill pass still reads its full window', () {
+      // isFirst makes the legacy window the full cap; the step cap sits
+      // above it, so the cap wins and nothing is clipped.
+      expect(
+          hcScopedWindowDays(
+              legacyWindow: 180, dueSpan: 180, fullWindow: 180),
+          180);
+      expect(
+          hcScopedWindowDays(
+              legacyWindow: 90, dueSpan: 90, fullWindow: 90),
+          90);
+    });
+
+    test('the step never pushes a read past the type full window', () {
+      expect(
+          hcScopedWindowDays(
+              legacyWindow: 85, dueSpan: 90, fullWindow: 90),
+          90);
+    });
+  });
 }

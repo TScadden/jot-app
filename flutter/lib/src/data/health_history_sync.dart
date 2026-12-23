@@ -1318,12 +1318,17 @@ class HealthHistorySync {
       // day is the scoping the API allows; days inside the
       // window that were already final ride along and are
       // re-marked by the clean read that covered them.
+      // The widening is STEPPED (see [kHcWidenStepDays]): a leg
+      // whose read keeps failing used to ask for the full window
+      // every pass, which is the one depth already proved too
+      // expensive to serve, so its days stayed due forever.
       int scopedWindow(String type, int legacyWindow) {
         if (force) return legacyWindow;
-        final span = dueSpanFor(type);
-        final widened = span > legacyWindow ? span : legacyWindow;
-        final cap = hcCoverageFullWindowDays(type);
-        return widened > cap ? cap : widened;
+        return hcScopedWindowDays(
+          legacyWindow: legacyWindow,
+          dueSpan: dueSpanFor(type),
+          fullWindow: hcCoverageFullWindowDays(type),
+        );
       }
 
       // Per-type pass bookkeeping for the DESIGN §5 diagnostics

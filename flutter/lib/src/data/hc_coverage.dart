@@ -200,6 +200,41 @@ int hcDueSpanDays({
   return todayUtc.difference(oldestUtc).inDays + 1;
 }
 
+/// How much deeper than its legacy window ONE routine pass may ask a
+/// leg to read when its due days run further back than that.
+///
+/// Dec 23, 2026. Due-day scoping widens a leg's window to its oldest
+/// due day so a leg that failed beside successful siblings re-reads
+/// deep enough to retry those days. On a device where the read keeps
+/// failing that turned into a trap: the days stayed due, so every pass
+/// asked for the FULL window again, and the full window is the one
+/// depth that had already proved too expensive to serve. The founder's
+/// device reported `calories: due=180, read=0, failed=180` with
+/// `READ_TIMEOUT` on every pass for days — the same 180-day read, the
+/// same timeout, no day ever marked.
+///
+/// Stepping the widening works the backlog off instead: a clean read
+/// marks the days it covered, which moves the oldest due day forward,
+/// so the next pass reaches further back. A leg with no backlog is
+/// untouched, and so is a first/forced capture, which still reads its
+/// full backfill window.
+const int kHcWidenStepDays = 30;
+
+/// The window a routine pass reads for a leg: its legacy window,
+/// widened to cover its oldest due day but by at most
+/// [kHcWidenStepDays] in one pass, and capped at the type's full
+/// window. Never narrower than the legacy window.
+int hcScopedWindowDays({
+  required int legacyWindow,
+  required int dueSpan,
+  required int fullWindow,
+}) {
+  final widened = dueSpan > legacyWindow ? dueSpan : legacyWindow;
+  final stepCap = legacyWindow + kHcWidenStepDays;
+  final stepped = widened > stepCap ? stepCap : widened;
+  return stepped > fullWindow ? fullWindow : stepped;
+}
+
 /// The dates a successful read of [windowDays] (ending today,
 /// inclusive) covered — the dates a clean leg success marks.
 List<String> hcWindowDates({
