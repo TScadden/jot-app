@@ -363,10 +363,11 @@ void main() {
           RemindersScreen(
               backend: _backendWith(remindersClient(), token: 'tok')));
       expect(find.text('Take meds'), findsOneWidget);
-      expect(find.text('9:00 AM'), findsOneWidget);
+      // Dec 2026 layout: one schedule line per card,
+      // "<lead> · <detail>" (reminderLeadLabel/reminderDetailLabel).
+      expect(find.text('9:00 AM · Every day'), findsOneWidget);
       expect(find.text('Drink water'), findsOneWidget);
-      expect(find.text('Every 2h  •  8:00 AM to 9:00 PM'),
-          findsOneWidget);
+      expect(find.text('Every 2h · 8:00 AM – 9:00 PM'), findsOneWidget);
       // Round 47: the read-only ON/OFF pill became a real Switch.
       final switches =
           tester.widgetList<Switch>(find.byType(Switch)).toList();

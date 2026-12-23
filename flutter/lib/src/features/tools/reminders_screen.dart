@@ -394,6 +394,159 @@ String reminderScheduleSummary(ReminderModel r) {
   return '$intervalStr  •  ${formatTime12h(r.startHour, r.startMinute)} to ${formatTime12h(r.endHour, r.endMinute)}';
 }
 
+/// Dec 2026 Reminders polish (option A). The card now leads with
+/// WHEN the reminder fires, because that is what people scan for;
+/// the schedule detail drops to a pill under the title. These are
+/// pure presentation helpers over [ReminderModel] — the data model,
+/// the whole-list write path and the alarm sync are untouched.
+
+/// Weekday short names in Calendar-constant order (SUNDAY=1..SATURDAY=7).
+const List<String> _kDayShort = [
+  '', 'Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat',
+];
+
+/// The big line on a card: the clock time an alert fires, or the
+/// interval for a repeating reminder. For custom day/time rows it
+/// is the earliest enabled day's time ("the next one in the week"
+/// is not knowable without a clock, so the earliest is used and the
+/// days themselves are listed in [reminderDetailLabel]).
+String reminderLeadLabel(ReminderModel r) {
+  if (r.type == 'INTERVAL') {
+    return r.intervalHours > 0
+        ? 'Every ${r.intervalHours}h'
+        : 'Every ${r.intervalMinutes}m';
+  }
+  final enabled = r.dayConfigs.where((d) => d.isEnabled).toList();
+  if (enabled.isEmpty) return formatTime12h(r.fixedHour, r.fixedMinute);
+  enabled.sort((a, b) =>
+      (a.hour * 60 + a.minute).compareTo(b.hour * 60 + b.minute));
+  final first = enabled.first;
+  return formatTime12h(first.hour, first.minute);
+}
+
+/// The pill under the title: which days, or an interval's window.
+String reminderDetailLabel(ReminderModel r) {
+  if (r.type == 'INTERVAL') {
+    return '${formatTime12h(r.startHour, r.startMinute)} – '
+        '${formatTime12h(r.endHour, r.endMinute)}';
+  }
+  final enabled = r.dayConfigs.where((d) => d.isEnabled).toList();
+  if (enabled.isEmpty) return 'Every day';
+  if (enabled.length == 7) return 'Every day';
+  // Mon→Sun reading order, not the blob's Sunday-first numbering.
+  const order = [2, 3, 4, 5, 6, 7, 1];
+  final names = <String>[];
+  for (final c in order) {
+    for (final d in enabled) {
+      if (d.dayOfWeek == c) {
+        names.add(_kDayShort[c.clamp(1, 7)]);
+        break;
+      }
+    }
+  }
+  final sameTime = enabled
+      .every((d) => d.hour == enabled.first.hour && d.minute == enabled.first.minute);
+  final days = names.join(' · ');
+  // Different times per day: the lead label can only show one, so
+  // say so instead of implying every day fires at that time.
+  return sameTime ? days : '$days · varies';
+}
+
+/// Minutes-from-midnight of the next alert today for [r], or null
+/// when it fires no more today (or is off). [nowMinutes] is
+/// minutes from midnight, [weekday] a Calendar constant (SUN=1).
+int? nextReminderMinuteToday(
+    ReminderModel r, int nowMinutes, int weekday) {
+  if (!r.isEnabled) return null;
+  if (r.type == 'INTERVAL') {
+    final step = r.intervalHours * 60 + r.intervalMinutes;
+    if (step <= 0) return null;
+    final start = r.startHour * 60 + r.startMinute;
+    final end = r.endHour * 60 + r.endMinute;
+    if (end < start) return null;
+    for (var t = start; t <= end; t += step) {
+      if (t > nowMinutes) return t;
+    }
+    return null;
+  }
+  final enabled = r.dayConfigs.where((d) => d.isEnabled).toList();
+  if (enabled.isEmpty) {
+    final t = r.fixedHour * 60 + r.fixedMinute;
+    return t > nowMinutes ? t : null;
+  }
+  int? best;
+  for (final d in enabled) {
+    if (d.dayOfWeek != weekday) continue;
+    final t = d.hour * 60 + d.minute;
+    if (t > nowMinutes && (best == null || t < best)) best = t;
+  }
+  return best;
+}
+
+/// The one-line summary above the list: how many are on, and when
+/// the next alert of the day lands. Empty string when there is
+/// nothing true to say.
+String remindersHeaderLine(List<ReminderModel> models, DateTime now) {
+  final on = models.where((m) => m.isEnabled).length;
+  if (models.isEmpty) return '';
+  if (on == 0) return 'All reminders off';
+  // DateTime.weekday is MON=1..SUN=7; the blob uses SUN=1..SAT=7.
+  final calendarWeekday = now.weekday == DateTime.sunday ? 1 : now.weekday + 1;
+  final nowMinutes = now.hour * 60 + now.minute;
+  int? next;
+  for (final m in models) {
+    final t = nextReminderMinuteToday(m, nowMinutes, calendarWeekday);
+    if (t != null && (next == null || t < next)) next = t;
+  }
+  final count = '$on ${on == 1 ? 'reminder' : 'reminders'} on';
+  if (next == null) return '$count · nothing left today';
+  return '$count · next at ${formatTime12h(next ~/ 60, next % 60)}';
+}
+
+/// "4 reminders on" — the count line under the hero headline,
+/// which already names the next alert.
+String remindersOnCountLabel(List<ReminderModel> models) {
+  final on = models.where((m) => m.isEnabled).length;
+  return '$on ${on == 1 ? 'reminder' : 'reminders'} on';
+}
+
+/// Which part of the day a reminder belongs to in the Dec 2026
+/// layout: 0 morning (before noon), 1 afternoon (noon–4:59 PM),
+/// 2 evening (5 PM on). An INTERVAL reminder is placed by the
+/// start of its window.
+int reminderDayPart(ReminderModel r) {
+  final minute = reminderSortMinute(r);
+  if (minute < 12 * 60) return 0;
+  if (minute < 17 * 60) return 1;
+  return 2;
+}
+
+/// Minutes from midnight used to place and order a reminder.
+int reminderSortMinute(ReminderModel r) {
+  if (r.type == 'INTERVAL') return r.startHour * 60 + r.startMinute;
+  final enabled = r.dayConfigs.where((d) => d.isEnabled).toList();
+  if (enabled.isEmpty) return r.fixedHour * 60 + r.fixedMinute;
+  var best = 24 * 60;
+  for (final d in enabled) {
+    final t = d.hour * 60 + d.minute;
+    if (t < best) best = t;
+  }
+  return best;
+}
+
+const List<String> kReminderDayPartNames = ['Morning', 'Afternoon', 'Evening'];
+
+/// "in 1h 19m" for a next alert [minutes] from midnight, relative
+/// to [now]. Null when there is nothing to say.
+String? reminderCountdownLabel(int minutes, DateTime now) {
+  final delta = minutes - (now.hour * 60 + now.minute);
+  if (delta <= 0) return null;
+  if (delta < 60) return 'in ${delta}m';
+  final h = delta ~/ 60;
+  final m = delta % 60;
+  return m == 0 ? 'in ${h}h' : 'in ${h}h ${m}m';
+}
+
 /// CREATE permission gate (Juno F1), shared verbatim by the
 /// Reminders create flow and the Health Coach reminder approval
 /// (Round 48 fix round, Juno F2) so both run the SAME ordering:
@@ -491,7 +644,17 @@ class RemindersScreen extends StatefulWidget {
 
   final OfflineSyncSnapshot? snapshot;
 
-  const RemindersScreen({super.key, this.backend, this.notificationService, this.snapshot});
+  /// Injectable clock. The Dec 2026 layout groups reminders by part
+  /// of day and names the next alert, so the screen needs "now";
+  /// tests pass a fixed clock instead of the wall clock.
+  final DateTime Function()? now;
+
+  const RemindersScreen(
+      {super.key,
+      this.backend,
+      this.notificationService,
+      this.snapshot,
+      this.now});
 
   @override
   State<RemindersScreen> createState() => _RemindersScreenState();
@@ -954,13 +1117,150 @@ class _RemindersScreenState extends State<RemindersScreen> {
         ),
       );
     }
-    return ListView.separated(
-      padding:
-          const EdgeInsets.fromLTRB(16, 8, 16, 110),
-      itemCount: visible.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 10),
-      itemBuilder: (context, i) =>
-          _reminderCard(visible[i], _doc.modelAt(visible[i])!),
+    // Dec 2026 layout (option B): a "Next up" hero, then the day
+    // split into Morning / Afternoon / Evening, with every OFF
+    // reminder in its own quiet group at the bottom. Grouping is
+    // presentation only — the raw indices (and so every write)
+    // still point at the untouched blob rows.
+    final now = (widget.now ?? DateTime.now)();
+    final models = <int, ReminderModel>{
+      for (final i in visible)
+        if (_doc.modelAt(i) != null) i: _doc.modelAt(i)!,
+    };
+    final onByPart = <int, List<int>>{0: [], 1: [], 2: []};
+    final off = <int>[];
+    for (final i in visible) {
+      final m = models[i];
+      if (m == null) continue;
+      if (!m.isEnabled) {
+        off.add(i);
+      } else {
+        onByPart[reminderDayPart(m)]!.add(i);
+      }
+    }
+    for (final list in onByPart.values) {
+      list.sort((a, b) =>
+          reminderSortMinute(models[a]!).compareTo(reminderSortMinute(models[b]!)));
+    }
+
+    final children = <Widget>[
+      _nextUpHero(models.values.toList(), now),
+    ];
+    for (var part = 0; part < 3; part++) {
+      final list = onByPart[part]!;
+      if (list.isEmpty) continue;
+      children.add(_sectionLabel(kReminderDayPartNames[part]));
+      for (final i in list) {
+        children.add(_reminderCard(i, models[i]!));
+        children.add(const SizedBox(height: 10));
+      }
+    }
+    if (off.isNotEmpty) {
+      children.add(_sectionLabel('Off'));
+      for (final i in off) {
+        children.add(_reminderCard(i, models[i]!));
+        children.add(const SizedBox(height: 10));
+      }
+    }
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
+      children: children,
+    );
+  }
+
+  Widget _sectionLabel(String text) => Padding(
+        padding: const EdgeInsets.fromLTRB(2, 14, 2, 8),
+        child: Text(
+          text.toUpperCase(),
+          style: TextStyle(
+            color: NotelColors.textSecondary,
+            fontSize: 11,
+            fontWeight: FontWeight.bold,
+            letterSpacing: 0.9,
+          ),
+        ),
+      );
+
+  /// The hero card. It never invents a next alert: with nothing on,
+  /// or nothing left to fire today, it says exactly that.
+  Widget _nextUpHero(List<ReminderModel> models, DateTime now) {
+    final calendarWeekday =
+        now.weekday == DateTime.sunday ? 1 : now.weekday + 1;
+    final nowMinutes = now.hour * 60 + now.minute;
+    int? nextMinute;
+    ReminderModel? nextModel;
+    for (final m in models) {
+      final t = nextReminderMinuteToday(m, nowMinutes, calendarWeekday);
+      if (t != null && (nextMinute == null || t < nextMinute)) {
+        nextMinute = t;
+        nextModel = m;
+      }
+    }
+    final headline = nextMinute == null
+        ? (models.any((m) => m.isEnabled) ? 'Nothing left today' : 'All off')
+        : formatTime12h(nextMinute ~/ 60, nextMinute % 60);
+    final countdown =
+        nextMinute == null ? null : reminderCountdownLabel(nextMinute, now);
+    final sub = nextModel == null
+        ? 'Turn a reminder on and it shows up here.'
+        : [nextModel.title, ?countdown].join(' · ');
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(22),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            NotelColors.primary.withValues(alpha: 0.22),
+            NotelColors.primary.withValues(alpha: 0.05),
+          ],
+        ),
+        border:
+            Border.all(color: NotelColors.primary.withValues(alpha: 0.28)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'NEXT UP',
+            style: TextStyle(
+              color: NotelColors.palette.primaryText,
+              fontSize: 11,
+              fontWeight: FontWeight.bold,
+              letterSpacing: 1,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            headline,
+            style: TextStyle(
+              color: NotelColors.textPrimary,
+              fontSize: 30,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -1,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            sub,
+            style: TextStyle(
+              color: NotelColors.textPrimary.withValues(alpha: 0.85),
+              fontSize: 13,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            nextMinute == null
+                ? remindersHeaderLine(models, now)
+                : remindersOnCountLabel(models),
+            style: TextStyle(
+              color: NotelColors.textSecondary,
+              fontSize: 12,
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -1005,82 +1305,94 @@ class _RemindersScreenState extends State<RemindersScreen> {
   }
 
   Widget _reminderCard(int rawIndex, ReminderModel r) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(20),
-        onTap: !_canWrite
-            ? null
-            : () => _openEditor(initial: r, rawIndex: rawIndex),
-        child: Container(
-          padding: const EdgeInsets.symmetric(
-              horizontal: 16, vertical: 14),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(20),
-            color: r.isEnabled
-                ? NotelColors.surfaceHigh.withValues(alpha: 0.12)
-                : NotelColors.surfaceHigh.withValues(alpha: 0.05),
-            border: Border.all(
-              color: r.isEnabled
-                  ? NotelColors.primary.withValues(alpha: 0.18)
-                  : NotelColors.legacyDarkHairlineFaint,
+    final on = r.isEnabled;
+    return Opacity(
+      opacity: on ? 1 : 0.55,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(18),
+          onTap: !_canWrite
+              ? null
+              : () => _openEditor(initial: r, rawIndex: rawIndex),
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(14, 12, 6, 12),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(18),
+              color: NotelColors.palette.surface,
+              border: Border.all(
+                color: on
+                    ? NotelColors.primary.withValues(alpha: 0.18)
+                    : NotelColors.legacyDarkHairlineFaint,
+              ),
             ),
-          ),
-          child: Row(
-            children: [
-              Icon(
-                r.type == 'FIXED' ? Icons.alarm : Icons.repeat,
-                color: r.isEnabled
-                    ? NotelColors.primary
-                    : NotelColors.textSecondary,
-                size: 24,
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      // No fallback: an empty title renders as-is. Nothing
-                      // is invented to fill a missing value.
-                      r.title,
-                      style: TextStyle(
-                        color: r.isEnabled
-                            ? NotelColors.textPrimary
-                            : NotelColors.textSecondary,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      reminderScheduleSummary(r),
-                      style: TextStyle(
-                        color: NotelColors.textSecondary
-                            .withValues(alpha: 0.7),
-                        fontSize: 12,
-                      ),
-                    ),
-                  ],
+            child: Row(
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(12),
+                    color: on
+                        ? NotelColors.primary.withValues(alpha: 0.14)
+                        : NotelColors.surfaceHigh.withValues(alpha: 0.5),
+                  ),
+                  child: Icon(
+                    r.type == 'FIXED' ? Icons.alarm : Icons.repeat,
+                    color: on
+                        ? NotelColors.palette.primaryText
+                        : NotelColors.textSecondary,
+                    size: 21,
+                  ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              Switch(
-                value: r.isEnabled,
-                activeThumbColor: NotelColors.primary,
-                onChanged:
-                    !_canWrite ? null : (v) => _toggleReminder(rawIndex, v),
-              ),
-              IconButton(
-                icon: Icon(
-                  Icons.close,
-                  color: NotelColors.textSecondary,
-                  size: 18,
-                  semanticLabel: 'Delete reminder',
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        // No fallback: an empty title renders as-is.
+                        // Nothing is invented to fill a missing value.
+                        r.title,
+                        style: TextStyle(
+                          color: on
+                              ? NotelColors.textPrimary
+                              : NotelColors.textSecondary,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        '${reminderLeadLabel(r)} · ${reminderDetailLabel(r)}',
+                        style: TextStyle(
+                          color: NotelColors.textSecondary,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-                onPressed: !_canWrite ? null : () => _deleteReminder(rawIndex),
-              ),
-            ],
+                const SizedBox(width: 4),
+                Switch(
+                  value: r.isEnabled,
+                  activeThumbColor: NotelColors.primary,
+                  onChanged:
+                      !_canWrite ? null : (v) => _toggleReminder(rawIndex, v),
+                ),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(
+                    Icons.close,
+                    color: NotelColors.textSecondary.withValues(alpha: 0.7),
+                    size: 18,
+                    semanticLabel: 'Delete reminder',
+                  ),
+                  onPressed:
+                      !_canWrite ? null : () => _deleteReminder(rawIndex),
+                ),
+              ],
+            ),
           ),
         ),
       ),
