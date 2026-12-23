@@ -73,6 +73,17 @@ class KeyMetricsScreen extends StatefulWidget {
   State<KeyMetricsScreen> createState() => _KeyMetricsScreenState();
 }
 
+/// Keys for the six day reads, used by the per-metric load gate.
+const String _mHr = 'hr';
+const String _mWeight = 'weight';
+const String _mBreathing = 'breathing';
+const String _mOxygen = 'oxygen';
+const String _mResting = 'resting';
+const String _mHrv = 'hrv';
+const List<String> _allMetrics = [
+  _mHr, _mWeight, _mBreathing, _mOxygen, _mResting, _mHrv,
+];
+
 class _MetricsData {
   final int? avgHr;
   final double? weightLbs;
@@ -137,8 +148,18 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
     }
   }
 
-  bool _loading = true;
   bool _profileLoading = true;
+
+  /// Per-metric load gate. Tiles for metrics still in flight render
+  /// their loading state; every other tile paints the moment its own
+  /// read lands, so the screen is never held behind the slowest of
+  /// the six reads (and never behind the whole batch).
+  Set<String> _pending = _allMetrics.toSet();
+
+  /// Partial paints are applied under an account fence, so two can
+  /// resolve out of order. A stale snapshot must never overwrite a
+  /// newer one.
+  int _partialSeq = 0;
   bool _localBusy = true;
   bool _restingFallbackLoading = false;
   bool _exporting = false;
@@ -275,10 +296,10 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
       _profile = null;
       _grantSnapshot = null;
       _datesWithData = const {};
-      _loading = false;
       _profileLoading = false;
       _localBusy = false;
       _restingFallbackLoading = false;
+      _pending = const {};
       _error = _unavailable;
     });
   }
@@ -327,10 +348,10 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
     _scope = null;
     _perDateCache.clear();
     setState(() {
-      _loading = true;
       _localBusy = true;
       _restingFallbackLoading = false;
       _profileLoading = true;
+      _pending = _allMetrics.toSet();
       _profile = null;
       _data = const _MetricsData();
       _datesWithData = const {};
@@ -353,19 +374,14 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
     if (!await _current(scope, ticket)) return;
     _grantSnapshot = grant;
     final missing = grant?.missingIfKnown;
-    final data = await _loadDate(_selectedDate, hcConnected: _anyHcAttempt,
-        onPrimary: (primary) => _paintPrimary(primary, scope, ticket));
-    if (!await _current(scope, ticket)) return;
-    if (!mounted) return;
-    setState(() {
-      _loading = false;
-      _restingFallbackLoading = false;
-      _data = data;
-    });
 
-    // The picker uses history availability, but the primary day tiles do
-    // not depend on that extra query. Keep date/export controls serialized
-    // until history settles to preserve bridge error-code ownership.
+    // ONE 7-day history read serves both consumers: the resting-HR
+    // fallback for the selected day and the day-selector / calendar
+    // availability set. It used to run twice in series (the fallback
+    // first, then this one), which is what made the resting tile sit
+    // on "Loading resting HR history" long after the other five had
+    // painted. Starting it here also overlaps it with the six day
+    // reads instead of queueing it behind them.
     final unionMetrics = <HistoryMetric>{
       if (hcShouldAttemptRead(
           reportMetricPermissions[HistoryMetric.restingHr]!, missing))
@@ -375,10 +391,24 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
           anySufficient: true))
         HistoryMetric.calories,
     };
-    HistoryUnion? union;
-    if (unionMetrics.isNotEmpty) {
-      union = await _guarded(() => _queries.loadDays(7, metrics: unionMetrics));
-    }
+    final historyFuture = unionMetrics.isEmpty
+        ? null
+        : _unionGuarded(() => _queries.loadDays(7, metrics: unionMetrics));
+
+    final seq = ++_partialSeq;
+    final data = await _loadDate(_selectedDate, hcConnected: _anyHcAttempt,
+        history: historyFuture,
+        onPartial: (partial, resolved) =>
+            _paintPartial(partial, resolved, scope, ticket, seq));
+    if (!await _current(scope, ticket)) return;
+    if (!mounted) return;
+    setState(() {
+      _restingFallbackLoading = false;
+      _pending = const {};
+      _data = data;
+    });
+
+    final union = (await historyFuture)?.value;
     if (!await _current(scope, ticket)) return;
     if (!mounted) return;
     setState(() {
@@ -391,14 +421,18 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
     });
   }
 
-  Future<void> _paintPrimary(_MetricsData primary, ToolProfileRead scope,
-      int ticket) async {
+  /// Paints the metrics that have already landed, leaving the rest on
+  /// their own loading state. [seq] fences a slow partial from an
+  /// earlier load against a newer snapshot.
+  Future<void> _paintPartial(_MetricsData partial, Set<String> resolved,
+      ToolProfileRead scope, int ticket, int seq) async {
+    if (seq != _partialSeq) return;
     if (!await _current(scope, ticket)) return;
-    if (!mounted) return;
+    if (!mounted || seq != _partialSeq) return;
     setState(() {
-      _data = primary;
-      _restingFallbackLoading = true;
-      _loading = false;
+      _data = partial;
+      _pending = _pending.difference(resolved);
+      _restingFallbackLoading = _pending.contains(_mResting);
     });
   }
 
@@ -407,7 +441,8 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
   /// global verdict); the individual reads gate per type inside.
   Future<_MetricsData> _loadDate(DateTime date,
       {required bool hcConnected,
-        required Future<void> Function(_MetricsData) onPrimary}) async {
+        required Future<void> Function(_MetricsData, Set<String>) onPartial,
+        Future<({HistoryUnion? value, bool failed})>? history}) async {
     final scope = _scope;
     final ticket = _loadTicket;
     final key = _dateStr(date);
@@ -459,30 +494,71 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
       final hrvFuture =
           _attempted(hrvPermissions, () => _hc.readHrvRmssd(key), null);
 
+      _MetricsData snapshot() => _MetricsData(
+        avgHr: avgHr,
+        weightLbs: weightLbs,
+        breathingRate: breathing,
+        bloodOxygen: oxygen,
+        restingHr: restingHr,
+        hrv: hrv,
+        hcConnected: hcConnected,
+      );
+
+      // Each read paints on its own, the moment it lands, instead of
+      // the screen waiting for all six. The reads already ran
+      // concurrently; only their presentation was all-or-nothing.
       final hr = await hrFuture;
       anyReadFailed = anyReadFailed || hr.failed;
       final samples = hr.value ?? const <HrSample>[];
       final daytime = daytimeHeartRateAvg(samples);
       if (daytime != null) avgHr = daytime;
+      await onPartial(snapshot(), {_mHr});
 
       final resting = await restingFuture;
       anyReadFailed = anyReadFailed || resting.failed;
       restingHr = nonZeroInt(resting.value);
+      // Resting HR stays pending only while its history fallback is
+      // still to come; that pending flag is what renders the
+      // "Loading resting HR history" note.
+      final restingFallbackWanted = restingHr == null &&
+          hcShouldAttemptRead(
+              reportMetricPermissions[HistoryMetric.restingHr]!,
+              _grantSnapshot?.missingIfKnown);
+      await onPartial(
+          snapshot(), restingFallbackWanted ? const {} : {_mResting});
 
       final weight = await weightFuture;
       anyReadFailed = anyReadFailed || weight.failed;
       final weightKg = weight.value;
       if (weightKg != null && weightKg > 0) weightLbs = weightKg * 2.20462;
+      await onPartial(snapshot(), {_mWeight});
 
       final resp = await respFuture;
       anyReadFailed = anyReadFailed || resp.failed;
       breathing = nonZeroDouble(resp.value);
+      await onPartial(snapshot(), {_mBreathing});
+
       final oxy = await oxyFuture;
       anyReadFailed = anyReadFailed || oxy.failed;
       oxygen = nonZeroDouble(oxy.value);
+      await onPartial(snapshot(), {_mOxygen});
+
       final hrvRes = await hrvFuture;
       anyReadFailed = anyReadFailed || hrvRes.failed;
       hrv = nonZeroDouble(hrvRes.value);
+      await onPartial(snapshot(), {_mHrv});
+
+      if (restingFallbackWanted && scope != null &&
+          await _current(scope, ticket)) {
+        // The fallback is an independent range lookup, shared with
+        // the day-selector read when the caller started one.
+        final hist = await (history ??
+            _unionGuarded(() =>
+                _queries.loadDays(7, metrics: {HistoryMetric.restingHr})));
+        anyReadFailed = anyReadFailed || hist.failed;
+        restingHr = hist.value?.restingHr[key];
+        await onPartial(snapshot(), {_mResting});
+      }
     }
 
     _MetricsData result() => _MetricsData(
@@ -494,21 +570,6 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
       hrv: hrv,
       hcConnected: hcConnected,
     );
-    if (hcConnected && restingHr == null &&
-        hcShouldAttemptRead(
-            reportMetricPermissions[HistoryMetric.restingHr]!,
-            _grantSnapshot?.missingIfKnown)) {
-      // The fallback is an independent range lookup. Publish all directly
-      // answered measurements before it runs; a slow history request
-      // must not hide five working device readings.
-      await onPrimary(result());
-      if (scope != null && await _current(scope, ticket)) {
-        final hist = await _unionGuarded(() =>
-            _queries.loadDays(7, metrics: {HistoryMetric.restingHr}));
-        anyReadFailed = anyReadFailed || hist.failed;
-        restingHr = hist.value?.restingHr[key];
-      }
-    }
     final data = result();
     if (!anyReadFailed && scope != null && await _current(scope, ticket)) {
       _perDateCache[key] = data;
@@ -522,22 +583,26 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
     final ticket = _loadTicket;
     if (scope == null || !await _current(scope, ticket)) return;
     if (!mounted || _localBusy) return;
+    final hcConnected = _data.hcConnected;
     setState(() {
       _selectedDate = date;
-      _loading = true;
       _localBusy = true;
       _restingFallbackLoading = false;
+      _pending = _allMetrics.toSet();
+      _data = const _MetricsData();
     });
+    final seq = ++_partialSeq;
     // Date changes reuse the grant snapshot stored by [_load]
     // (carried on the data) — no re-probe per date.
-    final data = await _loadDate(date, hcConnected: _data.hcConnected,
-        onPrimary: (primary) => _paintPrimary(primary, scope, ticket));
+    final data = await _loadDate(date, hcConnected: hcConnected,
+        onPartial: (partial, resolved) =>
+            _paintPartial(partial, resolved, scope, ticket, seq));
     if (!await _current(scope, ticket)) return;
     if (!mounted) return;
     setState(() {
       _data = data;
-      _loading = false;
       _restingFallbackLoading = false;
+      _pending = const {};
       _localBusy = false;
     });
   }
@@ -929,25 +994,14 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
   }
 
   Widget _buildBody() {
-    if (_loading) {
-      return const SkeletonGroup(
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(16, 16, 16, 110),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SkeletonBox(height: 48, radius: 12),
-              SizedBox(height: 16),
-              SkeletonBox(height: 150, radius: 20),
-              SizedBox(height: 16),
-              SkeletonBox(height: 150, radius: 20),
-            ],
-          ),
-        ),
-      );
-    }
+    // No full-screen skeleton gate: the day selector and the six
+    // tiles are laid out straight away and each tile fills in as its
+    // own read lands. The screen used to hold a blank placeholder
+    // until the account scope, the grant probe and all six reads had
+    // finished — the whole wait, every time.
     final d = _data.withProfile(_profile, _isTodaySelected);
-    if (_error != null && !d.hasValue && !_restingFallbackLoading) {
+    if (_error != null && !d.hasValue && _pending.isEmpty &&
+        !_restingFallbackLoading) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 32),
@@ -987,8 +1041,10 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
         _profileLoading ? 'Waiting for synced profile' :
         _error != null ? 'Synced profile unavailable' : null;
     final isToday = _isTodaySelected;
-    String? nightNote(String name, Object? value) =>
-        (isToday && value == null)
+    // A metric still being read is not a metric with no reading: the
+    // "calculated at night" note waits until its own read has landed.
+    String? nightNote(String name, Object? value, String metric) =>
+        (isToday && value == null && !_pending.contains(metric))
             ? '$name is calculated at night. Check back tomorrow.'
             : null;
 
@@ -1021,7 +1077,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
                 unit: 'bpm',
                 icon: Icons.favorite,
                 color: NotelColors.primary,
-                isLoading: false,
+                isLoading: _pending.contains(_mHr),
                 subtitle: 'Daytime average (7am–11pm)',
                 customNote: isToday ? getProfileNote(d.avgHr) : null,
               ),
@@ -1031,6 +1087,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
                 unit: 'lbs',
                 icon: Icons.monitor_weight,
                 color: NotelColors.info,
+                isLoading: _pending.contains(_mWeight),
                 customNote: getProfileNote(d.weightLbs),
               ),
               MetricTile(
@@ -1039,8 +1096,10 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
                 unit: 'brpm',
                 icon: Icons.air,
                 color: const Color(0xFF81C784),
+                isLoading: _pending.contains(_mBreathing),
                 subtitle: 'Last daily reading',
-                customNote: nightNote('Breathing Rate', d.breathingRate),
+                customNote:
+                    nightNote('Breathing Rate', d.breathingRate, _mBreathing),
               ),
               MetricTile(
                 title: 'Blood Oxygen',
@@ -1048,8 +1107,10 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
                 unit: '%',
                 icon: Icons.opacity,
                 color: const Color(0xFFFF8A65),
+                isLoading: _pending.contains(_mOxygen),
                 subtitle: 'Last daily reading',
-                customNote: nightNote('Blood Oxygen', d.bloodOxygen),
+                customNote:
+                    nightNote('Blood Oxygen', d.bloodOxygen, _mOxygen),
               ),
               MetricTile(
                 title: 'Resting HR',
@@ -1057,8 +1118,11 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
                 unit: 'bpm',
                 icon: Icons.bedtime,
                 color: const Color(0xFFBA68C8),
+                isLoading: _pending.contains(_mResting),
                 subtitle: 'Last daily reading',
-                customNote: _restingFallbackLoading ? 'Loading resting HR history' : null,
+                customNote: _restingFallbackLoading
+                    ? 'Loading resting HR history'
+                    : null,
               ),
               MetricTile(
                 title: 'HRV',
@@ -1066,7 +1130,8 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
                 unit: 'ms',
                 icon: Icons.timeline,
                 color: const Color(0xFF4DB6AC),
-                customNote: nightNote('HRV', d.hrv),
+                isLoading: _pending.contains(_mHrv),
+                customNote: nightNote('HRV', d.hrv, _mHrv),
               ),
             ],
           ),
@@ -1242,7 +1307,18 @@ class MetricTile extends StatelessWidget {
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              if (customNote != null && !hasValue)
+              if (isLoading && customNote == null)
+                // Founder's rule: something that genuinely must load
+                // shows a skeleton shaped like the real content. The
+                // tile's own reading is the only thing waiting — the
+                // rest of the screen is already up.
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 4),
+                  child: SkeletonGroup(
+                    child: SkeletonBox(width: 84, height: 30, radius: 8),
+                  ),
+                )
+              else if (customNote != null && !hasValue)
                 Text(customNote!,
                     style: TextStyle(
                         fontSize: 11,
