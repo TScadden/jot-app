@@ -629,7 +629,7 @@ void main() {
           FoodToolScreen(backend: liveWithAi, historyStore: store));
       await tester.enterText(find.byType(TextField), 'spinach');
       await tester.pump();
-      await tester.tap(find.text('Check Sensitivity'));
+      await tester.tap(find.text('Check'));
       await tester.pumpAndSettle();
       expect(find.text('Spinach'), findsWidgets);
       expect(find.text('Rich in histamine.'), findsOneWidget);

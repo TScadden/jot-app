@@ -30,6 +30,66 @@ class FoodCheckResult {
 }
 
 /// The five topics the AI must evaluate, verbatim from the native prompt.
+/// The one-word answer a food gets, with the line under it.
+class FoodVerdict {
+  /// "High", "Medium" or "Low" — the worst canonical level found,
+  /// and the colour the card is tinted with.
+  final String level;
+
+  /// The headline word: "Watch it" / "Go easy" / "Fine for you".
+  final String label;
+
+  /// The count line, e.g. "High in 2 of 5 markers".
+  final String summary;
+
+  const FoodVerdict(
+      {required this.level, required this.label, required this.summary});
+}
+
+/// Reduces a food's five marker levels to one verdict.
+///
+/// Worst level wins: any High → "Watch it", else any Medium → "Go
+/// easy", else "Fine for you". Levels the AI returned outside
+/// High/Medium/Low are never counted as Low (see
+/// [normalizeFoodLevel]) — a food with only unrecognized levels gets
+/// a neutral verdict that says so instead of a false all-clear.
+FoodVerdict foodVerdict(FoodCheckResult result) {
+  final total = result.levels.length;
+  var high = 0, medium = 0, low = 0;
+  for (final l in result.levels) {
+    switch (l.level) {
+      case 'High':
+        high++;
+      case 'Medium':
+        medium++;
+      case 'Low':
+        low++;
+    }
+  }
+  if (high > 0) {
+    return FoodVerdict(
+        level: 'High',
+        label: 'Watch it',
+        summary: 'High in $high of $total markers');
+  }
+  if (medium > 0) {
+    return FoodVerdict(
+        level: 'Medium',
+        label: 'Go easy',
+        summary: 'Medium in $medium of $total markers');
+  }
+  if (low == total && total > 0) {
+    return FoodVerdict(
+        level: 'Low',
+        label: 'Fine for you',
+        summary: 'Low across all $total markers');
+  }
+  return FoodVerdict(
+      level: 'Unrated',
+      label: 'Unclear',
+      summary: 'The check came back without a usable level');
+}
+
 const List<String> foodCoreTopics = [
   'Histamine',
   'Sugar',
@@ -525,8 +585,10 @@ class _FoodToolScreenState extends State<FoodToolScreen> {
       if (!mounted) return;
       setState(() {
         _results = finalResults;
-        for (final r in finalResults) {
-          _expanded[r.foodName] = true;
+        // Verdict-first: the top result opens, the rest stay closed
+        // so several foods are comparable at a glance.
+        for (var i = 0; i < finalResults.length; i++) {
+          _expanded[finalResults[i].foodName] = i == 0;
         }
       });
     } finally {
@@ -545,6 +607,24 @@ class _FoodToolScreenState extends State<FoodToolScreen> {
 
   String _capitalize(String s) =>
       s.isEmpty ? s : '${s[0].toUpperCase()}${s.substring(1)}';
+
+
+  /// The three step-levels a marker meter can fill to. Unrecognized
+  /// AI levels (`normalizeFoodLevel` passes those through verbatim)
+  /// fill nothing and stay neutral — never silently shown as Low.
+  int _stepsFor(String level) => switch (level) {
+        'High' => 3,
+        'Medium' => 2,
+        'Low' => 1,
+        _ => 0,
+      };
+
+  Color _levelColor(String level) => switch (level) {
+        'High' => NotelColors.error,
+        'Medium' => NotelColors.warning,
+        'Low' => NotelColors.success,
+        _ => NotelColors.textSecondary,
+      };
 
   @override
   Widget build(BuildContext context) {
@@ -569,96 +649,21 @@ class _FoodToolScreenState extends State<FoodToolScreen> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
         children: [
-          Text(
-            'Check sensitivity triggers and nutritional levels.',
-            style:
-                TextStyle(fontSize: 13, color: NotelColors.textSecondary),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _input,
-            maxLines: 4,
-            style: TextStyle(color: NotelColors.textPrimary),
-            decoration: InputDecoration(
-              hintText: 'e.g. spinach, coffee, avocado, aged cheese',
-              hintStyle: TextStyle(
-                  color: NotelColors.textSecondary),
-              filled: true,
-              fillColor: NotelColors.surfaceHigh.withValues(alpha: 0.05),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(16),
-                borderSide: BorderSide(
-                    color: NotelColors.surfaceHigh.withValues(alpha: 0.2)),
-              ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(16),
-                borderSide: BorderSide(
-                    color: NotelColors.surfaceHigh.withValues(alpha: 0.2)),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(16),
-                borderSide: BorderSide(
-                    color: NotelColors.primary.withValues(alpha: 0.5)),
-              ),
-              suffixIcon: _input.text.isNotEmpty
-                  ? IconButton(
-                      icon: Icon(Icons.close,
-                          color: NotelColors.textSecondary),
-                      onPressed: () => setState(_input.clear),
-                    )
-                  : null,
-            ),
-            onChanged: (_) => setState(() {}),
-          ),
+          _searchPill(),
           const SizedBox(height: 8),
           Text(
-            'To check multiple items, separate them with a comma (e.g. spinach, coffee) or type them on new lines.',
+            'Separate items with a comma or a new line.',
             style: TextStyle(
                 fontSize: 11,
                 height: 1.4,
                 color: NotelColors.textSecondary),
-          ),
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            height: 50,
-            child: FilledButton(
-              onPressed: (_input.text.trim().isNotEmpty && !_loading)
-                  ? () => checkFoodLevels(_input.text)
-                  : null,
-              style: FilledButton.styleFrom(
-                backgroundColor: NotelColors.primary,
-                disabledBackgroundColor:
-                    NotelColors.surfaceHigh.withValues(alpha: 0.15),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16)),
-              ),
-              child: _loading
-                  ? const SizedBox(
-                      width: 24,
-                      height: 24,
-                      child: CircularProgressIndicator(
-                          color: Colors.white, strokeWidth: 2),
-                    )
-                  : const Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.search, color: Colors.white),
-                        SizedBox(width: 8),
-                        Text('Check Sensitivity',
-                            style: TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.bold)),
-                      ],
-                    ),
-            ),
           ),
           if (_error != null) ...[
             const SizedBox(height: 16),
             _errorBanner(_error!),
           ],
           if (_results.isNotEmpty && !_loading) ...[
-            const SizedBox(height: 16),
+            const SizedBox(height: 18),
             Text('Results',
                 style: TextStyle(
                     fontSize: 16,
@@ -668,7 +673,7 @@ class _FoodToolScreenState extends State<FoodToolScreen> {
             ..._results.map(_resultCard),
           ],
           if (_recentSearches.isNotEmpty) ...[
-            const SizedBox(height: 24),
+            const SizedBox(height: 12),
             Text('Recently Checked',
                 style: TextStyle(
                     fontSize: 16,
@@ -678,11 +683,84 @@ class _FoodToolScreenState extends State<FoodToolScreen> {
             Wrap(
               spacing: 8,
               runSpacing: 8,
-              children: _recentSearches
-                  .map((name) => _recentChip(name))
-                  .toList(),
+              children:
+                  _recentSearches.map((name) => _recentChip(name)).toList(),
             ),
           ],
+        ],
+      ),
+    );
+  }
+
+  /// The search field and its Check button in one purple-edged pill.
+  Widget _searchPill() {
+    final canCheck = _input.text.trim().isNotEmpty && !_loading;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 4, 8, 4),
+      decoration: BoxDecoration(
+        color: NotelColors.surfaceHigh.withValues(alpha: 0.05),
+        borderRadius: BorderRadius.circular(18),
+        border:
+            Border.all(color: NotelColors.primary.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Icon(Icons.search, size: 18, color: NotelColors.primary),
+          const SizedBox(width: 10),
+          Expanded(
+            child: TextField(
+              controller: _input,
+              minLines: 1,
+              maxLines: 3,
+              style:
+                  TextStyle(fontSize: 14, color: NotelColors.textPrimary),
+              decoration: InputDecoration(
+                isDense: true,
+                border: InputBorder.none,
+                hintText: 'e.g. spinach, coffee, aged cheese',
+                hintStyle: TextStyle(
+                    fontSize: 14, color: NotelColors.textSecondary),
+              ),
+              textInputAction: TextInputAction.search,
+              onSubmitted: (v) => canCheck ? checkFoodLevels(v) : null,
+              onChanged: (_) => setState(() {}),
+            ),
+          ),
+          if (_input.text.isNotEmpty && !_loading)
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              icon: Icon(Icons.close,
+                  size: 18, color: NotelColors.textSecondary),
+              onPressed: () => setState(_input.clear),
+            ),
+          const SizedBox(width: 2),
+          FilledButton(
+            onPressed: canCheck ? () => checkFoodLevels(_input.text) : null,
+            style: FilledButton.styleFrom(
+              backgroundColor: NotelColors.primary,
+              disabledBackgroundColor:
+                  NotelColors.surfaceHigh.withValues(alpha: 0.15),
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+              minimumSize: const Size(0, 40),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+            ),
+            child: _loading
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                        color: Colors.white, strokeWidth: 2),
+                  )
+                : const Text('Check',
+                    style: TextStyle(
+                        fontSize: 13,
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold)),
+          ),
         ],
       ),
     );
@@ -715,113 +793,175 @@ class _FoodToolScreenState extends State<FoodToolScreen> {
     );
   }
 
+  /// Verdict-first result card: the one-word answer and the count sit
+  /// in a tinted header, the five marker meters and their reasoning
+  /// open on tap.
   Widget _resultCard(FoodCheckResult result) {
-    final expanded = _expanded[result.foodName] ?? true;
+    final expanded = _expanded[result.foodName] ?? false;
+    final verdict = foodVerdict(result);
+    final tint = _levelColor(verdict.level);
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
         color: NotelColors.surface,
         borderRadius: BorderRadius.circular(20),
-        border:
-            Border.all(color: NotelColors.primary.withValues(alpha: 0.08)),
+        border: Border.all(color: tint.withValues(alpha: 0.25)),
       ),
+      clipBehavior: Clip.antiAlias,
       child: InkWell(
-        borderRadius: BorderRadius.circular(20),
-        onTap: () => setState(
-            () => _expanded[result.foodName] = !expanded),
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        onTap: () =>
+            setState(() => _expanded[result.foodName] = !expanded),
+        child: Column(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: tint.withValues(alpha: 0.11),
+                border: Border(
+                  bottom: BorderSide(
+                      color: tint.withValues(alpha: expanded ? 0.22 : 0)),
+                ),
+              ),
+              child: Row(
                 children: [
-                  Row(
+                  Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: tint.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Icon(Icons.restaurant, size: 20, color: tint),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(_capitalize(result.foodName),
+                            style: TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.bold,
+                                color: NotelColors.textPrimary)),
+                        const SizedBox(height: 2),
+                        Text(verdict.summary,
+                            style: TextStyle(
+                                fontSize: 12,
+                                color: NotelColors.textSecondary)),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
-                      Container(
-                        width: 34,
-                        height: 34,
-                        decoration: BoxDecoration(
-                          color: NotelColors.primary.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: const Icon(Icons.restaurant,
-                            size: 16, color: NotelColors.primary),
-                      ),
-                      const SizedBox(width: 12),
-                      Text(_capitalize(result.foodName),
+                      Text(verdict.label,
                           style: TextStyle(
-                              fontSize: 16,
+                              fontSize: 15,
                               fontWeight: FontWeight.bold,
-                              color: NotelColors.textPrimary)),
+                              color: tint)),
+                      const SizedBox(height: 2),
+                      Text(expanded ? 'Tap to close' : 'Tap for why',
+                          style: TextStyle(
+                              fontSize: 11,
+                              color: NotelColors.textSecondary)),
                     ],
                   ),
-                  Icon(
-                      expanded
-                          ? Icons.expand_less
-                          : Icons.expand_more,
-                      color: NotelColors.textSecondary),
                 ],
               ),
-              if (expanded) ...[
-                const SizedBox(height: 18),
-                ...result.levels.map(_topicRow),
-              ],
-            ],
-          ),
+            ),
+            if (expanded)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+                child: Column(
+                  children: result.levels.map(_topicRow).toList(),
+                ),
+              ),
+          ],
         ),
       ),
     );
   }
 
+  /// One marker: name, a three-step meter filled to its level, and the
+  /// AI's one-sentence reason underneath.
   Widget _topicRow(FoodTopicLevel topic) {
-    final badgeColor = switch (topic.level) {
-      'High' => NotelColors.error,
-      'Medium' => NotelColors.warning,
-      _ => NotelColors.success,
-    };
+    final color = _levelColor(topic.level);
+    final steps = _stepsFor(topic.level);
     return Padding(
-      padding: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.only(bottom: 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(topic.topicName,
-                  style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.bold,
-                      color: NotelColors.textPrimary)),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: badgeColor.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                      color: badgeColor.withValues(alpha: 0.4)),
-                ),
-                child: Text(topic.level,
+              Expanded(
+                child: Text(topic.topicName,
                     style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
-                        color: badgeColor)),
+                        fontSize: 13, color: NotelColors.textPrimary)),
               ),
+              if (steps == 0)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: color.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(8),
+                    border:
+                        Border.all(color: color.withValues(alpha: 0.4)),
+                  ),
+                  child: Text(topic.level,
+                      style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                          color: color)),
+                )
+              else
+                Semantics(
+                  label: '${topic.topicName} ${topic.level}',
+                  child: Row(
+                    children: [
+                      for (var i = 1; i <= 3; i++) ...[
+                        if (i > 1) const SizedBox(width: 6),
+                        Container(
+                          width: 26,
+                          height: 7,
+                          decoration: BoxDecoration(
+                            // Unfilled steps keep a faint tint of the
+                            // marker's own colour: on the near-black
+                            // surface a grey track all but vanishes,
+                            // and then a Low meter reads as a bar
+                            // rather than as one step of three.
+                            color: i <= steps
+                                ? color
+                                : color.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
             ],
           ),
           const SizedBox(height: 4),
           Text(topic.reasoning,
               style: TextStyle(
-                  fontSize: 13, height: 1.4, color: NotelColors.textSecondary)),
+                  fontSize: 12,
+                  height: 1.4,
+                  color: NotelColors.textSecondary)),
         ],
       ),
     );
   }
 
   Widget _recentChip(String name) {
+    final result = _encyclopedia[name];
+    final color = result == null
+        ? NotelColors.textSecondary
+        : _levelColor(foodVerdict(result).level);
     return InkWell(
-      borderRadius: BorderRadius.circular(10),
+      borderRadius: BorderRadius.circular(999),
       onTap: _loading
           ? null
           : () {
@@ -835,15 +975,28 @@ class _FoodToolScreenState extends State<FoodToolScreen> {
           children: [
             Container(
               padding:
-                  const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        decoration: BoxDecoration(
-          color: NotelColors.surfaceHigh.withValues(alpha: 0.08),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: NotelColors.legacyDarkHairlineFaint),
-        ),
-              child: Text(_capitalize(name),
-                  style: TextStyle(
-                      fontSize: 12, color: NotelColors.textSecondary)),
+                  const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              decoration: BoxDecoration(
+                color: NotelColors.surfaceHigh.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: color.withValues(alpha: 0.3)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                        color: color, shape: BoxShape.circle),
+                  ),
+                  const SizedBox(width: 7),
+                  Text(_capitalize(name),
+                      style: TextStyle(
+                          fontSize: 12,
+                          color: NotelColors.textSecondary)),
+                ],
+              ),
             ),
           ],
         ),
