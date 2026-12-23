@@ -8,6 +8,7 @@ import 'package:tabs_lab/src/data/daily_score.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_data.dart' show HrSample;
 import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/heart_day_detail_store.dart';
 import 'package:tabs_lab/src/data/health_history_sync.dart';
 import 'package:tabs_lab/src/data/weather_api.dart';
 import 'package:tabs_lab/src/features/home/daily_score_screen.dart';
@@ -330,6 +331,36 @@ void main() {
 
       hc.gates[0].complete(const []);
       await _flush();
+    });
+  });
+
+  group('background door records the pass before its fill tail '
+      '(Dec 23, 2026)', () {
+    test(
+        'the heart-history fill runs after record-pass, so a worker killed '
+        'inside the fill has still recorded the pass', () async {
+      final store = _fakeStore(_FakeStore());
+      final sync = HealthHistorySync.withDeps(
+        hc: _NeverHc(),
+        store: store,
+        detailStore: HeartDayDetailStore.testInstance(),
+        readTimeoutOverride: const Duration(milliseconds: 20),
+      );
+
+      expect(await sync.captureInBackground(), isTrue);
+      expect(store.lastCaptureMs, isNotNull);
+
+      // Android stops the background worker at 10 minutes, and on a
+      // dense device the fill is where it dies. The fill used to be
+      // awaited in front of `record-pass`, so a killed worker recorded
+      // nothing and `markCaptured` never ran: the watch's score stayed
+      // withheld for want of a capture to vouch for it, and the next
+      // pass paid for all of it again. The last stage of a completed
+      // background pass is now the fill, which is only true when the
+      // pass recorded itself first.
+      final run = store.lastCaptureDiagnostics[captureRunDiagnosticsKey];
+      expect(run, isNotNull);
+      expect(run!.partialCode, 'tail-fill');
     });
   });
 
