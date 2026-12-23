@@ -46,3 +46,36 @@ duplicate retry, date-only/DST cases; test actual Tools entry, create/edit/delet
 and cold restart against synthetic staging. Never infer attendance from
 appointment dates, reminders, generated reports, notes or logs. No new
 permissions, external contacts, release, or server endpoint in this draft.
+
+## REST integration update
+
+Bound against server draft PR #182 contract blob d14c4cf. The signed-in
+Tools screen probes the actual verified owner grant route; unsupported,
+signed-out, unverified, or failed first discovery does not expose the tile.
+No endpoint fallback. Every REST call uses the established
+TabsBackend auth generation, with owner checks before and after requests.
+Account tombstone invalidates the in-memory repository and editor. No raw
+records are persisted on disk. The old snapshot is display-only after a failure.
+
+Pagination uses 200-row pages, verifies each page count and rejects duplicate
+IDs rather than presenting a silently partial list. The API's offset ordering
+is not a transactionally consistent snapshot when records change concurrently.
+Create retry keeps the same immutable draft and UUID while the editor remains
+open, including an unknown success response; no automatic new ID/queue. No
+durable offline write queue is implemented. Full-replacement PATCH and DELETE
+require the revision from the last live read. On conflict, reload.
+Provider/facility identity is optional, via the server-supported normalized
+private labels; no raw labels are retained in the list or used in aggregates.
+Because the original owner response withholds identity keys and PATCH replaces
+all fields, existing identity-bearing records are locked against edit until a
+server-preserve contract exists. Explicit delete remains available.
+
+Time requires a paired actual start/end plus IANA zone; missing stays null.
+DST gaps and ambiguous wall times are rejected instead of picking one.
+Duration-only (1–44640 minutes) and date-only entries are supported, explicit
+manual or backfill source, never inferred. Separate AI (MCP) opt-in confirms
+annual healthcare AND lab counts (not names/values/notes) and uses live server
+grant state; unknown never paints OFF, no optimistic revoke success.
+The existing app's Wrapped viewer only fetches generated deck payloads at
+/api/wrapped/:year. Server #182 alters the MCP preview totals reader, not
+generation, so there are no generated cards to defensibly consume here.

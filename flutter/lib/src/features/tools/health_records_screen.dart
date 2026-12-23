@@ -4,23 +4,21 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:tabs_lab/src/data/health_record_models.dart';
 import 'package:tabs_lab/src/data/health_records_repository.dart';
+import 'package:tabs_lab/src/data/uuid_v4.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
-/// Explicitly completed events only: a route entered from More tools.
-/// Never promotes Appointment Prep, reminders, old notes or Event Counters.
 class HealthRecordsScreen extends StatefulWidget {
   const HealthRecordsScreen({super.key, required this.repository});
   final HealthRecordsRepository repository;
-
   @override
   State<HealthRecordsScreen> createState() => _HealthRecordsScreenState();
 }
 
-class _HealthRecordsScreenState extends State<HealthRecordsScreen> {
+class _HealthRecordsScreenState extends State<HealthRecordsScreen>
+    with WidgetsBindingObserver {
   HealthRecordsSnapshot? _snapshot;
-  bool _loading = true;
-  bool _busy = false;
-  bool _unavailable = false;
+  ClinicalMcpGrant? _grant;
+  bool _loading = true, _busy = false, _unavailable = false;
   int _request = 0;
   HealthRecordsRepository get _repo => widget.repository;
   bool get _editable =>
@@ -33,19 +31,14 @@ class _HealthRecordsScreenState extends State<HealthRecordsScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _repo.addListener(_ownerChanged);
     unawaited(_refresh());
   }
 
   @override
-  void didUpdateWidget(covariant HealthRecordsScreen oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.repository, _repo)) {
-      oldWidget.repository.removeListener(_ownerChanged);
-      _repo.addListener(_ownerChanged);
-      _request++;
-      _snapshot = null;
-      _busy = false;
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted && !_busy) {
       unawaited(_refresh());
     }
   }
@@ -55,12 +48,11 @@ class _HealthRecordsScreenState extends State<HealthRecordsScreen> {
     setState(() {
       _request++;
       _snapshot = null;
+      _grant = null;
       _busy = false;
       _loading = false;
       _unavailable = true;
     });
-    // An invalidated account's open editor must lose its draft immediately.
-    // The editor itself listens to the same repository.
   }
 
   Future<void> _refresh() async {
@@ -73,23 +65,32 @@ class _HealthRecordsScreenState extends State<HealthRecordsScreen> {
     setState(() {
       _loading = true;
       _unavailable = false;
+      _grant = null;
     });
     bool current() =>
         mounted && identical(repo, _repo) && _request == request && repo.active;
     try {
-      final value = await repo.read();
-      if (current()) setState(() => _snapshot = value);
+      final rows = await repo.read();
+      if (current()) setState(() => _snapshot = rows);
     } catch (_) {
       if (current()) setState(() => _unavailable = true);
+    }
+    try {
+      final grant = await repo.readGrant();
+      if (current()) setState(() => _grant = grant);
+    } catch (_) {
+      // A missing/stale grant is unknown; never display a guessed OFF state.
     } finally {
       if (current()) setState(() => _loading = false);
     }
   }
 
-  Future<bool> _mutate(
-    Future<void> Function(HealthRecordsRepository) action,
-  ) async {
-    if (!_editable) return false;
+  Future<String?> _mutate(
+    Future<void> Function(HealthRecordsRepository) action, {
+    bool retry = false,
+  }) async {
+    if ((!_editable && !retry) || !_repo.active || _busy || _loading)
+      return 'stale';
     final repo = _repo;
     final request = ++_request;
     setState(() => _busy = true);
@@ -97,44 +98,43 @@ class _HealthRecordsScreenState extends State<HealthRecordsScreen> {
         mounted && identical(repo, _repo) && request == _request && repo.active;
     try {
       await action(repo);
-    } catch (_) {
-      if (current()) {
+    } on ClinicalEventException catch (e) {
+      if (current())
         setState(() {
           _unavailable = true;
           _busy = false;
         });
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Could not confirm the change. Refresh before trying again.',
-            ),
-          ),
-        );
-      }
-      return false;
+      return e.code;
+    } catch (_) {
+      if (current())
+        setState(() {
+          _unavailable = true;
+          _busy = false;
+        });
+      return 'unconfirmed';
     }
-    if (!current()) return false;
+    if (!current()) return 'stale';
     setState(() => _busy = false);
     await _refresh();
-    return mounted && identical(repo, _repo) && repo.active;
+    return mounted && identical(repo, _repo) && repo.active ? null : 'stale';
   }
 
   Future<void> _edit([HealthRecord? record]) async {
-    if (!_editable) return;
+    if (!_editable || (record != null && !record.canEdit)) return;
     final repo = _repo;
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => _HealthRecordEditor(
           repository: repo,
           existing: record,
-          onSave: (draft) async {
-            if (!mounted || !identical(repo, _repo) || !repo.active) {
-              return false;
-            }
+          onSave: (draft, retry) async {
+            if (!mounted || !identical(repo, _repo) || !repo.active)
+              return 'stale';
             return _mutate(
               (repo) => record == null
                   ? repo.create(draft)
-                  : repo.update(record.id, draft),
+                  : repo.update(record, draft),
+              retry: retry && record == null,
             );
           },
         ),
@@ -164,12 +164,75 @@ class _HealthRecordsScreenState extends State<HealthRecordsScreen> {
     );
     if (!mounted || !identical(repo, _repo) || !repo.active || yes != true)
       return;
-    await _mutate((repo) => repo.delete(record.id));
+    final code = await _mutate((repo) => repo.delete(record));
+    if (mounted && code != null && repo.active) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            code == 'conflict'
+                ? 'This changed elsewhere. Reload before editing.'
+                : 'Delete not confirmed. Refresh before trying again.',
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _changeGrant(bool enabled) async {
+    if (_loading || _busy || !_repo.active || _grant == null) return;
+    final repo = _repo;
+    if (enabled) {
+      final yes = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Allow yearly aggregate access?'),
+          content: const Text(
+            'Your own connected AI (MCP) can read annual healthcare and lab aggregate counts only. It never receives provider or facility names, lab test names, values or notes. You can turn this off anytime.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Allow counts'),
+            ),
+          ],
+        ),
+      );
+      if (yes != true || !mounted || !repo.active || !identical(repo, _repo))
+        return;
+    }
+    if (_loading || _busy || _grant == null || !repo.active) return;
+    setState(() {
+      _busy = true;
+      _grant = null;
+    });
+    try {
+      final grant = await repo.setGrant(enabled);
+      if (mounted && repo.active && identical(repo, _repo)) {
+        setState(() => _grant = grant);
+      }
+    } catch (_) {
+      if (mounted && repo.active) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Grant change not confirmed. Refresh to check current access.',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted && repo.active) setState(() => _busy = false);
+    }
   }
 
   @override
   void dispose() {
     _request++;
+    WidgetsBinding.instance.removeObserver(this);
     _repo.removeListener(_ownerChanged);
     super.dispose();
   }
@@ -177,10 +240,10 @@ class _HealthRecordsScreenState extends State<HealthRecordsScreen> {
   @override
   Widget build(BuildContext context) {
     final rows = _repo.active ? _snapshot?.records : null;
-    final offline =
-        _unavailable || _snapshot?.freshness == HealthRecordsFreshness.saved;
     final sorted = (rows?.toList() ?? <HealthRecord>[])
       ..sort((a, b) => b.event.localDate.compareTo(a.event.localDate));
+    final offline =
+        _unavailable || _snapshot?.freshness == HealthRecordsFreshness.saved;
     return Scaffold(
       backgroundColor: NotelColors.palette.background,
       appBar: AppBar(title: const Text('Health Records')),
@@ -194,8 +257,7 @@ class _HealthRecordsScreenState extends State<HealthRecordsScreen> {
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 112),
           children: [
             const Text(
-              'Track healthcare events you actually completed. '
-              'Appointments and reminders do not count automatically.',
+              'Track healthcare events you actually completed. Appointments and reminders do not count automatically.',
             ),
             const SizedBox(height: 12),
             if (_loading || _busy) const LinearProgressIndicator(),
@@ -223,24 +285,40 @@ class _HealthRecordsScreenState extends State<HealthRecordsScreen> {
                   subtitle: Text(
                     [
                       record.event.localDate,
-                      if (record.event.category != null) record.event.category!,
-                      if (record.event.minuteOfDay != null)
-                        TimeOfDay(
-                          hour: record.event.minuteOfDay! ~/ 60,
-                          minute: record.event.minuteOfDay! % 60,
-                        ).format(context),
-                      if (record.event.timezone != null) record.event.timezone!,
-                      if (record.event.durationMinutes != null)
-                        '${record.event.durationMinutes} min',
+                      if (record.event.modality != null)
+                        record.event.modality!.label,
+                      if (record.effectiveDurationMinutes != null)
+                        '${record.effectiveDurationMinutes} min',
+                      if (!record.canEdit)
+                        'Private identity retained · editing unavailable',
                     ].join(' · '),
                   ),
-                  onTap: _editable ? () => _edit(record) : null,
+                  onTap: _editable && record.canEdit
+                      ? () => _edit(record)
+                      : null,
                   trailing: IconButton(
                     tooltip: 'Delete record',
-                    onPressed: _editable ? () => _delete(record) : null,
                     icon: const Icon(Icons.delete_outline),
+                    onPressed: _editable ? () => _delete(record) : null,
                   ),
                 ),
+              ),
+            const SizedBox(height: 22),
+            const Text('AI connection settings'),
+            const Text(
+              'Grant your own AI (MCP) access to annual healthcare and lab aggregate counts. No names, lab values or notes. Turning off takes effect on the next MCP request.',
+            ),
+            if (_grant == null) ...[
+              const Text('Access status unavailable.'),
+              TextButton(
+                onPressed: _loading || _busy || !_repo.active ? null : _refresh,
+                child: const Text('Refresh access status'),
+              ),
+            ] else
+              SwitchListTile(
+                title: const Text('Share yearly counts with my AI'),
+                value: _grant!.enabled,
+                onChanged: _loading || _busy ? null : _changeGrant,
               ),
           ],
         ),
@@ -257,35 +335,49 @@ class _HealthRecordEditor extends StatefulWidget {
   });
   final HealthRecordsRepository repository;
   final HealthRecord? existing;
-  final Future<bool> Function(HealthRecordDraft) onSave;
+  final Future<String?> Function(HealthRecordDraft, bool) onSave;
   @override
   State<_HealthRecordEditor> createState() => _HealthRecordEditorState();
 }
 
 class _HealthRecordEditorState extends State<_HealthRecordEditor> {
   late HealthRecordKind _kind;
-  String? _category;
+  ImagingModality? _modality;
   DateTime? _date;
-  int? _minuteOfDay;
-  late final TextEditingController _duration;
-  late final TextEditingController _timezone;
-  bool _confirmed = false;
-  bool _saving = false;
-  bool _unconfirmedSave = false;
+  int? _start, _end;
+  bool _nextDay = false, _timingChanged = false, _confirmed = false;
+  bool _saving = false, _blocked = false;
+  late ClinicalSource _source;
+  late final String _clientId;
+  late final TextEditingController _duration, _timezone, _provider, _facility;
+  HealthRecordDraft? _frozen;
   String? _error;
+  bool get _formEnabled => !_saving && !_blocked && _frozen == null;
 
   @override
   void initState() {
     super.initState();
     final event = widget.existing?.event;
-    _kind = event?.kind ?? HealthRecordKind.visit;
-    _category = event?.category;
+    _kind = event?.kind ?? HealthRecordKind.officeVisit;
+    _modality = event?.modality;
+    _source = event?.source ?? ClinicalSource.manual;
+    _clientId = event?.clientEventId ?? generateUuidV4();
     _date = event == null ? null : HealthRecordDraft.parseDate(event.localDate);
-    _minuteOfDay = event?.minuteOfDay;
     _duration = TextEditingController(
       text: event?.durationMinutes?.toString() ?? '',
     );
     _timezone = TextEditingController(text: event?.timezone ?? '');
+    _provider = TextEditingController();
+    _facility = TextEditingController();
+    if (event?.startAt != null &&
+        event?.endAt != null &&
+        event?.timezone != null) {
+      final start = ClinicalTiming.local(event!.startAt!, event.timezone!);
+      final end = ClinicalTiming.local(event.endAt!, event.timezone!);
+      _start = start.hour * 60 + start.minute;
+      _end = end.hour * 60 + end.minute;
+      _nextDay = HealthRecordDraft.dateKey(end) != event.localDate;
+    }
     widget.repository.addListener(_invalidate);
   }
 
@@ -293,11 +385,16 @@ class _HealthRecordEditorState extends State<_HealthRecordEditor> {
     if (!mounted || widget.repository.active) return;
     _duration.clear();
     _timezone.clear();
+    _provider.clear();
+    _facility.clear();
     setState(() {
-      _category = null;
+      _modality = null;
       _date = null;
-      _minuteOfDay = null;
+      _start = null;
+      _end = null;
       _confirmed = false;
+      _frozen = null;
+      _blocked = true;
     });
   }
 
@@ -306,189 +403,290 @@ class _HealthRecordEditorState extends State<_HealthRecordEditor> {
     widget.repository.removeListener(_invalidate);
     _duration.dispose();
     _timezone.dispose();
+    _provider.dispose();
+    _facility.dispose();
     super.dispose();
   }
 
   Future<void> _pickDate() async {
     final now = DateTime.now();
+    final last = now.add(const Duration(days: 1));
     final picked = await showDatePicker(
       context: context,
       initialDate: _date ?? now,
       firstDate: DateTime(1900),
-      lastDate: now,
+      lastDate: last,
     );
     if (mounted && widget.repository.active && picked != null) {
-      setState(() => _date = picked);
+      setState(() {
+        _date = picked;
+        _timingChanged = true;
+      });
     }
   }
 
-  Future<void> _pickTime() async {
-    final selected = await showTimePicker(
+  Future<void> _pickTime(bool start) async {
+    final old = start ? _start : _end;
+    final picked = await showTimePicker(
       context: context,
-      initialTime: _minuteOfDay == null
+      initialTime: old == null
           ? const TimeOfDay(hour: 12, minute: 0)
-          : TimeOfDay(hour: _minuteOfDay! ~/ 60, minute: _minuteOfDay! % 60),
+          : TimeOfDay(hour: old ~/ 60, minute: old % 60),
     );
-    if (mounted && widget.repository.active && selected != null) {
-      setState(() => _minuteOfDay = selected.hour * 60 + selected.minute);
+    if (mounted && widget.repository.active && picked != null) {
+      setState(() {
+        if (start) {
+          _start = picked.hour * 60 + picked.minute;
+        } else {
+          _end = picked.hour * 60 + picked.minute;
+        }
+        _timingChanged = true;
+      });
     }
+  }
+
+  HealthRecordDraft _draft() {
+    final duration = _duration.text.trim();
+    if (duration.isNotEmpty && int.tryParse(duration) == null)
+      throw const FormatException('Enter whole minutes.');
+    if (_date == null) throw const FormatException('Choose actual date.');
+    final date = HealthRecordDraft.dateKey(_date!);
+    final zone = _timezone.text.trim();
+    DateTime? start, end;
+    final previous = widget.existing?.event;
+    if (!_timingChanged && previous != null) {
+      start = previous.startAt;
+      end = previous.endAt;
+    } else if (_start != null || _end != null) {
+      if (_start == null || _end == null || zone.isEmpty) {
+        throw const FormatException(
+          'Actual start and end require both times and an IANA zone.',
+        );
+      }
+      start = ClinicalTiming.wallInstant(date, _start!, zone);
+      final tomorrow = HealthRecordDraft.dateKey(
+        HealthRecordDraft.parseDate(date)!.add(const Duration(days: 1)),
+      );
+      end = ClinicalTiming.wallInstant(_nextDay ? tomorrow : date, _end!, zone);
+    }
+    return HealthRecordDraft.completed(
+      kind: _kind,
+      localDate: date,
+      confirmedCompleted: _confirmed,
+      clientEventId: _clientId,
+      modality: _modality,
+      timezone: zone.isEmpty ? null : zone,
+      startAt: start,
+      endAt: end,
+      durationMinutes: duration.isEmpty ? null : int.parse(duration),
+      source: _source,
+      providerLabel: _provider.text,
+      facilityLabel: _facility.text,
+    );
   }
 
   Future<void> _save() async {
-    if (!widget.repository.active || _saving || _unconfirmedSave) return;
+    if (!widget.repository.active || _saving || _blocked) return;
     try {
-      final duration = _duration.text.trim();
-      if (duration.isNotEmpty && int.tryParse(duration) == null) {
-        throw const FormatException('Enter a whole number of minutes.');
-      }
-      final zone = _timezone.text.trim();
-      final draft = HealthRecordDraft.completed(
-        kind: _kind,
-        localDate: _date == null ? '' : HealthRecordDraft.dateKey(_date!),
-        confirmedCompleted: _confirmed,
-        category: _category,
-        minuteOfDay: _minuteOfDay,
-        timezone: zone.isEmpty ? null : zone,
-        durationMinutes: duration.isEmpty ? null : int.parse(duration),
-      );
+      final retry = _frozen != null;
+      final draft = _frozen ?? _draft();
       setState(() {
         _saving = true;
         _error = null;
       });
-      final saved = await widget.onSave(draft);
+      final code = await widget.onSave(draft, retry);
       if (!mounted || !widget.repository.active) return;
-      if (saved) {
+      if (code == null) {
         Navigator.pop(context);
-      } else {
-        setState(() {
-          _saving = false;
-          _unconfirmedSave = true;
-          _error = 'Save not confirmed. Your draft is still here. Return to the list and refresh before trying again.';
-        });
+        return;
       }
-    } on FormatException catch (error) {
-      setState(() => _error = error.message);
+      setState(() {
+        _saving = false;
+        if (code == 'transport' && widget.existing == null) {
+          _frozen = draft;
+          _error = 'Save not confirmed. Retry sends the exact same event ID and details, so it cannot create a duplicate.';
+        } else {
+          _blocked = true;
+          _error = code == 'conflict'
+              ? 'This changed elsewhere. Return and reload.'
+              : 'Save not confirmed. Return and refresh before trying again.';
+        }
+      });
+    } on FormatException catch (e) {
+      if (mounted) setState(() => _error = e.message);
     }
   }
 
+  Widget _timeTile(String title, int? minute, bool start) => ListTile(
+    title: Text(title),
+    subtitle: Text(
+      minute == null
+          ? 'Not recorded'
+          : TimeOfDay(hour: minute ~/ 60, minute: minute % 60).format(context),
+    ),
+    onTap: _formEnabled ? () => _pickTime(start) : null,
+    trailing: minute == null
+        ? const Icon(Icons.schedule)
+        : IconButton(
+            tooltip: 'Clear time',
+            icon: const Icon(Icons.close),
+            onPressed: !_formEnabled
+                ? null
+                : () => setState(() {
+                    if (start) {
+                      _start = null;
+                    } else {
+                      _end = null;
+                    }
+                    _timingChanged = true;
+                  }),
+          ),
+  );
+
   @override
-  Widget build(BuildContext context) {
-    final active = widget.repository.active;
-    return Scaffold(
-      backgroundColor: NotelColors.palette.background,
-      appBar: AppBar(
-        title: Text(
-          widget.existing == null
-              ? 'Add completed event'
-              : 'Edit health record',
-        ),
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: NotelColors.palette.background,
+    appBar: AppBar(
+      title: Text(
+        widget.existing == null ? 'Add completed event' : 'Edit health record',
       ),
-      body: !active
-          ? const Center(child: Text('Session changed. Reopen Health Records.'))
-          : SafeArea(
-              child: ListView(
-                padding: const EdgeInsets.all(16),
-                children: [
-                  DropdownButtonFormField<HealthRecordKind>(
-                    initialValue: _kind,
-                    decoration: const InputDecoration(labelText: 'Event type'),
-                    items: [
-                      for (final kind in HealthRecordKind.values)
-                        DropdownMenuItem(value: kind, child: Text(kind.label)),
-                    ],
-                    onChanged: (kind) => setState(() {
-                      _kind = kind!;
-                      _category = null;
-                    }),
+    ),
+    body: !widget.repository.active
+        ? const Center(child: Text('Session changed. Reopen Health Records.'))
+        : SafeArea(
+            child: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                DropdownButtonFormField<HealthRecordKind>(
+                  initialValue: _kind,
+                  decoration: const InputDecoration(
+                    labelText: 'Completed event type',
                   ),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
-                    key: ValueKey(_kind),
-                    initialValue: _category ?? '',
+                  items: [
+                    for (final kind in HealthRecordKind.values)
+                      DropdownMenuItem(value: kind, child: Text(kind.label)),
+                  ],
+                  onChanged: !_formEnabled
+                      ? null
+                      : (kind) => setState(() {
+                          _kind = kind!;
+                          _modality = null;
+                        }),
+                ),
+                if (_kind == HealthRecordKind.imaging)
+                  DropdownButtonFormField<ImagingModality>(
+                    initialValue: _modality,
                     decoration: const InputDecoration(
-                      labelText: 'Category (optional)',
+                      labelText: 'Imaging modality (required)',
                     ),
                     items: [
-                      const DropdownMenuItem(
-                        value: '',
-                        child: Text('Not specified'),
-                      ),
-                      for (final category in _kind.categories)
+                      for (final modality in ImagingModality.values)
                         DropdownMenuItem(
-                          value: category,
-                          child: Text(category),
+                          value: modality,
+                          child: Text(modality.label),
                         ),
                     ],
-                    onChanged: (category) => setState(
-                      () => _category = category == '' ? null : category,
-                    ),
+                    onChanged: !_formEnabled
+                        ? null
+                        : (value) => setState(() => _modality = value),
                   ),
-                  ListTile(
-                    title: const Text('Date (required)'),
-                    subtitle: Text(
-                      _date == null
-                          ? 'Choose actual date'
-                          : HealthRecordDraft.dateKey(_date!),
-                    ),
-                    trailing: const Icon(Icons.calendar_today),
-                    onTap: _pickDate,
+                ListTile(
+                  title: const Text('Date (required)'),
+                  subtitle: Text(
+                    _date == null
+                        ? 'Choose actual date'
+                        : HealthRecordDraft.dateKey(_date!),
                   ),
-                  ListTile(
-                    title: const Text('Actual time (optional)'),
-                    subtitle: Text(
-                      _minuteOfDay == null
-                          ? 'Not recorded'
-                          : TimeOfDay(
-                              hour: _minuteOfDay! ~/ 60,
-                              minute: _minuteOfDay! % 60,
-                            ).format(context),
-                    ),
-                    onTap: _pickTime,
-                    trailing: _minuteOfDay == null
-                        ? const Icon(Icons.schedule)
-                        : IconButton(
-                            tooltip: 'Clear time',
-                            icon: const Icon(Icons.close),
-                            onPressed: () =>
-                                setState(() => _minuteOfDay = null),
-                          ),
+                  trailing: const Icon(Icons.calendar_today),
+                  onTap: _formEnabled ? _pickDate : null,
+                ),
+                CheckboxListTile(
+                  title: const Text('Backfilling an earlier completed event'),
+                  value: _source == ClinicalSource.backfill,
+                  onChanged: !_formEnabled
+                      ? null
+                      : (value) => setState(
+                          () => _source = value == true
+                              ? ClinicalSource.backfill
+                              : ClinicalSource.manual,
+                        ),
+                ),
+                TextField(
+                  controller: _timezone,
+                  maxLength: 64,
+                  enabled: _formEnabled,
+                  decoration: const InputDecoration(
+                    labelText: 'Time zone (optional)',
+                    hintText: 'Example: America/Chicago',
+                  ),
+                  onChanged: (_) => _timingChanged = true,
+                ),
+                _timeTile('Actual start time (optional)', _start, true),
+                _timeTile('Actual end time (optional)', _end, false),
+                CheckboxListTile(
+                  title: const Text('Ended the following day'),
+                  value: _nextDay,
+                  onChanged: !_formEnabled
+                      ? null
+                      : (value) => setState(() {
+                          _nextDay = value == true;
+                          _timingChanged = true;
+                        }),
+                ),
+                TextField(
+                  controller: _duration,
+                  enabled: _formEnabled,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  maxLength: 5,
+                  decoration: const InputDecoration(
+                    labelText: 'Actual duration, minutes (optional)',
+                  ),
+                ),
+                if (widget.existing == null) ...[
+                  const Text(
+                    'Optional private labels help count distinct care providers and facilities. Names are not shared with AI. Use the same spelling for the same identity. Records with labels cannot be edited until identity-preserving edits are supported.',
                   ),
                   TextField(
-                    controller: _timezone,
-                    maxLength: 80,
+                    controller: _provider,
+                    maxLength: 120,
+                    enabled: _formEnabled,
                     decoration: const InputDecoration(
-                      labelText: 'Time zone (optional)',
-                      hintText: 'Example: America/Chicago',
+                      labelText: 'Provider label (optional)',
                     ),
                   ),
                   TextField(
-                    controller: _duration,
-                    keyboardType: TextInputType.number,
-                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                    maxLength: 6,
+                    controller: _facility,
+                    maxLength: 120,
+                    enabled: _formEnabled,
                     decoration: const InputDecoration(
-                      labelText: 'Actual duration, minutes (optional)',
+                      labelText: 'Facility label (optional)',
                     ),
-                  ),
-                  CheckboxListTile(
-                    title: const Text('This event actually took place'),
-                    value: _confirmed,
-                    onChanged: (value) =>
-                        setState(() => _confirmed = value == true),
-                  ),
-                  if (_error != null)
-                    Text(
-                      _error!,
-                      style: TextStyle(color: NotelColors.palette.error),
-                    ),
-                  if (_saving) const LinearProgressIndicator(),
-                  FilledButton(
-                    onPressed: _saving || _unconfirmedSave ? null : _save,
-                    child: const Text('Save completed event'),
                   ),
                 ],
-              ),
+                CheckboxListTile(
+                  title: const Text('This event actually took place'),
+                  value: _confirmed,
+                  onChanged: !_formEnabled
+                      ? null
+                      : (value) => setState(() => _confirmed = value == true),
+                ),
+                if (_error != null)
+                  Text(
+                    _error!,
+                    style: TextStyle(color: NotelColors.palette.error),
+                  ),
+                if (_saving) const LinearProgressIndicator(),
+                FilledButton(
+                  onPressed: _saving || _blocked ? null : _save,
+                  child: Text(
+                    _frozen != null
+                        ? 'Retry same event'
+                        : 'Save completed event',
+                  ),
+                ),
+              ],
             ),
-    );
-  }
+          ),
+  );
 }

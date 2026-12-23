@@ -22,6 +22,12 @@ class PatternsCacheSession {
   static const _key = 'patterns_cache_session_v1';
   static const _storage = FlutterSecureStorage();
 
+  /// Foreground account-bound surfaces must drop their painted records as
+  /// soon as this engine tombstones credentials. All requests also check
+  /// the persisted generation (including changes from other engines).
+  static final authChanges = ValueNotifier<int>(0);
+  static void _notifyAuthChange() => authChanges.value++;
+
   @visibleForTesting
   static File? debugLockFile;
 
@@ -210,6 +216,7 @@ class PatternsCacheSession {
           final departing = saved?.generation ?? 0;
           // Allocate the new generation only when its credentials are ready.
           await _save((generation: departing, owner: null));
+          _notifyAuthChange();
           if (previous != owner) await _wipe();
           await saveAuth();
           await _save((generation: departing + 1, owner: owner));
@@ -256,7 +263,10 @@ class PatternsCacheSession {
         // Tombstone this generation in place. A retry can finish its cleanup,
         // while the next activation always allocates a higher generation.
         final tombstone = (generation: departing, owner: null);
-        if (saved != tombstone) await _save(tombstone);
+        if (saved != tombstone) {
+          await _save(tombstone);
+          _notifyAuthChange();
+        }
         final deletes = [...clearAuth, ..._cacheDeletes.values];
         await Future.wait(deletes.map((delete) async {
           if (await _load() != tombstone) {

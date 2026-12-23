@@ -4273,6 +4273,57 @@ class TabsBackend {
     return (status: response.statusCode, body: decoded);
   }
 
+  /// Clinical records transport: fixed own-account route family only.
+  /// JSON DELETE must carry the same revision body as PATCH.
+  Future<({int status, Map<String, dynamic>? body})?> clinicalEventsJsonRequest(
+    String method,
+    String path, {
+    required int generation,
+    Map<String, dynamic>? body,
+  }) async {
+    if (!const {'GET', 'POST', 'PATCH', 'PUT', 'DELETE'}.contains(method) ||
+        !(path == '/api/clinical-events' ||
+          path.startsWith('/api/clinical-events/') ||
+          path.startsWith('/api/clinical-events?'))) {
+      throw ArgumentError('Invalid clinical request');
+    }
+    final uri = Uri.parse('$_baseUrl$path');
+    final encoded = body == null ? null : jsonEncode(body);
+    final response = await _sendAuthed((token) {
+      final headers = <String, String>{
+        'Authorization': 'Bearer $token',
+        if (encoded != null) 'Content-Type': 'application/json',
+      };
+      return switch (method) {
+        'POST' => _client.post(uri, headers: headers, body: encoded),
+        'PATCH' => _client.patch(uri, headers: headers, body: encoded),
+        'PUT' => _client.put(uri, headers: headers, body: encoded),
+        'DELETE' => _client.delete(uri, headers: headers, body: encoded),
+        _ => _client.get(uri, headers: headers),
+      };
+    }, expectedGeneration: generation);
+    if (response == null) return null;
+    Map<String, dynamic>? decoded;
+    try {
+      final d = jsonDecode(response.body);
+      if (d is Map<String, dynamic>) decoded = d;
+    } catch (_) {}
+    return (status: response.statusCode, body: decoded);
+  }
+
+  /// A local explicit unverified flag refuses dispatch; the actual server
+  /// route also requires verified email and is the capability authority.
+  Future<({String owner, int generation})?> captureClinicalSession() =>
+      _sessionStore.withCredentials((generation) async {
+        if (generation == null || !_matchesExpectedGeneration(generation) ||
+            await _sessionStore.readEmailVerified() == false) return null;
+        final token = await _sessionStore.readToken();
+        final owner = (await _sessionStore.readEmail())?.trim().toLowerCase();
+        if (token == null || token.trim().isEmpty || owner == null ||
+            owner.isEmpty) return null;
+        return (owner: owner, generation: generation);
+      });
+
   static int? _asInt(dynamic v) {
     if (v is num) return v.toInt();
     if (v is String) return int.tryParse(v);
