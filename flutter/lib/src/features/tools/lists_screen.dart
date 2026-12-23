@@ -62,8 +62,7 @@ List<UserListModel> visibleUserLists(List<UserListModel> lists) =>
 
 /// Parses user-list rows fail-soft: a row that throws is skipped
 /// instead of killing the whole list. Never throws.
-List<UserListModel> parseUserListModels(
-    List<Map<String, dynamic>> rows) {
+List<UserListModel> parseUserListModels(List<Map<String, dynamic>> rows) {
   final out = <UserListModel>[];
   for (final row in rows) {
     try {
@@ -122,13 +121,15 @@ List<UserListModel> visibleListsFromRaw(List<dynamic> rows) {
   for (final row in rows) {
     final name = userListRowName(row);
     if (name == null || name == notesPseudoListName) continue;
-    models.add(UserListModel(
-      name: name,
-      items: [
-        for (final item in userListRowRawItems(row))
-          if (item != null && '$item'.trim().isNotEmpty) '$item'.trim(),
-      ],
-    ));
+    models.add(
+      UserListModel(
+        name: name,
+        items: [
+          for (final item in userListRowRawItems(row))
+            if (item != null && '$item'.trim().isNotEmpty) '$item'.trim(),
+        ],
+      ),
+    );
   }
   return models;
 }
@@ -159,8 +160,7 @@ dynamic _rowWithItems(dynamic row, List<dynamic> items) {
   return <String, dynamic>{'name': userListRowName(row) ?? '', 'items': items};
 }
 
-List<dynamic> _spliceRow(
-    List<dynamic> rows, int rawIndex, dynamic newRow) {
+List<dynamic> _spliceRow(List<dynamic> rows, int rawIndex, dynamic newRow) {
   final out = List<dynamic>.of(rows);
   out[rawIndex] = newRow;
   return out;
@@ -183,7 +183,10 @@ List<dynamic>? userListsWithNewList(List<dynamic> rows, String name) {
 /// name wins; anything else (gone or ambiguous) returns null so the
 /// caller aborts instead of touching the wrong list.
 int? _resolveListRow(
-    List<dynamic> rows, int visibleIndex, String expectedName) {
+  List<dynamic> rows,
+  int visibleIndex,
+  String expectedName,
+) {
   final atIndex = rawIndexForVisibleList(rows, visibleIndex);
   if (atIndex != null && userListRowName(rows[atIndex]) == expectedName) {
     return atIndex;
@@ -191,9 +194,7 @@ int? _resolveListRow(
   final matches = <int>[];
   for (var i = 0; i < rows.length; i++) {
     final name = userListRowName(rows[i]);
-    if (name != null &&
-        name != notesPseudoListName &&
-        name == expectedName) {
+    if (name != null && name != notesPseudoListName && name == expectedName) {
       matches.add(i);
     }
   }
@@ -204,7 +205,10 @@ int? _resolveListRow(
 /// `deleteList`). Null when the list cannot be identified with
 /// certainty in the freshest rows.
 List<dynamic>? userListsWithoutList(
-    List<dynamic> rows, int visibleIndex, String expectedName) {
+  List<dynamic> rows,
+  int visibleIndex,
+  String expectedName,
+) {
   final rawIndex = _resolveListRow(rows, visibleIndex, expectedName);
   if (rawIndex == null) return null;
   return List<dynamic>.of(rows)..removeAt(rawIndex);
@@ -212,8 +216,12 @@ List<dynamic>? userListsWithoutList(
 
 /// Splice: append [text] to the visible list at [visibleIndex]
 /// (native `addItem`). Null on blank text or an unresolvable list.
-List<dynamic>? userListsWithAddedItem(List<dynamic> rows, int visibleIndex,
-    String expectedName, String text) {
+List<dynamic>? userListsWithAddedItem(
+  List<dynamic> rows,
+  int visibleIndex,
+  String expectedName,
+  String text,
+) {
   final trimmed = text.trim();
   if (trimmed.isEmpty) return null;
   final rawIndex = _resolveListRow(rows, visibleIndex, expectedName);
@@ -243,9 +251,14 @@ int? _locateItem(List<dynamic> items, int itemIndex, String expectedText) {
 /// Splice: replace one item's text (native `editItem`). Null when
 /// the new text is blank or the target item cannot be identified
 /// with certainty.
-List<dynamic>? userListsWithEditedItem(List<dynamic> rows, int visibleIndex,
-    String expectedName, int itemIndex, String expectedText,
-    String newText) {
+List<dynamic>? userListsWithEditedItem(
+  List<dynamic> rows,
+  int visibleIndex,
+  String expectedName,
+  int itemIndex,
+  String expectedText,
+  String newText,
+) {
   final trimmed = newText.trim();
   if (trimmed.isEmpty) return null;
   final rawIndex = _resolveListRow(rows, visibleIndex, expectedName);
@@ -259,8 +272,13 @@ List<dynamic>? userListsWithEditedItem(List<dynamic> rows, int visibleIndex,
 
 /// Splice: remove one item (native `deleteItem`). Null when the
 /// target item cannot be identified with certainty.
-List<dynamic>? userListsWithoutItem(List<dynamic> rows, int visibleIndex,
-    String expectedName, int itemIndex, String expectedText) {
+List<dynamic>? userListsWithoutItem(
+  List<dynamic> rows,
+  int visibleIndex,
+  String expectedName,
+  int itemIndex,
+  String expectedText,
+) {
   final rawIndex = _resolveListRow(rows, visibleIndex, expectedName);
   if (rawIndex == null) return null;
   final items = userListRowRawItems(rows[rawIndex]);
@@ -290,23 +308,37 @@ class _ListsScreenState extends State<ListsScreen> {
   bool _loading = true;
   bool _fetching = false;
   bool _readOnly = false;
-  bool get _canWrite => !_writing && !_readOnly && !_loading && !_failed && !_loadFailed;
+  bool get _canWrite =>
+      !_writing && !_readOnly && !_loading && !_failed && !_loadFailed;
   bool _failed = false;
   bool _loadFailed = false; // profile itself was null (auth/network)
   ToolProfileRead? _liveRead;
   bool _writing = false;
   List<dynamic> _rows = const [];
   final Set<int> _expanded = {};
+  final TextEditingController _searchController = TextEditingController();
+  String _query = '';
   // (listIndex, itemIndex) currently in inline-edit mode, if any.
   (int, int)? _editing;
 
   List<UserListModel> get _lists => visibleListsFromRaw(_rows);
+
+  /// The floating "New list" button only earns its place once there
+  /// are lists to scroll past; every other state keeps the app-bar +.
+  bool get _showsNewListButton =>
+      !_loading && !_failed && !_loadFailed && _lists.isNotEmpty;
 
   @override
   void initState() {
     super.initState();
     _backend = widget.backend ?? TabsBackend();
     _load();
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -318,9 +350,11 @@ class _ListsScreenState extends State<ListsScreen> {
       _failed = false;
       _loadFailed = false;
       _liveRead = null;
-        _rows = const [];
-        _expanded.clear();
-        _editing = null;
+      _rows = const [];
+      _expanded.clear();
+      _editing = null;
+      _searchController.clear();
+      _query = '';
     });
     void show(Object? value, {required bool cached}) {
       setState(() {
@@ -338,7 +372,8 @@ class _ListsScreenState extends State<ListsScreen> {
       read = await ToolProfileRead.start(_backend, snapshot: widget.snapshot);
       if (!mounted) return;
       final saved = read.cached;
-      if (ToolProfileRead.hasSavedList(saved, 'userLists') && await read.isCurrent) {
+      if (ToolProfileRead.hasSavedList(saved, 'userLists') &&
+          await read.isCurrent) {
         if (!mounted) return;
         show(saved!['userLists'], cached: true);
       }
@@ -347,31 +382,31 @@ class _ListsScreenState extends State<ListsScreen> {
       if (!mounted) return;
       if (!current) {
         setState(() {
-        _rows = const [];
-        _expanded.clear();
-        _editing = null;
+          _rows = const [];
+          _expanded.clear();
+          _editing = null;
           _readOnly = false;
           _loading = false;
           _loadFailed = true;
         });
         return;
       }
-      if (profile == null || !profile.containsKey('userLists') ||
+      if (profile == null ||
+          !profile.containsKey('userLists') ||
           decodeConfirmedUserLists(profile['userLists']) == null) {
         throw StateError('Profile unavailable');
       }
 
       _liveRead = read;
       show(profile['userLists'], cached: false);
-
     } catch (_) {
       final current = read == null ? false : await read.isCurrent;
       if (!mounted) return;
       setState(() {
         if (!current) {
-        _rows = const [];
-        _expanded.clear();
-        _editing = null;
+          _rows = const [];
+          _expanded.clear();
+          _editing = null;
           _readOnly = false;
         }
         _loading = false;
@@ -384,10 +419,14 @@ class _ListsScreenState extends State<ListsScreen> {
 
   void _showSaveError() {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
         duration: kAppSnackBarDuration,
         content: Text(
-            'Could not save that change. Check your connection and try again.')));
+          'Could not save that change. Check your connection and try again.',
+        ),
+      ),
+    );
   }
 
   /// Identity-safe write: re-pull the freshest blob, splice the
@@ -414,7 +453,8 @@ class _ListsScreenState extends State<ListsScreen> {
         return;
       }
       final fresh = profile == null || !profile.containsKey('userLists')
-          ? null : decodeConfirmedUserLists(profile['userLists']);
+          ? null
+          : decodeConfirmedUserLists(profile['userLists']);
       if (fresh == null) {
         _showSaveError();
         await _load();
@@ -440,8 +480,9 @@ class _ListsScreenState extends State<ListsScreen> {
         if (mounted) await _load();
         return;
       }
-      final ok = session == null ? await write() :
-          await TabsBackend.forSession(session.generation, write);
+      final ok = session == null
+          ? await write()
+          : await TabsBackend.forSession(session.generation, write);
       if (!mounted || !await read.isCurrent) {
         if (mounted) await _load();
         return;
@@ -480,10 +521,13 @@ class _ListsScreenState extends State<ListsScreen> {
       context: context,
       builder: (dialogContext) => AlertDialog(
         backgroundColor: NotelColors.surface,
-        title: Text('Delete "${list.name}"?',
-            style: TextStyle(
-                color: NotelColors.textPrimary,
-                fontWeight: FontWeight.bold)),
+        title: Text(
+          'Delete "${list.name}"?',
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
         content: Text(
           'This will permanently delete the list and all its items.',
           style: TextStyle(color: NotelColors.textSecondary, fontSize: 14),
@@ -491,21 +535,21 @@ class _ListsScreenState extends State<ListsScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: Text('Cancel',
-                style: TextStyle(color: NotelColors.textSecondary)),
+            child: Text(
+              'Cancel',
+              style: TextStyle(color: NotelColors.textSecondary),
+            ),
           ),
           FilledButton(
             onPressed: () => Navigator.of(dialogContext).pop(true),
-            style:
-                FilledButton.styleFrom(backgroundColor: NotelColors.error),
+            style: FilledButton.styleFrom(backgroundColor: NotelColors.error),
             child: const Text('Delete'),
           ),
         ],
       ),
     );
     if (confirmed != true || !mounted) return;
-    await _mutate(
-        (fresh) => userListsWithoutList(fresh, index, list.name));
+    await _mutate((fresh) => userListsWithoutList(fresh, index, list.name));
   }
 
   @override
@@ -532,18 +576,38 @@ class _ListsScreenState extends State<ListsScreen> {
           ),
         ),
         actions: [
-          IconButton(
-            icon: Icon(Icons.add,
-                color: NotelColors.textPrimary, semanticLabel: 'New List'),
-            onPressed: !_canWrite ? null : _showNewListDialog,
-          ),
+          // The + only carries the action while the New list button
+          // is away (loading, failure, empty).
+          if (!_showsNewListButton)
+            IconButton(
+              icon: Icon(
+                Icons.add,
+                color: NotelColors.textPrimary,
+                semanticLabel: 'New List',
+              ),
+              onPressed: !_canWrite ? null : _showNewListDialog,
+            ),
         ],
       ),
+      floatingActionButton: !_showsNewListButton
+          ? null
+          : FloatingActionButton.extended(
+              onPressed: !_canWrite ? null : _showNewListDialog,
+              backgroundColor: NotelColors.primary,
+              foregroundColor: Colors.white,
+              icon: const Icon(Icons.add, size: 20),
+              label: const Text(
+                'New list',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
       body: _readOnly
-          ? Column(children: [
-              SavedToolBanner(refreshing: _fetching, onRetry: () => _load()),
-              Expanded(child: _buildBody()),
-            ])
+          ? Column(
+              children: [
+                SavedToolBanner(refreshing: _fetching, onRetry: () => _load()),
+                Expanded(child: _buildBody()),
+              ],
+            )
           : _buildBody(),
     );
   }
@@ -599,7 +663,8 @@ class _ListsScreenState extends State<ListsScreen> {
             FilledButton.icon(
               onPressed: !_canWrite ? null : _showNewListDialog,
               style: FilledButton.styleFrom(
-                  backgroundColor: NotelColors.primary),
+                backgroundColor: NotelColors.primary,
+              ),
               icon: const Icon(Icons.add, size: 18),
               label: const Text('New List'),
             ),
@@ -607,11 +672,40 @@ class _ListsScreenState extends State<ListsScreen> {
         ),
       );
     }
+    final query = _query.trim().toLowerCase();
+    final shown = <(int, UserListModel)>[
+      for (var i = 0; i < lists.length; i++)
+        if (query.isEmpty || _matches(lists[i], query)) (i, lists[i]),
+    ];
+    final searchable = lists.length >= _searchThreshold;
+    if (shown.isEmpty) {
+      return Column(
+        children: [
+          _searchField(),
+          Expanded(
+            child: Center(
+              child: Text(
+                'No lists or items match "${_query.trim()}"',
+                style: TextStyle(
+                  color: NotelColors.textSecondary,
+                  fontSize: 14,
+                ),
+                textAlign: TextAlign.center,
+              ),
+            ),
+          ),
+        ],
+      );
+    }
     return ListView.separated(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
-      itemCount: lists.length,
+      padding: EdgeInsets.fromLTRB(16, searchable ? 0 : 8, 16, 110),
+      itemCount: shown.length + (searchable ? 1 : 0),
       separatorBuilder: (_, _) => const SizedBox(height: 10),
-      itemBuilder: (context, i) => _listCard(lists[i], i),
+      itemBuilder: (context, i) {
+        if (searchable && i == 0) return _searchField();
+        final entry = shown[i - (searchable ? 1 : 0)];
+        return _listCard(entry.$2, entry.$1, highlight: query);
+      },
     );
   }
 
@@ -646,7 +740,8 @@ class _ListsScreenState extends State<ListsScreen> {
             FilledButton(
               onPressed: _load,
               style: FilledButton.styleFrom(
-                  backgroundColor: NotelColors.primary),
+                backgroundColor: NotelColors.primary,
+              ),
               child: const Text('Try again'),
             ),
           ],
@@ -655,23 +750,105 @@ class _ListsScreenState extends State<ListsScreen> {
     );
   }
 
-  Widget _listCard(UserListModel list, int index) {
+  /// Search shows up only once there are enough lists for it to
+  /// earn its place.
+  static const int _searchThreshold = 5;
+
+  bool _matches(UserListModel list, String query) {
+    if (list.name.toLowerCase().contains(query)) return true;
+    for (final item in list.items) {
+      if (item.toLowerCase().contains(query)) return true;
+    }
+    return false;
+  }
+
+  Widget _searchField() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(0, 8, 0, 2),
+      child: TextField(
+        controller: _searchController,
+        style: TextStyle(color: NotelColors.textPrimary, fontSize: 14),
+        onChanged: (v) => setState(() {
+          _query = v;
+          final q = v.trim().toLowerCase();
+          if (q.isEmpty) return;
+          // Open whatever matched, so the hit is on screen.
+          final lists = _lists;
+          for (var i = 0; i < lists.length; i++) {
+            if (_matches(lists[i], q)) _expanded.add(i);
+          }
+        }),
+        decoration: InputDecoration(
+          isDense: true,
+          hintText: 'Search lists and items',
+          hintStyle: TextStyle(color: NotelColors.textSecondary, fontSize: 14),
+          prefixIcon: Icon(
+            Icons.search,
+            size: 20,
+            color: NotelColors.textSecondary,
+          ),
+          suffixIcon: _query.isEmpty
+              ? null
+              : IconButton(
+                  icon: Icon(
+                    Icons.clear,
+                    size: 18,
+                    color: NotelColors.textSecondary,
+                    semanticLabel: 'Clear search',
+                  ),
+                  onPressed: () {
+                    _searchController.clear();
+                    setState(() => _query = '');
+                  },
+                ),
+          filled: true,
+          fillColor: NotelColors.surfaceHigh.withValues(alpha: 0.10),
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 14,
+            vertical: 12,
+          ),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(14),
+            borderSide: BorderSide(
+              color: NotelColors.surfaceHigh.withValues(alpha: 0.2),
+            ),
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(14),
+            borderSide: BorderSide(
+              color: NotelColors.surfaceHigh.withValues(alpha: 0.2),
+            ),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(14),
+            borderSide: BorderSide(
+              color: NotelColors.primary.withValues(alpha: 0.6),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _listCard(UserListModel list, int index, {String highlight = ''}) {
     final expanded = _expanded.contains(index);
     final count = list.items.length;
     return Container(
+      clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(20),
-        color: NotelColors.surfaceHigh.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(18),
+        color: expanded
+            ? NotelColors.primary.withValues(alpha: 0.06)
+            : NotelColors.surfaceHigh.withValues(alpha: 0.12),
         border: Border.all(
           color: expanded
-              ? NotelColors.primary.withValues(alpha: 0.3)
+              ? NotelColors.primary.withValues(alpha: 0.45)
               : NotelColors.primary.withValues(alpha: 0.18),
         ),
       ),
       child: Column(
         children: [
           InkWell(
-            borderRadius: BorderRadius.circular(20),
             onTap: () => setState(() {
               if (expanded) {
                 _expanded.remove(index);
@@ -680,12 +857,23 @@ class _ListsScreenState extends State<ListsScreen> {
               }
             }),
             child: Padding(
-              padding: const EdgeInsets.symmetric(
-                  horizontal: 16, vertical: 14),
+              padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
               child: Row(
                 children: [
-                  const Text('📋', style: TextStyle(fontSize: 20)),
-                  const SizedBox(width: 10),
+                  Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(12),
+                      color: NotelColors.primary.withValues(alpha: 0.14),
+                    ),
+                    child: Icon(
+                      listIconFor(list.name),
+                      size: 20,
+                      color: NotelColors.primaryText,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -694,36 +882,54 @@ class _ListsScreenState extends State<ListsScreen> {
                           list.name,
                           style: TextStyle(
                             color: NotelColors.textPrimary,
-                            fontSize: 15,
+                            fontSize: 15.5,
                             fontWeight: FontWeight.bold,
+                            letterSpacing: -0.1,
                           ),
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          count == 0
-                              ? 'No items yet'
-                              : '$count item${count == 1 ? '' : 's'}',
-                          style: TextStyle(
-                            color: expanded
-                                ? NotelColors.primary
-                                : NotelColors.textSecondary,
-                            fontSize: 12,
-                            fontWeight: expanded
-                                ? FontWeight.w600
-                                : FontWeight.normal,
+                        if (count == 0) ...[
+                          const SizedBox(height: 3),
+                          Text(
+                            'No items yet',
+                            style: TextStyle(
+                              color: NotelColors.textSecondary,
+                              fontSize: 12.5,
+                            ),
                           ),
-                        ),
+                        ],
                       ],
                     ),
                   ),
+                  const SizedBox(width: 8),
+                  if (count > 0)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(10),
+                        color: NotelColors.primary.withValues(alpha: 0.14),
+                      ),
+                      child: Text(
+                        '$count',
+                        style: TextStyle(
+                          color: NotelColors.primaryText,
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
                   if (expanded)
                     IconButton(
-                      icon: Icon(Icons.delete_outline,
-                          color: NotelColors.error.withValues(alpha: 0.7),
-                          size: 20,
-                          semanticLabel: 'Delete list'),
+                      icon: Icon(
+                        Icons.delete_outline,
+                        color: NotelColors.error.withValues(alpha: 0.7),
+                        size: 20,
+                        semanticLabel: 'Delete list',
+                      ),
                       onPressed: !_canWrite
                           ? null
                           : () => _confirmDeleteList(index, list),
@@ -737,14 +943,41 @@ class _ListsScreenState extends State<ListsScreen> {
             ),
           ),
           if (expanded) ...[
-            Divider(
-              height: 1,
-              color: NotelColors.legacyDarkDivider,
-              indent: 16,
-              endIndent: 16,
-            ),
+            Divider(height: 1, color: NotelColors.legacyDarkDivider),
+            if (count == 0)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    'This list is empty',
+                    style: TextStyle(
+                      color: NotelColors.textSecondary,
+                      fontSize: 13,
+                    ),
+                  ),
+                ),
+              )
+            else
+              Column(
+                children: [
+                  for (
+                    var itemIndex = 0;
+                    itemIndex < list.items.length;
+                    itemIndex++
+                  )
+                    _itemRow(
+                      list,
+                      index,
+                      itemIndex,
+                      first: itemIndex == 0,
+                      highlight: highlight,
+                    ),
+                ],
+              ),
+            Divider(height: 1, color: NotelColors.legacyDarkDivider),
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 4),
               child: _AddItemField(
                 enabled: _canWrite,
                 onAdd: (text) => _mutate(
@@ -754,107 +987,89 @@ class _ListsScreenState extends State<ListsScreen> {
                 ),
               ),
             ),
-            if (count == 0)
-              Padding(
-                padding: EdgeInsets.all(16),
-                child: Text(
-                  'This list is empty',
-                  style: TextStyle(
-                    color: NotelColors.textSecondary,
-                    fontSize: 13,
-                  ),
-                ),
-              )
-            else
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                child: Column(
-                  children: [
-                    for (var itemIndex = 0;
-                        itemIndex < list.items.length;
-                        itemIndex++)
-                      _itemRow(list, index, itemIndex),
-                  ],
-                ),
-              ),
           ],
         ],
       ),
     );
   }
 
-  Widget _itemRow(UserListModel list, int listIndex, int itemIndex) {
+  Widget _itemRow(
+    UserListModel list,
+    int listIndex,
+    int itemIndex, {
+    bool first = false,
+    String highlight = '',
+  }) {
     final text = list.items[itemIndex];
     if (_editing == (listIndex, itemIndex)) {
       return Padding(
-        padding: const EdgeInsets.only(top: 8),
+        padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
         child: _EditItemField(
           initial: text,
           onSave: (newText) => _mutate(
             (fresh) => userListsWithEditedItem(
-                fresh, listIndex, list.name, itemIndex, text, newText),
+              fresh,
+              listIndex,
+              list.name,
+              itemIndex,
+              text,
+              newText,
+            ),
             expandIndex: listIndex,
           ),
           onCancel: () => setState(() => _editing = null),
         ),
       );
     }
-    return Container(
-      margin: const EdgeInsets.only(top: 8),
+    return DecoratedBox(
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(14),
-        color: NotelColors.surfaceHigh.withValues(alpha: 0.08),
-        border: Border.all(
-          color: NotelColors.legacyDarkHairlineFaint,
-        ),
+        border: first
+            ? null
+            : Border(
+                top: BorderSide(color: NotelColors.legacyDarkHairlineFaint),
+              ),
       ),
       child: InkWell(
-        borderRadius: BorderRadius.circular(14),
         onTap: !_canWrite
             ? null
             : () => setState(() => _editing = (listIndex, itemIndex)),
         child: Padding(
-          padding:
-              const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          padding: const EdgeInsets.fromLTRB(16, 9, 8, 9),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Container(
-                width: 7,
-                height: 7,
-                margin: const EdgeInsets.only(top: 6),
+                width: 6,
+                height: 6,
+                margin: const EdgeInsets.only(top: 7),
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: NotelColors.primary.withValues(alpha: 0.6),
+                  color: NotelColors.primary.withValues(alpha: 0.75),
                 ),
               ),
               const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  text,
-                  style: TextStyle(
-                    color: NotelColors.textPrimary,
-                    fontSize: 14,
-                    height: 20 / 14,
-                  ),
-                ),
-              ),
+              Expanded(child: _highlighted(text, highlight)),
               IconButton(
-                icon: Icon(Icons.close,
-                    size: 14,
-                    color:
-                        NotelColors.textSecondary.withValues(alpha: 0.4),
-                    semanticLabel: 'Delete item'),
-                constraints:
-                    const BoxConstraints(minWidth: 28, minHeight: 28),
+                icon: Icon(
+                  Icons.close,
+                  size: 14,
+                  color: NotelColors.textSecondary.withValues(alpha: 0.4),
+                  semanticLabel: 'Delete item',
+                ),
+                constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
                 padding: EdgeInsets.zero,
                 onPressed: !_canWrite
                     ? null
                     : () => _mutate(
-                          (fresh) => userListsWithoutItem(
-                              fresh, listIndex, list.name, itemIndex, text),
-                          expandIndex: listIndex,
+                        (fresh) => userListsWithoutItem(
+                          fresh,
+                          listIndex,
+                          list.name,
+                          itemIndex,
+                          text,
                         ),
+                        expandIndex: listIndex,
+                      ),
               ),
             ],
           ),
@@ -862,6 +1077,73 @@ class _ListsScreenState extends State<ListsScreen> {
       ),
     );
   }
+
+  /// The item text with any search match tinted. Falls back to plain
+  /// text when nothing is being searched.
+  Widget _highlighted(String text, String query) {
+    final style = TextStyle(
+      color: NotelColors.textPrimary,
+      fontSize: 14.5,
+      height: 20 / 14.5,
+    );
+    final at = query.isEmpty
+        ? -1
+        : text.toLowerCase().indexOf(query.trim().toLowerCase());
+    if (at < 0) return Text(text, style: style);
+    final end = at + query.trim().length;
+    return Text.rich(
+      TextSpan(
+        style: style,
+        children: [
+          TextSpan(text: text.substring(0, at)),
+          TextSpan(
+            text: text.substring(at, end),
+            style: TextStyle(
+              color: NotelColors.primaryText,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          TextSpan(text: text.substring(end)),
+        ],
+      ),
+      style: style,
+    );
+  }
+}
+
+/// A glanceable icon for a list, picked from its name so lists are
+/// told apart at a glance. Pure; unit-tested.
+IconData listIconFor(String name) {
+  final n = name.toLowerCase();
+  bool has(List<String> words) => words.any(n.contains);
+  if (has(['grocer', 'shop', 'buy', 'store', 'cart'])) {
+    return Icons.shopping_cart_outlined;
+  }
+  if (has(['food', 'eat', 'meal', 'recipe', 'snack', 'diet'])) {
+    return Icons.restaurant_outlined;
+  }
+  if (has(['question', 'doctor', 'dr.', 'ask', 'appointment'])) {
+    return Icons.chat_bubble_outline;
+  }
+  if (has(['med', 'supplement', 'pill', 'vitamin'])) {
+    return Icons.medication_outlined;
+  }
+  if (has(['symptom', 'trigger', 'flare'])) {
+    return Icons.monitor_heart_outlined;
+  }
+  if (has(['workout', 'gym', 'exercise', 'run', 'stretch'])) {
+    return Icons.fitness_center_outlined;
+  }
+  if (has(['travel', 'trip', 'pack', 'flight'])) {
+    return Icons.luggage_outlined;
+  }
+  if (has(['book', 'read', 'watch', 'listen'])) {
+    return Icons.menu_book_outlined;
+  }
+  if (has(['goal', 'habit', 'routine'])) {
+    return Icons.flag_outlined;
+  }
+  return Icons.checklist_rounded;
 }
 
 /// Native "New List" dialog: name field + Create (disabled while
@@ -887,10 +1169,13 @@ class _NewListDialogState extends State<_NewListDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       backgroundColor: NotelColors.surface,
-      title: Text('New List',
-          style: TextStyle(
-              color: NotelColors.textPrimary,
-              fontWeight: FontWeight.bold)),
+      title: Text(
+        'New List',
+        style: TextStyle(
+          color: NotelColors.textPrimary,
+          fontWeight: FontWeight.bold,
+        ),
+      ),
       content: TextField(
         controller: _controller,
         autofocus: true,
@@ -908,15 +1193,16 @@ class _NewListDialogState extends State<_NewListDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: Text('Cancel',
-              style: TextStyle(color: NotelColors.textSecondary)),
+          child: Text(
+            'Cancel',
+            style: TextStyle(color: NotelColors.textSecondary),
+          ),
         ),
         FilledButton(
           onPressed: _text.trim().isEmpty
               ? null
               : () => Navigator.of(context).pop(_text),
-          style: FilledButton.styleFrom(
-              backgroundColor: NotelColors.primary),
+          style: FilledButton.styleFrom(backgroundColor: NotelColors.primary),
           child: const Text('Create'),
         ),
       ],
@@ -972,52 +1258,55 @@ class _AddItemFieldState extends State<_AddItemField> {
                 inputFormatters: [
                   LengthLimitingTextInputFormatter(TextCaps.itemName),
                 ],
-                style: TextStyle(
-                    color: NotelColors.textPrimary, fontSize: 14),
+                style: TextStyle(color: NotelColors.textPrimary, fontSize: 14),
                 decoration: InputDecoration(
                   counterText: '',
                   hintText: 'Add an item...',
-              hintStyle: TextStyle(
-                  color: NotelColors.textSecondary, fontSize: 14),
-              filled: true,
-              fillColor:
-                  NotelColors.surfaceHigh.withValues(alpha: 0.08),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-                borderSide: BorderSide(
-                    color:
-                        NotelColors.surfaceHigh.withValues(alpha: 0.2)),
+                  hintStyle: TextStyle(
+                    color: NotelColors.textSecondary,
+                    fontSize: 14,
+                  ),
+                  filled: true,
+                  fillColor: NotelColors.surfaceHigh.withValues(alpha: 0.08),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide(
+                      color: NotelColors.surfaceHigh.withValues(alpha: 0.2),
+                    ),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide(
+                      color: NotelColors.surfaceHigh.withValues(alpha: 0.2),
+                    ),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide(
+                      color: NotelColors.primary.withValues(alpha: 0.6),
+                    ),
+                  ),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 12,
+                  ),
+                ),
+                onChanged: (v) => setState(() => _text = v),
+                onSubmitted: (_) => _submit(),
               ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-                borderSide: BorderSide(
-                    color:
-                        NotelColors.surfaceHigh.withValues(alpha: 0.2)),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-                borderSide: BorderSide(
-                    color: NotelColors.primary.withValues(alpha: 0.6)),
-              ),
-              contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 14, vertical: 12),
             ),
-            onChanged: (v) => setState(() => _text = v),
-            onSubmitted: (_) => _submit(),
-          ),
-        ),
-        const SizedBox(width: 8),
-        FilledButton(
-          onPressed: canAdd ? _submit : null,
-          style: FilledButton.styleFrom(
-            backgroundColor: NotelColors.primary,
-            disabledBackgroundColor:
-                NotelColors.surfaceHigh.withValues(alpha: 0.3),
-            shape: const CircleBorder(),
-            padding: const EdgeInsets.all(12),
-          ),
-              child:
-                  const Icon(Icons.add, size: 20, semanticLabel: 'Add item'),
+            const SizedBox(width: 8),
+            FilledButton(
+              onPressed: canAdd ? _submit : null,
+              style: FilledButton.styleFrom(
+                backgroundColor: NotelColors.primary,
+                disabledBackgroundColor: NotelColors.surfaceHigh.withValues(
+                  alpha: 0.3,
+                ),
+                shape: const CircleBorder(),
+                padding: const EdgeInsets.all(12),
+              ),
+              child: const Icon(Icons.add, size: 20, semanticLabel: 'Add item'),
             ),
           ],
         ),
@@ -1079,51 +1368,55 @@ class _EditItemFieldState extends State<_EditItemField> {
                 inputFormatters: [
                   LengthLimitingTextInputFormatter(TextCaps.itemName),
                 ],
-                style: TextStyle(
-                    color: NotelColors.textPrimary, fontSize: 14),
+                style: TextStyle(color: NotelColors.textPrimary, fontSize: 14),
                 decoration: InputDecoration(
                   counterText: '',
                   filled: true,
-              fillColor:
-                  NotelColors.surfaceHigh.withValues(alpha: 0.08),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: const BorderSide(color: NotelColors.primary),
+                  fillColor: NotelColors.surfaceHigh.withValues(alpha: 0.08),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: const BorderSide(color: NotelColors.primary),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(
+                      color: NotelColors.surfaceHigh.withValues(alpha: 0.2),
+                    ),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: const BorderSide(color: NotelColors.primary),
+                  ),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                ),
+                onSubmitted: (v) {
+                  if (v.trim().isNotEmpty) widget.onSave(v);
+                },
               ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide(
-                    color:
-                        NotelColors.surfaceHigh.withValues(alpha: 0.2)),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: const BorderSide(color: NotelColors.primary),
-              ),
-              contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 12, vertical: 10),
             ),
-            onSubmitted: (v) {
-              if (v.trim().isNotEmpty) widget.onSave(v);
-            },
-          ),
-        ),
-        const SizedBox(width: 8),
-        IconButton(
-          icon: const Icon(Icons.check,
-              size: 18,
-              color: NotelColors.primary,
-              semanticLabel: 'Save'),
-          onPressed: () {
-            final v = _controller.text;
-            if (v.trim().isNotEmpty) widget.onSave(v);
-          },
-        ),
+            const SizedBox(width: 8),
             IconButton(
-              icon: Icon(Icons.close,
-                  size: 18,
-                  color: NotelColors.textSecondary,
-                  semanticLabel: 'Cancel'),
+              icon: const Icon(
+                Icons.check,
+                size: 18,
+                color: NotelColors.primary,
+                semanticLabel: 'Save',
+              ),
+              onPressed: () {
+                final v = _controller.text;
+                if (v.trim().isNotEmpty) widget.onSave(v);
+              },
+            ),
+            IconButton(
+              icon: Icon(
+                Icons.close,
+                size: 18,
+                color: NotelColors.textSecondary,
+                semanticLabel: 'Cancel',
+              ),
               onPressed: widget.onCancel,
             ),
           ],
