@@ -1,3 +1,5 @@
+import 'dart:ui' show Offset;
+
 import 'dart:convert';
 
 import 'package:tabs_lab/src/data/quick_log_models.dart';
@@ -306,3 +308,40 @@ BodyWorkoutState evaluateBodyWorkouts(
   }
   return BodyWorkoutState(zones: zones, recentEntries: recent);
 }
+
+/// Where each zone sits on the figure, as a fraction of the art's
+/// width and height. Used to hang a label beside the zone it
+/// describes (Body Load hero, Dec 2026). Derived from the same
+/// boxes as the zone masks (`tools/build_body_zone_masks.py`).
+const Map<String, Offset> frontZoneAnchors = {
+  'head': Offset(0.502, 0.082),
+  'chest': Offset(0.502, 0.227),
+  'core': Offset(0.502, 0.347),
+  'shoulder_l': Offset(0.300, 0.230),
+  'shoulder_r': Offset(0.704, 0.230),
+  'bicep_l': Offset(0.273, 0.300),
+  'bicep_r': Offset(0.730, 0.300),
+  'forearm_l': Offset(0.238, 0.425),
+  'forearm_r': Offset(0.766, 0.425),
+  'quad_l': Offset(0.398, 0.577),
+  'quad_r': Offset(0.604, 0.577),
+  'shin_l': Offset(0.388, 0.821),
+  'shin_r': Offset(0.616, 0.821),
+};
+
+const Map<String, Offset> backZoneAnchors = {
+  'head': Offset(0.502, 0.082),
+  'traps': Offset(0.500, 0.188),
+  'back': Offset(0.502, 0.327),
+  'glutes': Offset(0.504, 0.482),
+  'shoulder_l': Offset(0.300, 0.230),
+  'shoulder_r': Offset(0.704, 0.230),
+  'tricep_l': Offset(0.273, 0.300),
+  'tricep_r': Offset(0.730, 0.300),
+  'forearm_l': Offset(0.238, 0.425),
+  'forearm_r': Offset(0.766, 0.425),
+  'hamstring_l': Offset(0.398, 0.621),
+  'hamstring_r': Offset(0.604, 0.621),
+  'calf_l': Offset(0.388, 0.821),
+  'calf_r': Offset(0.616, 0.821),
+};

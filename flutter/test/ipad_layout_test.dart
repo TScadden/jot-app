@@ -470,7 +470,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expectNoException(tester);
-      expect(find.text('Body Impact Visualizer'), findsOneWidget);
+      expect(find.textContaining('carrying load'), findsOneWidget);
       await expectScrollable(tester);
     });
 
@@ -619,7 +619,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expectNoException(tester);
-      expect(find.text('Body Impact Visualizer'), findsOneWidget);
+      expect(find.textContaining('carrying load'), findsOneWidget);
       await expectScrollable(tester);
     });
 
