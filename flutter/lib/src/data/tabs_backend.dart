@@ -4316,11 +4316,15 @@ class TabsBackend {
   Future<({String owner, int generation})?> captureClinicalSession() =>
       _sessionStore.withCredentials((generation) async {
         if (generation == null || !_matchesExpectedGeneration(generation) ||
-            await _sessionStore.readEmailVerified() == false) return null;
+            await _sessionStore.readEmailVerified() == false) {
+          return null;
+        }
         final token = await _sessionStore.readToken();
         final owner = (await _sessionStore.readEmail())?.trim().toLowerCase();
         if (token == null || token.trim().isEmpty || owner == null ||
-            owner.isEmpty) return null;
+            owner.isEmpty) {
+          return null;
+        }
         return (owner: owner, generation: generation);
       });
 

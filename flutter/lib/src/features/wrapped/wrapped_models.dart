@@ -135,10 +135,13 @@ class WrappedCard {
 
   /// J-1.2: the cards whose share form DIFFERS from the in-app
   /// form — the regimen card (J-2 redacted form) and the five
-  /// mined cards (J-3 count-only form). For these, a populated
-  /// share variant is a hard precondition of sharing.
+  /// mined cards (J-3 count-only form), plus the clinical deck cards
+  /// (server-provided counts-only share rows may omit private details).
+  /// A populated share variant is a hard precondition of sharing.
   bool get requiresShareVariant =>
-      cardId == 'regimen' || cardId.startsWith('mined_');
+      cardId == 'regimen' ||
+      cardId.startsWith('mined_') ||
+      WrappedClinicalCoverage.isClinical(this);
 
   /// Both variant fields populated (J-1.2: "populated
   /// `shareBody` and `shareRows`" — either one missing or empty
@@ -154,27 +157,52 @@ class WrappedCard {
   /// in-app form. A missing variant is a server bug, not an app
   /// decision.
   bool get isShareable =>
-      shareable && (!requiresShareVariant || hasCompleteShareVariant);
+      shareable &&
+      WrappedClinicalCoverage.matchesField(this) &&
+      (!requiresShareVariant || hasCompleteShareVariant) &&
+      (!WrappedClinicalCoverage.isClinical(this) ||
+          (shareBody?.trim().isNotEmpty == true &&
+              shareRows?.every(
+                    (row) =>
+                        row.label.trim().isNotEmpty &&
+                        row.value.trim().isNotEmpty,
+                  ) ==
+                  true));
 
   /// The card as it renders on a SHARED image: share-variant fields
   /// substituted where the payload carries them, everything else
   /// identical. The app never edits the content itself (D-3).
-  WrappedCard get shareVariant => !hasShareVariant
-      ? this
-      : WrappedCard(
-          cardId: cardId,
-          streamId: streamId,
-          fieldId: fieldId,
-          kicker: kicker,
-          heroValue: heroValue,
-          heroUnit: heroUnit,
-          heroLabel: heroLabel,
-          body: shareBody ?? body,
-          rows: shareRows ?? rows,
-          forScale: forScale,
-          sourceLine: sourceLine,
-          shareable: shareable,
-        );
+  WrappedCard get shareVariant {
+    // Clinical cards have a separate privacy-approved face. Even a caller
+    // bypassing the share-button guard must never receive an in-app fallback.
+    if (WrappedClinicalCoverage.isClinical(this) && !isShareable) {
+      return WrappedCard(
+        cardId: cardId,
+        streamId: streamId,
+        fieldId: fieldId,
+        kicker: '',
+        heroValue: '',
+        heroLabel: '',
+        body: '',
+      );
+    }
+    return !hasShareVariant
+        ? this
+        : WrappedCard(
+            cardId: cardId,
+            streamId: streamId,
+            fieldId: fieldId,
+            kicker: kicker,
+            heroValue: heroValue,
+            heroUnit: heroUnit,
+            heroLabel: heroLabel,
+            body: shareBody ?? body,
+            rows: shareRows ?? rows,
+            forScale: forScale,
+            sourceLine: sourceLine,
+            shareable: shareable,
+          );
+  }
 
   factory WrappedCard.fromJson(Map<String, dynamic> json) {
     List<WrappedRow> parseRows(dynamic raw) {
@@ -266,14 +294,22 @@ class WrappedClinicalCoverage {
     );
   }
 
-  static const clinicalCardIds = {
-    'labs_enhanced',
-    'healthcare_visits',
-    'imaging',
-    'appointment_rhythm',
+  static const clinicalCardFields = {
+    'labs_enhanced': 'g15',
+    'healthcare_visits': 'g16',
+    'imaging': 'g17',
+    'appointment_rhythm': 'g18',
   };
 
+  static bool isClinical(WrappedCard card) =>
+      clinicalCardFields.containsKey(card.cardId) ||
+      clinicalCardFields.containsValue(card.fieldId);
+
+  static bool matchesField(WrappedCard card) =>
+      !isClinical(card) || clinicalCardFields[card.cardId] == card.fieldId;
+
   bool permits(WrappedCard card) {
+    if (!matchesField(card)) return false;
     final headline = int.tryParse(card.heroValue.replaceAll(',', ''));
     if (headline == null || headline <= 0) return false;
     if (card.cardId == 'labs_enhanced') {
@@ -363,7 +399,7 @@ class WrappedPayload {
       for (final c in cardsRaw) {
         if (c is Map<String, dynamic>) {
           final card = WrappedCard.fromJson(c);
-          if (!WrappedClinicalCoverage.clinicalCardIds.contains(card.cardId) ||
+          if (!WrappedClinicalCoverage.isClinical(card) ||
               coverage?.permits(card) == true) {
             cards.add(card);
           }

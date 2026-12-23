@@ -381,4 +381,97 @@ void main() {
       );
     },
   );
+  test('clinical cards never fall back to private face for sharing', () {
+    for (final (index, cardId) in [
+      'labs_enhanced',
+      'healthcare_visits',
+      'imaging',
+      'appointment_rhythm',
+    ].indexed) {
+      final fieldId = 'g${15 + index}';
+      final raw = _cardJson(
+        cardId: cardId,
+        fieldId: fieldId,
+        extra: {
+          'body': 'Synthetic private face',
+          'rows': [
+            {'label': 'Private test detail', 'value': 'fixture only'},
+          ],
+        },
+      );
+      final missing = WrappedCard.fromJson(raw);
+      expect(missing.isShareable, isFalse);
+      expect(missing.shareVariant.body, isEmpty);
+      expect(missing.shareVariant.rows, isEmpty);
+      expect(
+        WrappedCard.fromJson({...raw, 'shareBody': 'Count only'}).isShareable,
+        isFalse,
+      );
+      expect(
+        WrappedCard.fromJson({
+          ...raw,
+          'shareRows': [
+            {'label': 'Events', 'value': '3'},
+          ],
+        }).isShareable,
+        isFalse,
+      );
+      final share = WrappedCard.fromJson({
+        ...raw,
+        'shareBody': 'Count only',
+        'shareRows': [
+          {'label': 'Events', 'value': '3'},
+        ],
+      });
+      expect(share.isShareable, isTrue);
+      expect(share.shareVariant.body, 'Count only');
+      expect(share.shareVariant.rows.single.label, 'Events');
+      expect(share.shareVariant.rows.single.value, '3');
+      expect(
+        share.shareVariant.rows.any((r) => r.label.contains('Private')),
+        isFalse,
+      );
+    }
+  });
+  test('clinical card identifiers and glyph fields must match before show or share', () {
+    final coverage = {
+      'clinical_events': {'status': 'confirmed', 'events_on_record': 3},
+      'labs_insights': {'status': 'confirmed', 'reports_on_record': 2},
+      'logged_events_in_window': 3,
+      'visit_events_in_window': 1,
+    };
+    final wrongField = _cardJson(
+      cardId: 'labs_enhanced',
+      fieldId: 'g2',
+      extra: {
+        'shareBody': 'Count only',
+        'shareRows': [
+          {'label': 'Events', 'value': '3'},
+        ],
+      },
+    );
+    final unknownId = _cardJson(
+      cardId: 'unknown_clinical',
+      fieldId: 'g16',
+      extra: {
+        'shareBody': 'Count only',
+        'shareRows': [
+          {'label': 'Events', 'value': '3'},
+        ],
+      },
+    );
+    for (final raw in [wrongField, unknownId]) {
+      final card = WrappedCard.fromJson(raw);
+      expect(card.isShareable, isFalse);
+      expect(card.shareVariant.body, isEmpty);
+      expect(card.shareVariant.rows, isEmpty);
+    }
+    expect(
+      WrappedPayload.fromJson({
+        'cards': [wrongField, unknownId],
+        'clinicalCoverage': coverage,
+      }).cards,
+      isEmpty,
+    );
+  });
 }

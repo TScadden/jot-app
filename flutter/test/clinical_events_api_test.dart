@@ -82,8 +82,9 @@ void main() {
       final backend = TabsBackend(
         client: MockClient((request) async {
           requests.add(request);
-          if (request.url.path.endsWith('/mcp-grant'))
+          if (request.url.path.endsWith('/mcp-grant')) {
             return response({'enabled': false, 'grant_version': 0});
+          }
           if (request.method == 'GET') {
             final offset = request.url.queryParameters['offset'];
             final items = offset == '0'
@@ -91,17 +92,19 @@ void main() {
                 : [row('last')];
             return response({'events': items, 'count': items.length});
           }
-          if (request.method == 'PATCH')
+          if (request.method == 'PATCH') {
             return response({
               'error': 'CLINICAL_EVENT_REVISION_CONFLICT',
               'current_revision': 2,
             }, 409);
-          if (request.method == 'DELETE')
+          }
+          if (request.method == 'DELETE') {
             return response({
               'deleted': true,
               'revision': 2,
               'already_deleted': false,
             });
+          }
           return response({}, 400);
         }),
       );
@@ -150,11 +153,13 @@ void main() {
             }
             return response({'enabled': enabled, 'grant_version': version});
           }
-          if (request.method == 'GET')
+          if (request.method == 'GET') {
             return response({'events': [], 'count': 0});
+          }
           bodies.add(request.body);
-          if (bodies.length == 1)
+          if (bodies.length == 1) {
             throw http.ClientException('synthetic transport failure');
+          }
           final payload = jsonDecode(request.body);
           return response({
             'event': row('new', clientId: payload['client_event_id'] as String),
