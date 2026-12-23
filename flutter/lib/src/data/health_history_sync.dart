@@ -2972,6 +2972,61 @@ class HealthHistorySync {
         return false;
       }
 
+      // A Heart history read may already be marked complete even though
+      // its Battery summary was lost or never landed. Reuse the same
+      // owner's finalized day files before asking Health Connect for
+      // aggregates. A partial or mismatched file never qualifies.
+      if (batteryStore.calibration == null) {
+        final today = batteryCalendarDate(todayStr);
+        final floor = batteryCalendarDate(batteryFreshWindowStart(todayStr));
+        for (var day = floor;
+            day.isBefore(today);
+            day = DateTime(day.year, day.month, day.day + 1)) {
+          final date = batteryDateKey(day);
+          if (batteryStore.peekDay(date) != null ||
+              batteryStore.hasStoredSamples(date) ||
+              EnergyBatteryStore.scoreInputsFromHistory(rows, date)
+                      .rhrBaseline ==
+                  null) {
+            continue;
+          }
+          final saved = await _seriesStore
+              .readSavedDayForSync(date, owner)
+              .timeout(const Duration(seconds: 1), onTimeout: () => null);
+          if (!_store.stampIsCurrent(historyStamp) ||
+              !batteryStore.stampIsCurrent(batteryStamp)) {
+            return false;
+          }
+          final localDay = DateTime(day.year, day.month, day.day);
+          final nextMidnight =
+              DateTime(day.year, day.month, day.day + 1).millisecondsSinceEpoch;
+          if (saved == null ||
+              !saved.complete ||
+              saved.coveredThroughMs < nextMidnight) {
+            continue;
+          }
+          final from = localDay.millisecondsSinceEpoch;
+          final samples = saved.samples
+              .where((sample) =>
+                  sample.timeMs >= from && sample.timeMs < nextMidnight)
+              .toList();
+          if (samples.isEmpty) continue;
+          await _updateBatteryForDay(
+            dateStr: date,
+            todayStr: todayStr,
+            samples: samples,
+            nowMs: nowMs,
+            historyStamp: historyStamp,
+            admission: admission,
+            spikeCount: rows[date]?.spikeCount,
+          );
+          if (!_store.stampIsCurrent(historyStamp) ||
+              !batteryStore.stampIsCurrent(batteryStamp)) {
+            return false;
+          }
+        }
+      }
+
       // Only calibration-eligible dates are seeded (Tyson's ruling,
       // Dec 17, 2026): fresh history inside the last calibrationFreshDays
       // days, or days counted forward from the account's first-bound
@@ -3012,7 +3067,7 @@ class HealthHistorySync {
           minutesOver120: m120,
           spikeCount: spikes,
         );
-        if (!eu.isFinite || eu <= 0) continue;
+        if (!eu.isFinite || eu < 0) continue;
 
         final day = DateTime.parse(dateStr);
         final wakingStartMs = DateTime(
@@ -3031,7 +3086,8 @@ class HealthHistorySync {
         final aggOutcome = await _hc.readHrMinuteAggregates(
           startMs: wakingStartMs,
           endMs: wakingEndMs,
-        );
+        ).timeout(_readTimeout, onTimeout: () =>
+            const HcReadOutcome(value: [], errorCode: 'BATTERY_AGG_TIMEOUT'));
         if (!_store.stampIsCurrent(historyStamp) ||
             !batteryStore.stampIsCurrent(batteryStamp)) {
           return false;
