@@ -5,6 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
+import 'package:tabs_lab/src/features/tools/body_info_screen.dart'
+    show BodyCondition, collectConditions;
+import 'package:tabs_lab/src/features/tools/tool_profile_read.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 /// One topic verdict inside a food check (verbatim port of native
@@ -21,12 +24,105 @@ class FoodTopicLevel {
   });
 }
 
-/// One food's full verdict (verbatim port of native `FoodCheckResult`).
+/// What one food means for one condition the user has saved.
+class FoodConditionVerdict {
+  /// The condition as the user saved it, e.g. "MCAS".
+  final String conditionName;
+
+  /// "High", "Medium" or "Low" — how much of a problem this food is
+  /// for that condition, not how much of a marker it contains.
+  final String level;
+
+  /// One sentence tying the food to that condition.
+  final String reasoning;
+
+  const FoodConditionVerdict({
+    required this.conditionName,
+    required this.level,
+    required this.reasoning,
+  });
+}
+
+/// One food's full verdict (port of native `FoodCheckResult`, plus
+/// the per-condition layer added Dec 2026).
 class FoodCheckResult {
   final String foodName;
   final List<FoodTopicLevel> levels;
 
-  const FoodCheckResult({required this.foodName, required this.levels});
+  /// One entry per condition the check was run against. Empty for a
+  /// food checked with no conditions saved, and for every food
+  /// stored before this layer existed.
+  final List<FoodConditionVerdict> conditionVerdicts;
+
+  const FoodCheckResult({
+    required this.foodName,
+    required this.levels,
+    this.conditionVerdicts = const [],
+  });
+
+  /// The conditions this food already has an answer for, lowercased.
+  Set<String> get coveredConditions => {
+        for (final v in conditionVerdicts) v.conditionName.toLowerCase(),
+      };
+}
+
+/// Which of the five markers each condition cares about.
+///
+/// Keys are matched as substrings of the condition the user typed, so
+/// "Suspected MCAS (2024)" still matches "mcas". This is the floor the
+/// screen falls back to when the AI returns no per-condition verdict —
+/// it is not a diagnosis, it is which markers to read first.
+const Map<String, List<String>> foodConditionMarkers = {
+  'mcas': ['Histamine', 'Inflammation'],
+  'mast cell': ['Histamine', 'Inflammation'],
+  'histamine': ['Histamine'],
+  'pots': ['Sugar', 'Inflammation'],
+  'dysautonomia': ['Sugar', 'Inflammation'],
+  'ibs': ['FODMAP'],
+  'sibo': ['FODMAP'],
+  'crohn': ['FODMAP', 'Inflammation'],
+  'colitis': ['FODMAP', 'Inflammation'],
+  'celiac': ['FODMAP', 'Inflammation'],
+  'kidney stone': ['Oxalate'],
+  'oxalate': ['Oxalate'],
+  'interstitial cystitis': ['Oxalate', 'Histamine'],
+  'diabet': ['Sugar'],
+  'insulin': ['Sugar'],
+  'pcos': ['Sugar', 'Inflammation'],
+  'arthritis': ['Inflammation'],
+  'autoimmune': ['Inflammation'],
+  'lupus': ['Inflammation'],
+  'fibromyalgia': ['Inflammation'],
+  'hashimoto': ['Inflammation'],
+  'thyroiditis': ['Inflammation'],
+  'eds': ['Histamine', 'Inflammation'],
+  'ehlers': ['Histamine', 'Inflammation'],
+  'long covid': ['Histamine', 'Inflammation'],
+  'migraine': ['Histamine'],
+  'eczema': ['Histamine', 'Inflammation'],
+  'asthma': ['Histamine', 'Inflammation'],
+  'gout': ['Sugar', 'Inflammation'],
+};
+
+/// The markers [condition] cares about, in [foodCoreTopics] order.
+/// Empty when nothing is known about it — the screen then shows that
+/// condition's AI verdict alone rather than guessing.
+List<String> markersForCondition(String condition) {
+  final needle = condition.toLowerCase();
+  final hits = <String>{};
+  for (final entry in foodConditionMarkers.entries) {
+    if (needle.contains(entry.key)) hits.addAll(entry.value);
+  }
+  return [for (final t in foodCoreTopics) if (hits.contains(t)) t];
+}
+
+/// Every marker that matters across all of [conditions].
+List<String> markersForConditions(List<String> conditions) {
+  final hits = <String>{};
+  for (final c in conditions) {
+    hits.addAll(markersForCondition(c));
+  }
+  return [for (final t in foodCoreTopics) if (hits.contains(t)) t];
 }
 
 /// The five topics the AI must evaluate, verbatim from the native prompt.
@@ -46,17 +142,92 @@ class FoodVerdict {
       {required this.level, required this.label, required this.summary});
 }
 
-/// Reduces a food's five marker levels to one verdict.
+/// Reduces a food to one verdict.
 ///
-/// Worst level wins: any High → "Watch it", else any Medium → "Go
-/// easy", else "Fine for you". Levels the AI returned outside
-/// High/Medium/Low are never counted as Low (see
-/// [normalizeFoodLevel]) — a food with only unrecognized levels gets
-/// a neutral verdict that says so instead of a false all-clear.
-FoodVerdict foodVerdict(FoodCheckResult result) {
-  final total = result.levels.length;
+/// With no conditions saved this is the plain marker reading: worst
+/// level wins — any High → "Watch it", else any Medium → "Go easy",
+/// else "Fine for you".
+///
+/// With conditions saved the question changes from "what is in this
+/// food" to "what does this food do to me", so the verdict comes from
+/// the food's per-condition answers when the AI gave them, and
+/// otherwise from only the markers those conditions care about
+/// ([markersForCondition]). A food that is high in a marker none of
+/// the user's conditions care about no longer shouts at them.
+///
+/// Levels the AI returned outside High/Medium/Low are never counted as
+/// Low (see [normalizeFoodLevel]) — a food with only unrecognized
+/// levels gets a neutral verdict that says so instead of a false
+/// all-clear.
+FoodVerdict foodVerdict(FoodCheckResult result,
+    {List<String> conditions = const []}) {
+  final named = [
+    for (final c in conditions)
+      if (c.trim().isNotEmpty) c.trim(),
+  ];
+  if (named.isNotEmpty) {
+    final byCondition = _conditionVerdict(result, named);
+    if (byCondition != null) return byCondition;
+  }
+  return _markerVerdict(result.levels, 'markers');
+}
+
+/// The verdict from the condition layer, or null when this food has
+/// nothing condition-specific to say and the plain marker reading
+/// should stand.
+FoodVerdict? _conditionVerdict(
+    FoodCheckResult result, List<String> conditions) {
+  // The AI's own per-condition answers, for the conditions saved now.
+  final wanted = {for (final c in conditions) c.toLowerCase()};
+  final answers = [
+    for (final v in result.conditionVerdicts)
+      if (wanted.contains(v.conditionName.toLowerCase())) v,
+  ];
+  if (answers.isNotEmpty) {
+    for (final rank in ['High', 'Medium']) {
+      final hit = answers.where((v) => v.level == rank).toList();
+      if (hit.isEmpty) continue;
+      final names = hit.map((v) => v.conditionName).join(' and ');
+      return FoodVerdict(
+        level: rank,
+        label: rank == 'High' ? 'Watch it' : 'Go easy',
+        summary: rank == 'High'
+            ? 'A problem for your $names'
+            : 'Worth watching with your $names',
+      );
+    }
+    if (answers.every((v) => v.level == 'Low')) {
+      return FoodVerdict(
+        level: 'Low',
+        label: 'Fine for you',
+        summary: answers.length == 1
+            ? 'Clear for your ${answers.first.conditionName}'
+            : 'Clear for all ${answers.length} of your conditions',
+      );
+    }
+    return null;
+  }
+
+  // No AI answer for this food: read only the markers the saved
+  // conditions care about.
+  final relevant = markersForConditions(conditions);
+  if (relevant.isEmpty) return null;
+  final levels = [
+    for (final l in result.levels)
+      if (relevant.contains(l.topicName)) l,
+  ];
+  if (levels.isEmpty) return null;
+  return _markerVerdict(levels, 'the markers that matter for you');
+}
+
+/// Worst-level-wins over [levels]. [scope] names what was counted, so
+/// the summary can say whether it read all five markers or only the
+/// ones the user's conditions care about.
+FoodVerdict _markerVerdict(List<FoodTopicLevel> levels, String scope) {
+  final total = levels.length;
+  final suffix = scope == 'markers' ? '$total markers' : '$total $scope';
   var high = 0, medium = 0, low = 0;
-  for (final l in result.levels) {
+  for (final l in levels) {
     switch (l.level) {
       case 'High':
         high++;
@@ -70,21 +241,23 @@ FoodVerdict foodVerdict(FoodCheckResult result) {
     return FoodVerdict(
         level: 'High',
         label: 'Watch it',
-        summary: 'High in $high of $total markers');
+        summary: 'High in $high of $suffix');
   }
   if (medium > 0) {
     return FoodVerdict(
         level: 'Medium',
         label: 'Go easy',
-        summary: 'Medium in $medium of $total markers');
+        summary: 'Medium in $medium of $suffix');
   }
   if (low == total && total > 0) {
     return FoodVerdict(
         level: 'Low',
         label: 'Fine for you',
-        summary: 'Low across all $total markers');
+        summary: scope == 'markers'
+            ? 'Low across all $total markers'
+            : 'Low across $scope');
   }
-  return FoodVerdict(
+  return const FoodVerdict(
       level: 'Unrated',
       label: 'Unclear',
       summary: 'The check came back without a usable level');
@@ -112,8 +285,31 @@ List<String> splitFoodItems(String rawInput) {
 
 /// The AI prompt the native `FoodViewModel.checkFoodLevels` builds —
 /// five topics, strict JSON, no markdown. Kept byte-faithful to native.
-String buildFoodPrompt(List<String> items) {
+String buildFoodPrompt(List<String> items,
+    {List<String> conditions = const []}) {
   final missingListContext = items.join(', ');
+  final named = conditions.where((c) => c.trim().isNotEmpty).toList();
+  final conditionBlock = named.isEmpty
+      ? ''
+      : '''
+
+
+This person has these diagnosed conditions: ${named.join(', ')}
+
+For EACH food you MUST also add a "forYou" object, with one entry per
+condition named above, keyed by the condition exactly as written:
+- "level": MUST be exactly one of "High", "Medium", or "Low" — how much
+  of a problem THIS FOOD is for THAT condition, not how much of any
+  marker it contains.
+- "reasoning": one sentence naming the mechanism for that condition.
+Judge each condition on its own: a food can be fine for one and bad for
+another. Never leave a named condition out of "forYou".
+
+Example of the extra object, for conditions MCAS and POTS:
+  "forYou": {
+    "MCAS": { "level": "High", "reasoning": "A high-histamine food that can degranulate mast cells." },
+    "POTS": { "level": "Low", "reasoning": "No meaningful blood-volume or blood-sugar swing from a standard serving." }
+  }''';
   return '''
 Analyze the following list of food items and evaluate their levels/concentrations of key health sensitivity markers:
 Foods to analyze: $missingListContext
@@ -140,7 +336,7 @@ JSON Format Example:
     "Inflammation": { "level": "Low", "reasoning": "Packed with anti-inflammatory antioxidants and flavonoids." },
     "Oxalate": { "level": "High", "reasoning": "Contains exceptionally high oxalate levels, which can irritate kidneys or tissues." }
   }
-}
+}$conditionBlock
 '''.trim();
 }
 
@@ -240,7 +436,27 @@ List<FoodCheckResult> parseFoodAiResponse(String raw) {
             'No details available.',
       ));
     }
-    out.add(FoodCheckResult(foodName: foodKey, levels: levels));
+    // The per-condition layer. A food is still a valid result
+    // without it: the AI can omit it, and a check run with no saved
+    // conditions never asks for it.
+    final forYou = foodObj?['forYou'];
+    final verdicts = <FoodConditionVerdict>[];
+    if (forYou is Map) {
+      for (final e in forYou.entries) {
+        final name = e.key.toString().trim();
+        if (name.isEmpty) continue;
+        final obj = e.value is Map ? e.value as Map : null;
+        if (obj == null) continue;
+        verdicts.add(FoodConditionVerdict(
+          conditionName: name,
+          level: normalizeFoodLevel(obj['level']),
+          reasoning:
+              obj['reasoning']?.toString() ?? 'No details available.',
+        ));
+      }
+    }
+    out.add(FoodCheckResult(
+        foodName: foodKey, levels: levels, conditionVerdicts: verdicts));
   }
   if (out.isEmpty) throw const FormatException('Empty food AI result');
   return out;
@@ -272,6 +488,17 @@ String encodeFoodEncyclopedia(Map<String, FoodCheckResult> encyclopedia) {
             'reasoning': lvl.reasoning,
           },
       ],
+      // Added Dec 2026 alongside the native keys, so a store written
+      // by this version still decodes on an older one.
+      if (result.conditionVerdicts.isNotEmpty)
+        'conditions': [
+          for (final v in result.conditionVerdicts)
+            {
+              'conditionName': v.conditionName,
+              'level': v.level,
+              'reasoning': v.reasoning,
+            },
+        ],
     };
   });
   return jsonEncode(mainObj);
@@ -301,9 +528,26 @@ Map<String, FoodCheckResult> decodeFoodEncyclopedia(String? json) {
           reasoning: '${lvl['reasoning'] ?? ''}',
         ));
       }
+      final verdicts = <FoodConditionVerdict>[];
+      final conditionsRaw = value['conditions'];
+      if (conditionsRaw is List) {
+        for (final c in conditionsRaw) {
+          if (c is! Map) continue;
+          final name = '${c['conditionName'] ?? ''}'.trim();
+          if (name.isEmpty) continue;
+          verdicts.add(FoodConditionVerdict(
+            conditionName: name,
+            level: normalizeFoodLevel(c['level']),
+            reasoning: '${c['reasoning'] ?? ''}',
+          ));
+        }
+      }
       final foodKey = key.toString().trim().toLowerCase();
       if (foodKey.isNotEmpty && levels.isNotEmpty) {
-        out[foodKey] = FoodCheckResult(foodName: foodKey, levels: levels);
+        out[foodKey] = FoodCheckResult(
+            foodName: foodKey,
+            levels: levels,
+            conditionVerdicts: verdicts);
       }
     });
     return out;
@@ -370,7 +614,8 @@ class SecureFoodHistoryStore implements FoodHistoryStore {
 
 /// The request body the native screen sends to `POST api/ai/advice`:
 /// a dummy "Food Sensitivity Scan" log entry plus the prompt as userContext.
-Map<String, dynamic> buildFoodAiRequestBody(List<String> items) {
+Map<String, dynamic> buildFoodAiRequestBody(List<String> items,
+    {List<String> conditions = const []}) {
   return {
     'entries': [
       {
@@ -384,7 +629,7 @@ Map<String, dynamic> buildFoodAiRequestBody(List<String> items) {
       },
     ],
     'categories': <String, dynamic>{},
-    'userContext': buildFoodPrompt(items),
+    'userContext': buildFoodPrompt(items, conditions: conditions),
   };
 }
 
@@ -423,6 +668,7 @@ class _FoodToolScreenState extends State<FoodToolScreen> {
   String? _error;
   List<FoodCheckResult> _results = const [];
   final Map<String, FoodCheckResult> _encyclopedia = {};
+  List<String> _conditions = const [];
   final Map<String, bool> _expanded = {};
   bool _checkInFlight = false;
 
@@ -446,6 +692,7 @@ class _FoodToolScreenState extends State<FoodToolScreen> {
   void initState() {
     super.initState();
     unawaited(_enforceOwnerThenLoad());
+    unawaited(_loadConditions());
   }
 
   /// Founder seed findings (Oct 28, 2026): enforce food-history
@@ -459,6 +706,32 @@ class _FoodToolScreenState extends State<FoodToolScreen> {
       await _historyStore.clearIfOwnerMismatch(email);
     } catch (_) {}
     _loadEncyclopedia();
+  }
+
+  /// The user's saved profile conditions, in the order they saved
+  /// them. Empty until the read lands, and empty for good if it
+  /// fails — the checker then answers in plain marker terms rather
+  /// than claiming to know what matters for someone.
+  Future<void> _loadConditions() async {
+    try {
+      final read = await ToolProfileRead.start(_backend);
+      final cached = read.cached;
+      var fields = cached;
+      if (fields == null || !fields.containsKey('conditions')) {
+        final pull = await _backend.fetchSyncPull().timeout(
+              const Duration(seconds: 6),
+            );
+        final profile = pull?['profile'];
+        if (profile is Map<String, dynamic>) fields = profile;
+      }
+      final names = collectConditions(
+        TabsBackend.decodeProfileList(fields?['conditions']),
+      ).map((BodyCondition c) => c.name).toList();
+      if (!mounted || names.isEmpty) return;
+      setState(() => _conditions = names);
+    } catch (_) {
+      // No conditions: the plain five-marker reading still works.
+    }
   }
 
   /// Restores the persisted encyclopedia. Guarded with a timeout: a
@@ -540,7 +813,14 @@ class _FoodToolScreenState extends State<FoodToolScreen> {
       final missing = <String>[];
       for (final item in items) {
         final cached = _encyclopedia[item];
-        if (cached != null) {
+        // A cached food only answers for free when it already covers
+        // every condition saved now. Add a condition and the foods
+        // you checked before it are asked again, rather than
+        // answering for a body the check never knew about.
+        final covered = cached != null &&
+            _conditions.every((c) =>
+                cached.coveredConditions.contains(c.toLowerCase()));
+        if (cached != null && covered) {
           foundInCache.add(cached);
         } else {
           missing.add(item);
@@ -552,7 +832,8 @@ class _FoodToolScreenState extends State<FoodToolScreen> {
         for (var attempt = 1; attempt <= maxAttempts; attempt++) {
           try {
             final response = await _backend.postAi(
-                '/api/ai/advice', buildFoodAiRequestBody(missing));
+                '/api/ai/advice',
+                buildFoodAiRequestBody(missing, conditions: _conditions));
             final resultText = response?['result']?.toString();
             if (resultText == null || resultText.trim().isEmpty) {
               throw const FormatException('Empty AI response');
@@ -798,7 +1079,7 @@ class _FoodToolScreenState extends State<FoodToolScreen> {
   /// open on tap.
   Widget _resultCard(FoodCheckResult result) {
     final expanded = _expanded[result.foodName] ?? false;
-    final verdict = foodVerdict(result);
+    final verdict = foodVerdict(result, conditions: _conditions);
     final tint = _levelColor(verdict.level);
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -874,13 +1155,89 @@ class _FoodToolScreenState extends State<FoodToolScreen> {
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
                 child: Column(
-                  children: result.levels.map(_topicRow).toList(),
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    ..._forYouRows(result),
+                    ...result.levels.map(_topicRow),
+                  ],
                 ),
               ),
           ],
         ),
       ),
     );
+  }
+
+  /// The per-condition block that opens the card body: one row per
+  /// condition the user has saved, with what this food does to it.
+  /// Nothing is drawn when no conditions are saved, or when the check
+  /// that produced this food knew of none.
+  List<Widget> _forYouRows(FoodCheckResult result) {
+    if (_conditions.isEmpty) return const [];
+    final wanted = {for (final c in _conditions) c.toLowerCase()};
+    final rows = [
+      for (final v in result.conditionVerdicts)
+        if (wanted.contains(v.conditionName.toLowerCase())) v,
+    ];
+    if (rows.isEmpty) return const [];
+    return [
+      Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: Text('FOR YOU',
+            style: TextStyle(
+                fontSize: 10,
+                letterSpacing: 0.8,
+                fontWeight: FontWeight.bold,
+                color: NotelColors.textSecondary)),
+      ),
+      for (final v in rows)
+        Container(
+          margin: const EdgeInsets.only(bottom: 8),
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: _levelColor(v.level).withValues(alpha: 0.08),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+                color: _levelColor(v.level).withValues(alpha: 0.3)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(v.conditionName,
+                        style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.bold,
+                            color: NotelColors.textPrimary)),
+                  ),
+                  Text(v.level,
+                      style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                          color: _levelColor(v.level))),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(v.reasoning,
+                  style: TextStyle(
+                      fontSize: 12,
+                      height: 1.4,
+                      color: NotelColors.textSecondary)),
+            ],
+          ),
+        ),
+      Padding(
+        padding: const EdgeInsets.only(top: 6, bottom: 10),
+        child: Text('ALL MARKERS',
+            style: TextStyle(
+                fontSize: 10,
+                letterSpacing: 0.8,
+                fontWeight: FontWeight.bold,
+                color: NotelColors.textSecondary)),
+      ),
+    ];
   }
 
   /// One marker: name, a three-step meter filled to its level, and the
@@ -896,9 +1253,37 @@ class _FoodToolScreenState extends State<FoodToolScreen> {
           Row(
             children: [
               Expanded(
-                child: Text(topic.topicName,
-                    style: TextStyle(
-                        fontSize: 13, color: NotelColors.textPrimary)),
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: Text(topic.topicName,
+                          style: TextStyle(
+                              fontSize: 13,
+                              color: NotelColors.textPrimary)),
+                    ),
+                    // Marks the markers the user's own conditions
+                    // care about, so the list has an order to read
+                    // it in.
+                    if (markersForConditions(_conditions)
+                        .contains(topic.topicName)) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: NotelColors.primary
+                              .withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text('yours',
+                            style: TextStyle(
+                                fontSize: 9,
+                                fontWeight: FontWeight.bold,
+                                color: NotelColors.primary)),
+                      ),
+                    ],
+                  ],
+                ),
               ),
               if (steps == 0)
                 Container(
@@ -959,7 +1344,8 @@ class _FoodToolScreenState extends State<FoodToolScreen> {
     final result = _encyclopedia[name];
     final color = result == null
         ? NotelColors.textSecondary
-        : _levelColor(foodVerdict(result).level);
+        : _levelColor(
+            foodVerdict(result, conditions: _conditions).level);
     return InkWell(
       borderRadius: BorderRadius.circular(999),
       onTap: _loading
