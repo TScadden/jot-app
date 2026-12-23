@@ -151,8 +151,9 @@ class HealthRecordDraft {
 
   static String? _label(String? value) {
     if (value == null || value.trim().isEmpty) return null;
-    if (value.trim().length > 120)
+    if (value.trim().length > 120) {
       throw const FormatException('Private label is too long.');
+    }
     return value.trim();
   }
 
@@ -172,15 +173,18 @@ class HealthRecordDraft {
     DateTime? now,
   }) {
     final day = parseDate(localDate);
-    if (!confirmedCompleted)
+    if (!confirmedCompleted) {
       throw const FormatException('Confirm this event actually took place.');
-    if (day == null || day.year < 1900)
+    }
+    if (day == null || day.year < 1900) {
       throw const FormatException('Choose a valid completed date.');
+    }
     final today = dateKey(
       ClinicalTiming.local(now ?? DateTime.now(), timezone ?? 'America/Denver'),
     );
-    if (localDate.compareTo(today) > 0)
+    if (localDate.compareTo(today) > 0) {
       throw const FormatException('Choose a date that has already occurred.');
+    }
     if ((kind == HealthRecordKind.imaging) != (modality != null)) {
       throw const FormatException(
         'Choose imaging modality for imaging events only.',
@@ -216,8 +220,9 @@ class HealthRecordDraft {
     }
     final id = clientEventId ?? generateUuidV4();
     // Existing server identifiers are opaque; newly minted identifiers are v4.
-    if (id.isEmpty || id.length > 128)
+    if (id.isEmpty || id.length > 128) {
       throw const FormatException('Invalid event identifier.');
+    }
     return HealthRecordDraft._(
       clientEventId: id,
       kind: kind,
@@ -281,22 +286,25 @@ class HealthRecord {
     if (raw is! Map) throw const FormatException('Invalid event response.');
     String requireString(String key) {
       final v = raw[key];
-      if (v is! String || v.isEmpty)
+      if (v is! String || v.isEmpty) {
         throw const FormatException('Invalid event response.');
+      }
       return v;
     }
 
     String? optionalString(String key) {
       final v = raw[key];
-      if (v != null && v is! String)
+      if (v != null && v is! String) {
         throw const FormatException('Invalid event response.');
+      }
       return v as String?;
     }
 
     int? optionalInt(String key) {
       final v = raw[key];
-      if (v != null && v is! int)
+      if (v != null && v is! int) {
         throw const FormatException('Invalid event response.');
+      }
       return v as int?;
     }
 

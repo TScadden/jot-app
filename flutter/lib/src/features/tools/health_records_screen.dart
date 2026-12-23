@@ -89,8 +89,9 @@ class _HealthRecordsScreenState extends State<HealthRecordsScreen>
     Future<void> Function(HealthRecordsRepository) action, {
     bool retry = false,
   }) async {
-    if ((!_editable && !retry) || !_repo.active || _busy || _loading)
+    if ((!_editable && !retry) || !_repo.active || _busy || _loading) {
       return 'stale';
+    }
     final repo = _repo;
     final request = ++_request;
     setState(() => _busy = true);
@@ -99,18 +100,20 @@ class _HealthRecordsScreenState extends State<HealthRecordsScreen>
     try {
       await action(repo);
     } on ClinicalEventException catch (e) {
-      if (current())
+      if (current()) {
         setState(() {
           _unavailable = true;
           _busy = false;
         });
+      }
       return e.code;
     } catch (_) {
-      if (current())
+      if (current()) {
         setState(() {
           _unavailable = true;
           _busy = false;
         });
+      }
       return 'unconfirmed';
     }
     if (!current()) return 'stale';
@@ -122,8 +125,9 @@ class _HealthRecordsScreenState extends State<HealthRecordsScreen>
   Future<void> _edit([HealthRecord? record]) async {
     if (!_editable ||
         (record != null &&
-            !record.canEditWith(_repo.supportsIdentityPreservation)))
+            !record.canEditWith(_repo.supportsIdentityPreservation))) {
       return;
+    }
     final repo = _repo;
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
@@ -131,8 +135,9 @@ class _HealthRecordsScreenState extends State<HealthRecordsScreen>
           repository: repo,
           existing: record,
           onSave: (draft, retry) async {
-            if (!mounted || !identical(repo, _repo) || !repo.active)
+            if (!mounted || !identical(repo, _repo) || !repo.active) {
               return 'stale';
+            }
             return _mutate(
               (repo) => record == null
                   ? repo.create(draft)
@@ -165,8 +170,9 @@ class _HealthRecordsScreenState extends State<HealthRecordsScreen>
         ],
       ),
     );
-    if (!mounted || !identical(repo, _repo) || !repo.active || yes != true)
+    if (!mounted || !identical(repo, _repo) || !repo.active || yes != true) {
       return;
+    }
     final code = await _mutate((repo) => repo.delete(record));
     if (mounted && code != null && repo.active) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -204,8 +210,9 @@ class _HealthRecordsScreenState extends State<HealthRecordsScreen>
           ],
         ),
       );
-      if (yes != true || !mounted || !repo.active || !identical(repo, _repo))
+      if (yes != true || !mounted || !repo.active || !identical(repo, _repo)) {
         return;
+      }
     }
     if (_loading || _busy || _grant == null || !repo.active) return;
     setState(() {
@@ -454,8 +461,9 @@ class _HealthRecordEditorState extends State<_HealthRecordEditor> {
 
   HealthRecordDraft _draft() {
     final duration = _duration.text.trim();
-    if (duration.isNotEmpty && int.tryParse(duration) == null)
+    if (duration.isNotEmpty && int.tryParse(duration) == null) {
       throw const FormatException('Enter whole minutes.');
+    }
     if (_date == null) throw const FormatException('Choose actual date.');
     final date = HealthRecordDraft.dateKey(_date!);
     final zone = _timezone.text.trim();
