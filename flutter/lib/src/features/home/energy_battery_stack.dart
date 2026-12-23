@@ -200,6 +200,7 @@ BatteryResolvedToday resolveTodayBattery({
         zoneMinutesSteady: 0,
         zoneMinutesHigh: 0,
         zoneMinutesPeak: 0,
+        canRetryHistory: true,
         sentence: BatteryBreakdownData.resolveSentence(
           hold: hold,
           startPercent: startPercent,
