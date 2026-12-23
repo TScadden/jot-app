@@ -81,7 +81,12 @@ void main() {
     ));
     for (var i = 0; i < 20; i++) {
       await tester.pump(const Duration(milliseconds: 100));
-      if (find.byType(HomeScreen).evaluate().isNotEmpty) return;
+      // skipOffstage: false — the stage under the opening is mounted
+      // but parked Offstage until 3800ms (the under-tree park, Dec 23,
+      // 2026; see main.dart), and finders skip off-stage subtrees.
+      if (find.byType(HomeScreen, skipOffstage: false).evaluate().isNotEmpty) {
+        return;
+      }
     }
     fail('the flow never landed on Home under the splash');
   }
@@ -98,10 +103,11 @@ void main() {
   testWidgets('a daily-summary tap arriving during the opening '
       'is delivered only when the opening finishes', (tester) async {
     await pumpToHomeUnderSplash(tester);
-    // The flow IS home (HomeScreen is in the tree) — under the
-    // pre-fix routing this tap would have raised the sheet over
-    // the opening. The stage is not the gate; the opening is.
-    expect(find.byType(HomeScreen), findsOneWidget);
+    // The flow IS home (HomeScreen is in the tree, parked Offstage
+    // behind the opening) — under the pre-fix routing this tap would
+    // have raised the sheet over the opening. The stage is not the
+    // gate; the opening is.
+    expect(find.byType(HomeScreen, skipOffstage: false), findsOneWidget);
     expect(DailySummaryOpenSignal.instance.hasPendingRequest, isFalse);
 
     dispatchDailySummaryTap();

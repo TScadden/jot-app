@@ -124,12 +124,14 @@ void main() {
       session: _seededStore(),
       onboarding: _fakeOnboardingStore(<String, String>{}),
     ));
-    // Home paints underneath almost at once; the splash covers it
-    // for the whole choreography. At 1300ms — past where the
-    // reverted COLDOPEN rule had already removed the splash — it
-    // must still be on screen, mid-glide/trace.
+    // Home mounts underneath almost at once; the splash covers it
+    // for the whole choreography, which is why the under-tree park
+    // (Dec 23, 2026) keeps it Offstage until 3800ms — mounted, not
+    // laid out or painted, hence skipOffstage: false here. At 1300ms
+    // — past where the reverted COLDOPEN rule had already removed
+    // the splash — the splash must still be on screen, mid-glide.
     await _pumpSteps(tester, 1300);
-    expect(find.byType(HomeScreen), findsOneWidget);
+    expect(find.byType(HomeScreen, skipOffstage: false), findsOneWidget);
     expect(find.byType(SplashScreen), findsOneWidget);
     // Still up late in the choreography (spin-return window) and
     // just before the fixed dismissal.
@@ -154,8 +156,9 @@ void main() {
     ));
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pump(const Duration(milliseconds: 400));
-    // 500ms in: Home is up underneath, the splash still shows.
-    expect(find.byType(HomeScreen), findsOneWidget);
+    // 500ms in: Home is mounted underneath (parked Offstage behind
+    // the opening), the splash still shows.
+    expect(find.byType(HomeScreen, skipOffstage: false), findsOneWidget);
     expect(find.byType(SplashScreen), findsOneWidget);
     // Past the old COLDOPEN exit point the splash still shows:
     // the composition runs to its own completion.
@@ -172,7 +175,7 @@ void main() {
       onboarding: _fakeOnboardingStore(<String, String>{}),
     ));
     await _pumpSteps(tester, 1300);
-    expect(find.byType(WelcomeScreen), findsOneWidget);
+    expect(find.byType(WelcomeScreen, skipOffstage: false), findsOneWidget);
     expect(find.byType(SplashScreen), findsOneWidget);
     final goneAt = await _splashGoneAt(tester, 3400);
     expect(goneAt, isNotNull);

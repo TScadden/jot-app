@@ -793,9 +793,22 @@ class _AppFlowState extends State<AppFlow>
   static const _splashDismissMs = 3900;
   static const _exitMs = 550;
 
+  /// When the parked under-tree comes back on stage (see the park in
+  /// [build]): 100ms before the exit sweep starts, inside the splash's
+  /// own 3800-3900ms dead air, where the logo has finished fading out
+  /// and nothing on screen is moving. The frame that pays the
+  /// deferred layout and paint lands there instead of in the sweep.
+  static const _underParkRevealMs = _splashDismissMs - 100;
+
   late final AnimationController _exitController;
   late final Animation<double> _exit;
   bool _splashVisible = true;
+
+  /// Whether the stage under the opening splash is parked Offstage
+  /// (built and ticking, not laid out or painted). Always false from
+  /// [_underParkRevealMs] on; irrelevant once [_splashVisible] is
+  /// false.
+  bool _underParked = true;
   _FlowStage _stage = _FlowStage.welcome;
   bool _restoringStoredSession = true;
   bool _storedSessionReadFailed = false;
@@ -2763,6 +2776,15 @@ class _AppFlowState extends State<AppFlow>
       parent: _exitController,
       curve: Curves.easeInCubic,
     );
+    // Bring the parked under-tree on stage just before the sweep
+    // (see _underParkRevealMs and the park in build).
+    Future.delayed(
+      const Duration(milliseconds: _underParkRevealMs),
+      () {
+        if (!mounted || !_underParked) return;
+        setState(() => _underParked = false);
+      },
+    );
     // The splash's own 3900ms timeline runs first, then this exit
     // sweep slides it up and off.
     // Audit 6c (Oct 27, 2026) — reduced motion: skip the 550ms exit
@@ -3269,7 +3291,32 @@ class _AppFlowState extends State<AppFlow>
     final screenHeight = MediaQuery.sizeOf(context).height;
     return Stack(
       children: [
-        if (_stage == _FlowStage.welcome &&
+        // Opening-splash under-tree park (Dec 23, 2026): the stage
+        // below the opening — on a logged-in cold start that is the
+        // whole shell, Home included — is built and mounted while
+        // the splash plays, but the splash covers it for every one
+        // of those 3900ms, so laying it out and painting it buys
+        // nothing and costs the opening its frame budget. Measured
+        // on a throwaway probe (mount the real Stack, time 60
+        // pumped frames): with the shell on stage the opening's
+        // frames ran a 5ms median / 12ms p90 with a 95ms spike;
+        // parked Offstage they run 2ms / 3ms. (Founder, Dec 23:
+        // "the intro splash screen is lagging out now".)
+        //
+        // Only layout and paint are skipped. Tickers stay ON, so
+        // Home's entrance animations still run and settle behind
+        // the splash exactly as before, and every load the stage
+        // kicks off in initState is untouched. The stage comes on
+        // stage [_underParkRevealMs] before the exit sweep starts,
+        // while the splash is a still, empty black screen that has
+        // already faded its content out — the one frame that pays
+        // the deferred layout and paint (52ms on the probe) lands
+        // where nothing is moving, instead of inside the sweep.
+        Offstage(
+          offstage: _splashVisible && _underParked,
+          child: Stack(
+            children: [
+              if (_stage == _FlowStage.welcome &&
             (_restoringStoredSession || _storedSessionReadFailed))
           Scaffold(
             backgroundColor: NotelColors.palette.background,
@@ -3389,6 +3436,9 @@ class _AppFlowState extends State<AppFlow>
               revenueCatService: _revenueCat,
               migraineController: _migraineController,
               onLogout: _onLogout),
+            ],
+          ),
+        ),
         if (_splashVisible && animationsDisabled(context))
           // Audit 6c — reduced motion: the splash renders plain, with
           // no exit-sweep Transform/Opacity wrappers applied; it is
