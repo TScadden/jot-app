@@ -991,6 +991,13 @@ class HealthHistorySync {
   static DateTime? _inFlightStartedAt;
   static void Function()? _abandonInFlight;
 
+  /// Drops the in-flight capture's start time while leaving the flight
+  /// itself in place. Test seam only, for the guard in [_liveInFlight]:
+  /// no production path is known to reach this state, so what the test
+  /// pins is the recovery, not a cause.
+  @visibleForTesting
+  static void debugDropFlightStartedAt() => _inFlightStartedAt = null;
+
   /// The in-flight capture to join, unless it has stalled.
   ///
   /// Watch freeze fix (Dec 19, 2026): a capture that stalls (a Health
@@ -1003,9 +1010,23 @@ class HealthHistorySync {
   /// than with a timer, so no timer outlives a capture.
   static Future<bool>? _liveInFlight() {
     final inFlight = _inFlightCapture;
+    if (inFlight == null) return null;
     final startedAt = _inFlightStartedAt;
-    if (inFlight == null || startedAt == null) return inFlight;
-    if (DateTime.now().difference(startedAt) < captureStallLimit) {
+    // A flight with no start time used to be returned unchecked, so
+    // the stall limit below never applied to it and it stayed in
+    // flight for the life of the isolate — every app open joined a
+    // future that would never settle, and nothing was captured,
+    // scored or pushed to the watch again until the app was killed.
+    // No production path is known to reach that state — the start
+    // time is stamped a few synchronous statements after the flight
+    // is set. (A device snapshot showing inFlight true with a null
+    // startedAtMs is NOT this: that field is the wrapper's own
+    // _captureStartedAtMs, and the run is simply waiting on the
+    // native claim.) But a flight we cannot time is a flight we
+    // cannot vouch for, and the cost of being wrong is an app that
+    // needs killing, so it is abandoned like a stalled one.
+    if (startedAt != null &&
+        DateTime.now().difference(startedAt) < captureStallLimit) {
       return inFlight;
     }
     _abandonInFlight?.call();
