@@ -8,6 +8,8 @@ import '../../data/chest_service.dart';
 import '../../data/medications.dart';
 import '../../data/onboarding_sync_outbox.dart';
 import '../../data/settings_store.dart';
+import '../../data/streak_engine.dart';
+import '../../data/streak_store.dart';
 import '../../data/tabs_backend.dart';
 import '../../data/text_caps.dart';
 import '../../data/xp_service.dart';
@@ -37,6 +39,7 @@ class ProfileScreen extends StatefulWidget {
     this.xpService,
     this.chestService,
     this.onboardingSyncOutbox,
+    this.streakStore,
     this.onOpenUserProfile,
   });
 
@@ -44,6 +47,9 @@ class ProfileScreen extends StatefulWidget {
   final SettingsStore? settingsStore;
   final XpService? xpService;
   final ChestService? chestService;
+
+  /// The settled streak state the two streak tiles read.
+  final StreakStore? streakStore;
 
   /// The onboarding outbox a landed context push supersedes against.
   /// Injectable so a test can watch the supersession.
@@ -70,6 +76,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   String _nickname = '';
   String? _avatarId;
   int _currentStreak = 0;
+  int _bestStreak = 0;
   String _medicationsRaw = '[]';
   String _medHintDismissedKey = '';
   String? _saveError;
@@ -97,6 +104,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final hidden = await _store.getUserContextHidden();
     final body = await _backend.fetchSyncPull();
     unawaited(_xp.sync());
+    // The streak loads on its own, after this: a slow or missing
+    // streak record must not hold the whole screen at its spinner.
+    unawaited(_loadStreak());
     if (!mounted) return;
     setState(() {
       _contextHidden = hidden;
@@ -113,13 +123,41 @@ class _ProfileScreenState extends State<ProfileScreen> {
         if (nick is String) _nickname = nick;
         final avatar = p['avatarId'];
         if (avatar is String && avatar.isNotEmpty) _avatarId = avatar;
-        final streak = body['currentStreak'];
-        if (streak is int) _currentStreak = streak;
         final meds = p['medications'];
         if (meds is String) _medicationsRaw = meds;
       }
       _loaded = true;
     });
+  }
+
+  /// The two streak tiles. Read from the settled StreakState, the
+  /// same source the Streak screen reads: the sync pull's profile
+  /// carries no live count, and reading it there showed 0 beside a
+  /// 61-day streak (Tyson, Dec 23 2026).
+  Future<void> _loadStreak() async {
+    final streak = await _streakState();
+    if (!mounted || streak == null) return;
+    setState(() {
+      _currentStreak = streakCurrent(streak, DateTime.now());
+      _bestStreak = streakBest(streak);
+    });
+  }
+
+  /// The settled streak state, loaded if this is the first screen
+  /// to ask for it. Null when there is no record at all, in which
+  /// case the tiles keep their zeros rather than invent a run.
+  Future<StreakState?> _streakState() async {
+    final store = widget.streakStore ?? StreakStore.instance;
+    var s = store.state;
+    if (s == null || !s.seeded) {
+      try {
+        await store.ensureLoaded();
+      } catch (_) {
+        return null;
+      }
+      s = store.state;
+    }
+    return (s != null && s.seeded) ? s : null;
   }
 
   Future<void> _pushContext(String text) async {
@@ -160,6 +198,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
           XpCopy.screenTitle,
           style: TextStyle(fontWeight: FontWeight.w800),
         ),
+        actions: [
+          IconButton(
+            key: const ValueKey('profile_earn_help'),
+            icon: const Icon(Icons.help_outline),
+            tooltip: XpCopy.earnHeading,
+            onPressed: _showEarnSheet,
+          ),
+        ],
       ),
       body: AnimatedBuilder(
         animation: Listenable.merge([xp, BadgeService.instance]),
@@ -170,8 +216,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
               _hero(xp.state),
               const SizedBox(height: 12),
               _tiles(),
-              const SizedBox(height: 12),
-              _earnCard(),
               const SizedBox(height: 12),
               _contextCard(),
               const SizedBox(height: 12),
@@ -298,7 +342,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   Widget _tiles() {
     final badges = BadgeService.instance.snapshot;
-    final chests = (widget.chestService ?? ChestService.instance).totalCount;
     return Row(
       children: [
         _tile('$_currentStreak', 'Day streak'),
@@ -308,7 +351,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
           'Badges',
         ),
         const SizedBox(width: 9),
-        _tile('$chests', 'Chests waiting'),
+        // Not a chest count: chests present themselves the moment
+        // they drop, so a number here would almost always read 0
+        // and tell nobody anything (Tyson, Dec 23 2026).
+        _tile('$_bestStreak', 'Best streak'),
       ],
     );
   }
@@ -338,6 +384,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  /// How you earn XP, behind the ? on the app bar (Tyson,
+  /// Dec 23 2026): it is reference, read once, so it no longer
+  /// sits between the tiles and the context editor.
+  void _showEarnSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: NotelColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (context) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+          child: _earnCard(),
         ),
       ),
     );
