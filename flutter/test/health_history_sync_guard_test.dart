@@ -310,10 +310,10 @@ void main() {
       await _flush();
       expect(hc.restingHrCalls, 1);
 
-      // Observed on a real device for 22 hours: in flight, no start
-      // time, stage idle, no capture run recorded. The stall limit
-      // used to skip a flight it could not time, so every later open
-      // joined this future and nothing was captured again.
+      // The stall limit used to skip a flight it could not time, so
+      // such a flight would be joined for the life of the isolate and
+      // nothing would be captured again. No production path is known
+      // to reach it, hence the seam.
       HealthHistorySync.debugDropFlightStartedAt();
 
       final hc2 = _GatedHc();

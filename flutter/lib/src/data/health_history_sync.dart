@@ -992,10 +992,9 @@ class HealthHistorySync {
   static void Function()? _abandonInFlight;
 
   /// Drops the in-flight capture's start time while leaving the flight
-  /// itself in place, reproducing the wedged state seen on a real
-  /// device (in flight, no start time, nothing progressing). Test seam
-  /// only: the production path that reaches it has not been pinned
-  /// down, so what is pinned here is the recovery, not the cause.
+  /// itself in place. Test seam only, for the guard in [_liveInFlight]:
+  /// no production path is known to reach this state, so what the test
+  /// pins is the recovery, not a cause.
   @visibleForTesting
   static void debugDropFlightStartedAt() => _inFlightStartedAt = null;
 
@@ -1018,12 +1017,14 @@ class HealthHistorySync {
     // flight for the life of the isolate — every app open joined a
     // future that would never settle, and nothing was captured,
     // scored or pushed to the watch again until the app was killed.
-    // The founder's device sat in exactly that state for 22 hours
-    // (Dec 23, 2026: inFlight true, startedAtMs null, stage idle, no
-    // capture run recorded since the previous evening, and his watch
-    // stuck with no Daily Score). A flight we cannot time is a
-    // flight we cannot vouch for: abandon it and let the caller
-    // start a fresh one, which is what the stall limit is for.
+    // No production path is known to reach that state — the start
+    // time is stamped a few synchronous statements after the flight
+    // is set. (A device snapshot showing inFlight true with a null
+    // startedAtMs is NOT this: that field is the wrapper's own
+    // _captureStartedAtMs, and the run is simply waiting on the
+    // native claim.) But a flight we cannot time is a flight we
+    // cannot vouch for, and the cost of being wrong is an app that
+    // needs killing, so it is abandoned like a stalled one.
     if (startedAt != null &&
         DateTime.now().difference(startedAt) < captureStallLimit) {
       return inFlight;
