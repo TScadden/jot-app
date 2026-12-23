@@ -1,0 +1,21 @@
+{
+ "conditionTags": [
+  "Selective IgA Deficiency"
+ ],
+ "detail": "There is no cure for selective IgA deficiency, and the MedlinePlus Medical Encyclopedia describes care built around reducing and treating infections rather than replacing the missing antibody. Standard immunoglobulin replacement is not the usual answer here, because the preparations contain little IgA and because some people with a complete deficiency can react to it; that is a decision only an immunologist should make.\n\nWhat sources do describe is antibiotics when bacterial infections occur, keeping up with recommended vaccines, and watching for the conditions that travel with IgA deficiency, including gut inflammation, celiac disease, and autoimmune problems. People with a complete deficiency may need IgA-depleted blood products, so it is worth having that on record with your doctor and before any planned surgery. New or worsening patterns, such as infections that keep returning after treatment, are a reason to ask about a fuller immune workup.\n\nTabs is not endorsing or verifying this material. Talk to your doctor about managing infections and about what to flag before surgery or a transfusion.",
+ "id": "iga_deficiency_management",
+ "sourceHandle": "",
+ "sourceName": "MedlinePlus",
+ "sourcePlatform": "Article",
+ "sourceUrl": "https://medlineplus.gov/ency/article/001476.htm",
+ "sourceVideoTitle": "Selective deficiency of IgA: MedlinePlus Medical Encyclopedia",
+ "summary": "MedlinePlus describes care for selective IgA deficiency as managing infections rather than replacing the missing antibody: antibiotics when infections occur, recommended vaccines, and IgA-depleted blood products for people with a complete deficiency.",
+ "takeaways": [
+  "care manages infections; the missing iga is not routinely replaced",
+  "keep up with the vaccines your doctor recommends",
+  "repeated infections after treatment are a reason to ask for a fuller immune workup",
+  "put a complete iga deficiency on record before surgery or a transfusion"
+ ],
+ "title": "Living with selective IgA deficiency",
+ "videoDurationSeconds": 0
+}

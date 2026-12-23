@@ -110,12 +110,20 @@ void main() {
     'Adenomyosis',
     'Craniocervical Instability (CCI)',
     'Median Arcuate Ligament Syndrome (MALS)',
+    // Immunodeficiency batch (Dec 23, 2026).
+    'Common Variable Immunodeficiency (CVID)',
+    'Primary Immunodeficiency (PI)',
+    'Secondary Immunodeficiency (Acquired)',
+    'Selective IgA Deficiency',
+    'IgG Subclass Deficiency',
+    'Specific Antibody Deficiency (SAD)',
+    'Hypogammaglobulinemia',
   ];
 
   test('real rootBundle loads the full library (production path)',
       () async {
     final entries = await loadResearchEntries(rootBundle);
-    expect(entries.length, 219,
+    expect(entries.length, 227,
         reason: 'the bundled library should load every entry file');
     for (final condition in coveredConditions) {
       expect(entriesForCondition(entries, condition), isNotEmpty,
@@ -130,7 +138,7 @@ void main() {
         .whereType<File>()
         .where((f) => f.path.endsWith('.json'))
         .toList();
-    expect(files.length, 219);
+    expect(files.length, 227);
 
     final ids = <String>{};
     final covered = <String>{};

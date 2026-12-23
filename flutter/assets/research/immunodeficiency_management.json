@@ -1,0 +1,26 @@
+{
+ "conditionTags": [
+  "Common Variable Immunodeficiency (CVID)",
+  "Primary Immunodeficiency (PI)",
+  "Secondary Immunodeficiency (Acquired)",
+  "IgG Subclass Deficiency",
+  "Specific Antibody Deficiency (SAD)",
+  "Hypogammaglobulinemia"
+ ],
+ "detail": "NIAID describes how doctors reach a CVID diagnosis by weighing a person's infection history and digestive symptoms against lab tests that show very low immunoglobulin levels and poor antibody responses to immunization. That last part matters: the question is not only how much antibody is present, but whether the body can make useful antibody when challenged.\n\nThe mainstay of treatment NIAID describes is immunoglobulin replacement, made from antibodies donated by healthy blood donors and given either intravenously or by injection under the skin, to partly restore antibody levels. Frequent bacterial infections are treated with antibiotics, and other complications are treated as they arise. Replacement is a long-term therapy rather than a cure, and the route, dose, and interval are decisions for an immunologist. Where an antibody deficiency is secondary to another condition or a medicine, sources describe treating that underlying cause as the first move, with immunoglobulin used in selected cases.\n\nTabs is not endorsing or verifying this material. Talk to your doctor about treatment for an antibody deficiency; never start, stop, or change medicines on your own.",
+ "id": "immunodeficiency_management",
+ "sourceHandle": "",
+ "sourceName": "NIAID",
+ "sourcePlatform": "Article",
+ "sourceUrl": "https://www.niaid.nih.gov/diseases-conditions/common-variable-immunodeficiency-cvid",
+ "sourceVideoTitle": "Common Variable Immunodeficiency (CVID) | NIAID",
+ "summary": "NIAID describes the mainstay of CVID care as immunoglobulin replacement, given into a vein or under the skin to partly restore antibody levels, alongside antibiotics for bacterial infections and tailored treatment for other complications.",
+ "takeaways": [
+  "immunoglobulin replacement partly restores antibody levels; it is not a cure",
+  "it can be given into a vein or under the skin, on a schedule set by your doctor",
+  "diagnosis looks at vaccine response, not just how much antibody is present",
+  "bacterial infections are treated promptly with antibiotics"
+ ],
+ "title": "Immunoglobulin replacement and infection care",
+ "videoDurationSeconds": 0
+}

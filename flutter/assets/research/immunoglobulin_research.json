@@ -1,0 +1,24 @@
+{
+ "conditionTags": [
+  "Common Variable Immunodeficiency (CVID)",
+  "Primary Immunodeficiency (PI)",
+  "Secondary Immunodeficiency (Acquired)",
+  "Hypogammaglobulinemia"
+ ],
+ "detail": "A 2025 review in Frontiers in Immunology gathered the patient-reported outcomes of conventional subcutaneous immunoglobulin, the under-the-skin route, in people with secondary immunodeficiency, drawing on 11 mostly real-world studies. Most of those studies reported better health-related quality of life after people started subcutaneous immunoglobulin or switched to it from the intravenous route, while a few found no significant change, which the authors suggest may be because quality of life was already high at the start.\n\nSatisfaction was similar to that reported in primary immunodeficiency, and what people valued was practical: being able to infuse at home, a flexible schedule, and convenience. Several studies reported fewer infections and less antibiotic use, comparable to or better than the intravenous route, and fewer whole-body side effects, though reactions at the infusion site were more common. The authors frame these findings as material for shared decision-making with a clinician rather than proof that one route is better, noting that the studies were small and rarely designed to measure patient-reported outcomes in the first place.\n\nTabs is not endorsing or verifying this material. Talk to your doctor about which immunoglobulin route fits your situation.",
+ "id": "immunoglobulin_research",
+ "sourceHandle": "",
+ "sourceName": "Frontiers in Immunology",
+ "sourcePlatform": "Article",
+ "sourceUrl": "https://pmc.ncbi.nlm.nih.gov/articles/PMC11967276",
+ "sourceVideoTitle": "Patient-reported outcomes with subcutaneous immunoglobulin in secondary immunodeficiency",
+ "summary": "A 2025 Frontiers in Immunology review of 11 mostly real-world studies found that most people with secondary immunodeficiency reported better quality of life after starting subcutaneous immunoglobulin or switching to it from the intravenous route.",
+ "takeaways": [
+  "most studies reported better quality of life on the under-the-skin route",
+  "people valued home infusion and a flexible schedule most",
+  "site reactions were more common, whole-body side effects less so",
+  "the evidence is small-scale: treat it as input for a conversation with your doctor"
+ ],
+ "title": "What people report on under-the-skin immunoglobulin",
+ "videoDurationSeconds": 0
+}
