@@ -1,1 +1,1 @@
-Profile fixes: the Day streak tile now reads your real streak instead of 0, Best streak replaces the chests-waiting count, and how you earn XP moved behind the ? on the app bar. Leaving the chest reward screen mid-animation no longer delays a free level or a freeze the chest paid you.
+Your watch now shows today's heart rate spikes even while the phone is still reading the day. Opening the app is smoother too: the splash no longer stutters while the first screen gets ready.
