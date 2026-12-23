@@ -139,9 +139,10 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
   /// or one whose result names failed metrics, reports failed —
   /// a failed history read must never masquerade as empty history.
   Future<({HistoryUnion? value, bool failed})> _unionGuarded(
-      Future<HistoryUnion> Function() call) async {
+      Future<HistoryUnion> Function() call,
+      {Duration timeout = const Duration(seconds: 10)}) async {
     try {
-      final value = await call().timeout(const Duration(seconds: 10));
+      final value = await call().timeout(timeout);
       return (value: value, failed: value.failedMetrics.isNotEmpty);
     } catch (_) {
       return (value: null, failed: true);
@@ -281,6 +282,19 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
     return _readGuardedClaim(call);
   }
 
+  /// Soft budget for the screen's fresh history refresh, with the
+  /// outer guard just past it. A union that runs over its budget
+  /// returns the stored rows it already has; the outer guard throws
+  /// the whole union away, so the guard must never be the shorter
+  /// of the two (it was: a flat 10s outer guard over an unbounded
+  /// union, which on a device whose Health Connect reads are slow
+  /// discarded the stored history every time — no selectable days,
+  /// no resting-HR fallback).
+  static const _historyBudget = Duration(seconds: 25);
+
+  /// The export's deeper read gets its own, longer pair.
+  static const _exportBudget = Duration(seconds: 90);
+
   static const _unavailable =
       'Could not load your metrics. Check your connection and try again.';
 
@@ -375,13 +389,15 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
     _grantSnapshot = grant;
     final missing = grant?.missingIfKnown;
 
-    // ONE 7-day history read serves both consumers: the resting-HR
+    // The 7-day history serves two consumers: the resting-HR
     // fallback for the selected day and the day-selector / calendar
-    // availability set. It used to run twice in series (the fallback
-    // first, then this one), which is what made the resting tile sit
-    // on "Loading resting HR history" long after the other five had
-    // painted. Starting it here also overlaps it with the six day
-    // reads instead of queueing it behind them.
+    // availability set. It is read store-first — the stored slice
+    // alone, which is local and immediate — and the fresh Health
+    // Connect refresh runs behind it and only adds to what the
+    // store already gave. The old single read waited on Health
+    // Connect for both, so on a device whose reads are slow nothing
+    // arrived at all: every past day stayed dimmed and Resting HR
+    // fell through to "No Data Recorded".
     final unionMetrics = <HistoryMetric>{
       if (hcShouldAttemptRead(
           reportMetricPermissions[HistoryMetric.restingHr]!, missing))
@@ -391,13 +407,22 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
           anySufficient: true))
         HistoryMetric.calories,
     };
-    final historyFuture = unionMetrics.isEmpty
+    final storedHistory = unionMetrics.isEmpty
         ? null
-        : _unionGuarded(() => _queries.loadDays(7, metrics: unionMetrics));
+        : _unionGuarded(() => _queries.loadDays(7,
+            metrics: unionMetrics, fetchFromHealthConnect: false));
+    final freshHistory = unionMetrics.isEmpty
+        ? null
+        : _unionGuarded(
+            () => _queries.loadDays(7,
+                metrics: unionMetrics,
+                readTimeout: HealthConnectService.readTimeout,
+                unionBudget: _historyBudget),
+            timeout: _historyBudget + const Duration(seconds: 5));
 
     final seq = ++_partialSeq;
     final data = await _loadDate(_selectedDate, hcConnected: _anyHcAttempt,
-        history: historyFuture,
+        history: storedHistory,
         onPartial: (partial, resolved) =>
             _paintPartial(partial, resolved, scope, ticket, seq));
     if (!await _current(scope, ticket)) return;
@@ -408,18 +433,45 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
       _data = data;
     });
 
-    final union = (await historyFuture)?.value;
+    final stored = (await storedHistory)?.value;
     if (!await _current(scope, ticket)) return;
     if (!mounted) return;
     setState(() {
-      _datesWithData = {
-        ...?union?.restingHr.keys,
-        ...?union?.sleepMinutes.keys,
-        ...?union?.calories.keys,
-      };
+      _datesWithData = _availableDates(stored);
       _localBusy = false;
     });
+
+    // The fresh refresh only ever adds: a day Health Connect knows
+    // about that the store has not caught up with yet, and today's
+    // resting HR when neither the day read nor the store had it.
+    final fresh = (await freshHistory)?.value;
+    if (fresh == null) return;
+    if (!await _current(scope, ticket)) return;
+    if (!mounted) return;
+    setState(() {
+      _datesWithData = {..._datesWithData, ..._availableDates(fresh)};
+      if (_data.restingHr == null) {
+        final refreshed = fresh.restingHr[_selectedKey];
+        if (refreshed != null && refreshed > 0) {
+          _data = _MetricsData(
+            avgHr: _data.avgHr,
+            weightLbs: _data.weightLbs,
+            breathingRate: _data.breathingRate,
+            bloodOxygen: _data.bloodOxygen,
+            restingHr: refreshed,
+            hrv: _data.hrv,
+            hcConnected: _data.hcConnected,
+          );
+        }
+      }
+    });
   }
+
+  static Set<String> _availableDates(HistoryUnion? union) => {
+    ...?union?.restingHr.keys,
+    ...?union?.sleepMinutes.keys,
+    ...?union?.calories.keys,
+  };
 
   /// Paints the metrics that have already landed, leaving the rest on
   /// their own loading state. [seq] fences a slow partial from an
@@ -553,8 +605,9 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
         // The fallback is an independent range lookup, shared with
         // the day-selector read when the caller started one.
         final hist = await (history ??
-            _unionGuarded(() =>
-                _queries.loadDays(7, metrics: {HistoryMetric.restingHr})));
+            _unionGuarded(() => _queries.loadDays(7,
+                metrics: {HistoryMetric.restingHr},
+                fetchFromHealthConnect: false)));
         anyReadFailed = anyReadFailed || hist.failed;
         restingHr = hist.value?.restingHr[key];
         await onPartial(snapshot(), {_mResting});
@@ -648,14 +701,23 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
       // The F5(a) discipline is preserved through the union's
       // per-metric failure flags: any failed fresh read among the
       // exported metrics aborts, exactly as before.
-      final unionRes = await _unionGuarded(() => _queries.loadDays(
-            resolvedDays,
-            metrics: {
-              HistoryMetric.restingHr,
-              HistoryMetric.sleep,
-              if (includeSpikes && days != -1) HistoryMetric.spikes,
-            },
-          ));
+      // The export reads far deeper than the screen does, so it
+      // carries its own budget with the outer guard just past it.
+      // Under the old flat 10s guard a deep range on a device with
+      // slow Health Connect reads could only ever report failure.
+      final unionRes = await _unionGuarded(
+        () => _queries.loadDays(
+          resolvedDays,
+          metrics: {
+            HistoryMetric.restingHr,
+            HistoryMetric.sleep,
+            if (includeSpikes && days != -1) HistoryMetric.spikes,
+          },
+          readTimeout: HealthConnectService.readTimeout,
+          unionBudget: _exportBudget,
+        ),
+        timeout: _exportBudget + const Duration(seconds: 5),
+      );
       if (!await _current(scope, ticket)) return;
       if (unionRes.failed || unionRes.value == null) {
         if (!mounted) return;

@@ -65,9 +65,16 @@ class _Device extends HealthConnectService {
   Future<double?> readHrvRmssd(String date) async => 42.4;
 }
 
+/// The screen reads history twice: the stored slice
+/// (fetchFromHealthConnect false), which is local and feeds the day
+/// selector and the resting-HR fallback, and the fresh Health
+/// Connect refresh behind it. The two are gated separately here so a
+/// test can hold the fresh one open for as long as it likes.
 class _PickerHistory extends HealthHistoryQueries {
   final Completer<HistoryUnion> gate = Completer();
+  final Completer<HistoryUnion> freshGate = Completer();
   int reads = 0;
+  int freshReads = 0;
 
   @override
   Future<HistoryUnion> loadDays(int days, {
@@ -80,12 +87,24 @@ class _PickerHistory extends HealthHistoryQueries {
     Duration? unionBudget,
     int? maxFetchDays,
   }) {
+    if (fetchFromHealthConnect) {
+      freshReads++;
+      return freshGate.future;
+    }
     reads++;
     return gate.future;
   }
 
-  void finish({Map<String,int> restingHr=const {}}) {
-    gate.complete(HistoryUnion(startDate:'2026-12-14', endDate:'2026-12-21', restingHr:restingHr));
+  HistoryUnion _union(Map<String,int> restingHr) => HistoryUnion(
+      startDate:'2026-12-14', endDate:'2026-12-21', restingHr:restingHr);
+
+  void finish({Map<String,int> restingHr=const {}, bool fresh=true}) {
+    gate.complete(_union(restingHr));
+    if (fresh && !freshGate.isCompleted) freshGate.complete(_union(restingHr));
+  }
+
+  void finishFresh({Map<String,int> restingHr=const {}}) {
+    freshGate.complete(_union(restingHr));
   }
 }
 
@@ -129,6 +148,7 @@ void main() {
     expect(hc.heartReads,1);
     expect(hc.weightReads,1);
     expect(history.reads,1);
+    expect(history.freshReads,1);
     expect(profile.pull.isCompleted,isFalse);
     expect(history.gate.isCompleted,isFalse);
     expect(find.text('80'),findsOneWidget);
@@ -164,6 +184,38 @@ void main() {
     expect(find.text('157'),findsOneWidget);
     expect(find.text('57'),findsOneWidget);
     expect(find.text('Loading resting HR history'),findsNothing);
+  });
+
+  testWidgets('stored history alone makes past days selectable and answers resting HR while the fresh Health Connect read never returns', (tester) async {
+    final profile=_profile();
+    final hc=_Device(weight:71,resting:null);
+    final history=_PickerHistory();
+    await _mount(tester,profile,hc,history,await _snapshot());
+    final now=DateTime.now();
+    String key(int back){
+      final d=DateTime(now.year,now.month,now.day-back);
+      return '${d.year}-${d.month.toString().padLeft(2,'0')}-${d.day.toString().padLeft(2,'0')}';
+    }
+    // Only the stored slice answers. The fresh read is left hanging,
+    // exactly as it behaves on a device whose Health Connect reads
+    // run long: the stored days must still be selectable and the
+    // resting-HR fallback must still be answered from the store.
+    history.gate.complete(HistoryUnion(startDate:key(6), endDate:key(0),
+        restingHr:{key(0):57, key(2):55, key(3):56}));
+    profile.pull.complete(null);
+    await tester.pumpAndSettle();
+    expect(history.freshGate.isCompleted,isFalse);
+    expect(find.text('57'),findsOneWidget);
+    expect(find.text('Loading resting HR history'),findsNothing);
+    expect(find.text('No Data Recorded'),findsNothing);
+    final day=DateTime(now.year,now.month,now.day-2).day.toString();
+    final opacity=tester.widget<Opacity>(find.ancestor(
+        of: find.text(day), matching: find.byType(Opacity)).first);
+    expect(opacity.opacity,1);
+    // Let the hanging read finish so its guard timer is not left
+    // pending past the test.
+    history.finishFresh();
+    await tester.pumpAndSettle();
   });
 
   testWidgets('late successful profile fills only missing fallbacks without repeating device reads', (tester) async {
@@ -202,6 +254,7 @@ void main() {
     expect(find.text('154'),findsOneWidget);
     expect(hc.heartReads,1);
     expect(history.reads,1);
+    expect(history.freshReads,1);
   });
 
   testWidgets('account switch invalidates displayed readings and ignores both late results', (tester) async {
