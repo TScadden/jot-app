@@ -483,11 +483,12 @@ token: 't',
       // Only the POTS entry shows for the POTS condition.
       expect(find.text('POTS overview'), findsOneWidget);
       expect(find.text('MCAS basics'), findsNothing);
-      // Takeaway bullets render.
-      expect(find.textContaining('Drink more fluids'), findsOneWidget);
-      // Tap to expand → detail shows.
+      // Reading-list redesign (Dec 2026, option C): the list shows the
+      // entry as a hero card; takeaways and detail live on its page.
+      expect(find.textContaining('Drink more fluids'), findsNothing);
       await tester.tap(find.text('POTS overview'));
       await tester.pumpAndSettle();
+      expect(find.text('Drink more fluids'), findsOneWidget);
       expect(find.text('Full detail text here.'), findsOneWidget);
     });
 
