@@ -9,6 +9,8 @@ import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/uuid_v4.dart';
 import 'package:tabs_lab/src/data/voice_input.dart';
 import 'package:tabs_lab/src/data/workout_table.dart';
+import 'package:tabs_lab/src/data/workout_zone_ai.dart';
+import 'package:tabs_lab/src/data/workout_zone_cache.dart';
 import 'package:tabs_lab/src/features/tools/body_workout.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
@@ -628,7 +630,22 @@ class BodyInfoScreen extends StatefulWidget {
 
   final OfflineSyncSnapshot? snapshot;
 
-  const BodyInfoScreen({super.key, this.backend, this.snapshot});
+  /// Injectable for tests: the phrase → zones memory behind the AI
+  /// fallback, and the fallback call itself.
+  final WorkoutZoneCache? zoneCache;
+  final Future<List<String>?> Function({
+    required TabsBackend backend,
+    required String text,
+    required List<String> allowedZones,
+  })? zoneResolver;
+
+  const BodyInfoScreen({
+    super.key,
+    this.backend,
+    this.snapshot,
+    this.zoneCache,
+    this.zoneResolver,
+  });
 
   @override
   State<BodyInfoScreen> createState() => _BodyInfoScreenState();
@@ -645,6 +662,13 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
   List<BodyCondition> _conditions = const [];
   String? _expandedId;
   _ActiveFilter _activeFilter = _ActiveFilter.all;
+
+  /// Phrases the table could not read, and the zones the AI
+  /// resolved them to. Loaded from storage, grown as workouts are
+  /// logged, and folded into every zone evaluation.
+  late final WorkoutZoneCache _zoneCache;
+  Map<String, List<String>> _zoneOverrides = const {};
+  bool _resolvingZones = false;
 
   // Workout layer + figure state (Nov 20, 2026 revamp).
   List<QuickLogEntry> _entries = const [];
@@ -679,6 +703,25 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
   void initState() {
     super.initState();
     _backend = widget.backend ?? TabsBackend();
+    _zoneCache = widget.zoneCache ?? WorkoutZoneCache();
+    // Loads without blocking the first render; when it resolves,
+    // previously AI-resolved workouts light their zones again,
+    // with no network.
+    _zoneCache.load().then((entries) {
+      if (!mounted || entries.isEmpty) return;
+      setState(() {
+        _zoneOverrides = entries;
+        final table = _workoutTable;
+        if (table != null) {
+          _workouts = evaluateBodyWorkouts(
+            _entries,
+            table,
+            DateTime.now().millisecondsSinceEpoch,
+            zoneOverrides: _zoneOverrides,
+          );
+        }
+      });
+    });
     _load();
     // The persisted manual override loads WITHOUT blocking the
     // first render (secure storage can be slow, and in widget
@@ -750,7 +793,12 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
         }
         _workoutTable = table;
         _workouts = table != null
-            ? evaluateBodyWorkouts(rows, table, nowMs)
+            ? evaluateBodyWorkouts(
+                rows,
+                table,
+                nowMs,
+                zoneOverrides: _zoneOverrides,
+              )
             : BodyWorkoutState.empty;
         _loading = false;
       });
@@ -1899,20 +1947,67 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
             _entries,
             table,
             DateTime.now().millisecondsSinceEpoch,
+            zoneOverrides: _zoneOverrides,
           );
         }
         _workoutCtrl.clear();
       });
       final parsed = table?.parse(text);
-      _setWorkoutMsg(
-        parsed != null && parsed.matched
-            ? 'Workout logged — zones are lit.'
-            : 'Logged as a note — no zones matched, so nothing lit up.',
-      );
+      if (parsed != null && parsed.matched) {
+        _setWorkoutMsg('Workout logged — zones are lit.');
+      } else if (_zoneOverrides.containsKey(normalizeWorkoutPhrase(text))) {
+        // Asked before, remembered since: no call, no wait.
+        _setWorkoutMsg('Workout logged — zones are lit.');
+      } else {
+        _setWorkoutMsg('Logged — reading which muscles that hit…');
+        await _resolveZonesWithAi(text, table);
+      }
     } catch (_) {
       _setWorkoutMsg('Could not save that workout — try again.', error: true);
     } finally {
       if (mounted) setState(() => _loggingWorkout = false);
+    }
+  }
+
+  /// The AI fallback: only for a line the table could not read at
+  /// all. The answer is written to the cache, so the same phrase
+  /// never costs a second call, and a failure leaves the entry a
+  /// plain note — what happened before this existed.
+  Future<void> _resolveZonesWithAi(String text, WorkoutTable? table) async {
+    if (_resolvingZones) return;
+    setState(() => _resolvingZones = true);
+    try {
+      final resolver = widget.zoneResolver ?? fetchWorkoutZones;
+      final zones = await resolver(
+        backend: _backend,
+        text: text,
+        allowedZones: allBodyZones,
+      );
+      if (!mounted) return;
+      if (zones == null || zones.isEmpty) {
+        _setWorkoutMsg(
+          'Logged as a note — no zones matched, so nothing lit up.',
+        );
+        return;
+      }
+      await _zoneCache.remember(text, zones);
+      if (!mounted) return;
+      setState(() {
+        _zoneOverrides = _zoneCache.entries;
+        if (table != null) {
+          _workouts = evaluateBodyWorkouts(
+            _entries,
+            table,
+            DateTime.now().millisecondsSinceEpoch,
+            zoneOverrides: _zoneOverrides,
+          );
+        }
+      });
+      _setWorkoutMsg(
+        'Workout logged — ${workoutLabelForZones(zones).toLowerCase()} lit up.',
+      );
+    } finally {
+      if (mounted) setState(() => _resolvingZones = false);
     }
   }
 
