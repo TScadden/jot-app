@@ -71,6 +71,10 @@ import 'package:tabs_lab/src/theme/animations.dart';
 
 // ── Stage geometry ─────────────────────────────────────────────────
 
+/// The note logo the opening blooms in. Precached by main()'s
+/// bootstrap so its decode never lands on an animation frame.
+const String openingLogoAsset = 'assets/images/ic_tabs_note.png';
+
 /// Stage width the timeline math is authored in.
 const double openingStageWidth = 540;
 
@@ -162,6 +166,32 @@ double openingTraceProgressAt(int ms) =>
 /// ECG trace opacity: 1.00 until 2300ms, fading linearly to 0.00 by
 /// 2750ms — all the way into the background, gone.
 double openingTraceOpacityAt(int ms) => 1.0 - _seg(ms, 2300, 2750);
+
+/// The stage-x the trace draw has reached at [progress] of the
+/// path's total length — the x where
+/// `extractPath(0, length × progress)` ends. The trace's x only ever
+/// increases along the path, so the drawn length maps to exactly one
+/// x, which is what lets the reveal be a vertical clip over a trace
+/// painted once (see [_OpeningTracePainter]).
+double openingTraceStageXAt(double progress) {
+  final points = _OpeningTracePainter._points;
+  if (progress <= 0) return points.first.dx;
+  if (progress >= 1) return points.last.dx;
+  var total = 0.0;
+  for (var i = 1; i < points.length; i++) {
+    total += (points[i] - points[i - 1]).distance;
+  }
+  var target = total * progress;
+  for (var i = 1; i < points.length; i++) {
+    final seg = points[i] - points[i - 1];
+    final len = seg.distance;
+    if (target <= len) {
+      return points[i - 1].dx + seg.dx * (len == 0 ? 0 : target / len);
+    }
+    target -= len;
+  }
+  return points.last.dx;
+}
 
 /// Injectable read of the Opening sound setting for tests. The
 /// default (null) reads [SettingsStore.getOpeningSoundEnabled].
@@ -328,32 +358,62 @@ class _OpeningFrame extends StatelessWidget {
         );
         final wordBaselineY =
             (_openingTraceBaselineStageY - openingWordBaselineGapStagePx) * sy;
+        // The asset is 512x512 and draws at ~120 stage-px, so without
+        // cacheWidth/cacheHeight the opening decodes and uploads ~18x
+        // the pixels it shows — on the first frames of the bloom, the
+        // one moment of the animation that has no slack. Decoding at
+        // the size it is drawn at also makes the precache in main()'s
+        // bootstrap cheap (see openingLogoAsset).
+        final logoPx = (logoSize * MediaQuery.devicePixelRatioOf(context))
+            .round()
+            .clamp(1, 512);
         Widget logo = Image.asset(
-          'assets/images/ic_tabs_note.png',
+          openingLogoAsset,
           width: logoSize,
           height: logoSize,
+          cacheWidth: logoPx,
+          cacheHeight: logoPx,
         );
         if (animated) {
-          logo = Opacity(
-            opacity: logoOpacity,
-            child: Transform.rotate(
-              angle: logoRotationDeg * math.pi / 180,
-              child: Transform.scale(scale: logoScale, child: logo),
+          // Its own layer: the logo changes every frame (opacity,
+          // rotation, scale), and without this boundary each of those
+          // frames would re-rasterise the full-screen trace sitting
+          // behind it in the same layer.
+          logo = RepaintBoundary(
+            child: Opacity(
+              opacity: logoOpacity,
+              child: Transform.rotate(
+                angle: logoRotationDeg * math.pi / 180,
+                child: Transform.scale(scale: logoScale, child: logo),
+              ),
             ),
           );
         }
         return Stack(
           children: [
-            Positioned.fill(
-              child: CustomPaint(
-                // Ship marker (ACCEPTANCE R8): keep this literal exact.
-                key: const ValueKey('tabs_opening_trace_v2'),
-                painter: _OpeningTracePainter(
-                  progress: traceProgress,
-                  opacity: traceOpacity,
+            // The trace is painted ONCE, whole, inside a
+            // RepaintBoundary, and drawn on by an animated clip over
+            // that cached layer; the fade-out is a layer alpha rather
+            // than a colour baked into the paints, so the picture
+            // stays identical for the whole opening and the blur is
+            // rasterised one time. See _OpeningTracePainter.
+            if (traceOpacity > 0)
+              Positioned.fill(
+                child: _maybeFade(
+                  traceOpacity,
+                  ClipRect(
+                    clipper: _OpeningTraceRevealClipper(traceProgress),
+                    child: const RepaintBoundary(
+                      child: CustomPaint(
+                        // Ship marker (ACCEPTANCE R8): keep this
+                        // literal exact.
+                        key: ValueKey('tabs_opening_trace_v2'),
+                        painter: _OpeningTracePainter(),
+                      ),
+                    ),
+                  ),
                 ),
               ),
-            ),
             if (animated)
               Positioned(
                 left: _openingWordLeftStageX * sx,
@@ -396,6 +456,13 @@ class _OpeningFrame extends StatelessWidget {
   }
 }
 
+/// Wraps [child] in an [Opacity] only when it is actually partly
+/// transparent: a full-opacity [Opacity] still costs a saveLayer, and
+/// the trace is at full opacity for everything but its 2.30–2.75s
+/// fade.
+Widget _maybeFade(double opacity, Widget child) =>
+    opacity >= 1.0 ? child : Opacity(opacity: opacity, child: child);
+
 /// Horizontal reveal/erase clipper for the "Tabs" word:
 /// - Reveal (1100–2300ms): right edge tracks [revealProgress] * width.
 /// - Erase (2600–3200ms): left edge tracks [eraseProgress] * width.
@@ -424,14 +491,31 @@ class _OpeningWordClipper extends CustomClipper<Rect> {
 /// The ECG trace, authored in stage coordinates:
 /// M186 480 H385 l10 −14 l9 26 l12 −88 l12 108 l9 −22 H556 —
 /// flat, a small P-wave, ONE tall QRS spike ~62% across, flat out.
-/// Drawn up to [progress] of the total path length, stroked in
-/// 0xFF8B7FFF at 5 stage-px with round caps/joins over a soft
-/// blurred under-stroke (the stage's drop-shadow equivalent).
+/// Stroked WHOLE in 0xFF8B7FFF at 5 stage-px with round caps/joins
+/// over a soft blurred under-stroke (the stage's drop-shadow
+/// equivalent).
+///
+/// PAINT COST (Dec 23, 2026) — this used to take the draw progress
+/// and stroke only `extractPath(0, length × progress)`, so the
+/// picture changed on every one of the ~72 frames of the 1.10–2.30s
+/// draw, and each of those frames re-blurred a full-width 13px
+/// stroke through a [MaskFilter]. A path mask blur is one of the
+/// most expensive things a frame can ask for, and the opening was
+/// asking for a fresh one 60 times a second while the rest of the
+/// cold start ran. It now paints the trace ONCE, whole: the painter
+/// takes no animated input, [shouldRepaint] is always false, a
+/// [RepaintBoundary] keeps the rasterised result, and the draw-on is
+/// an animated [ClipRect] over that cached layer (see
+/// [_OpeningTraceRevealClipper]). The blur is rasterised one time
+/// per launch instead of once per frame.
+///
+/// The one visual difference: the growing end of the trace is now a
+/// straight vertical edge rather than the round cap `extractPath`
+/// left, and the glow is cut at that edge instead of fading past it.
+/// At a 5 stage-px stroke that edge is ~2px wide and it is moving
+/// the whole time it is visible.
 class _OpeningTracePainter extends CustomPainter {
-  _OpeningTracePainter({required this.progress, required this.opacity});
-
-  final double progress;
-  final double opacity;
+  const _OpeningTracePainter();
 
   static const _points = <Offset>[
     Offset(186, 480),
@@ -446,20 +530,17 @@ class _OpeningTracePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (progress <= 0 || opacity <= 0) return;
     final sx = size.width / openingStageWidth;
     final sy = size.height / openingStageHeight;
     final full = Path()..moveTo(_points.first.dx * sx, _points.first.dy * sy);
     for (final p in _points.skip(1)) {
       full.lineTo(p.dx * sx, p.dy * sy);
     }
-    final metric = full.computeMetrics().first;
-    final drawn = metric.extractPath(0, metric.length * progress);
     // Soft under-stroke glow (drop-shadow equivalent).
     canvas.drawPath(
-      drawn,
+      full,
       Paint()
-        ..color = _openingTraceColor.withValues(alpha: 0.35 * opacity)
+        ..color = _openingTraceColor.withValues(alpha: 0.35)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 13 * sx
         ..strokeCap = StrokeCap.round
@@ -467,9 +548,9 @@ class _OpeningTracePainter extends CustomPainter {
         ..maskFilter = MaskFilter.blur(BlurStyle.normal, 4 * sx),
     );
     canvas.drawPath(
-      drawn,
+      full,
       Paint()
-        ..color = _openingTraceColor.withValues(alpha: opacity)
+        ..color = _openingTraceColor
         ..style = PaintingStyle.stroke
         ..strokeWidth = 5 * sx
         ..strokeCap = StrokeCap.round
@@ -478,6 +559,32 @@ class _OpeningTracePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _OpeningTracePainter old) =>
-      old.progress != progress || old.opacity != opacity;
+  bool shouldRepaint(covariant _OpeningTracePainter old) => false;
+}
+
+/// Reveals the cached trace left-to-right: the clip's right edge sits
+/// at the stage-x the draw has reached ([openingTraceStageXAt]),
+/// which is what `extractPath(0, length × progress)` used to draw up
+/// to. The trace's x is strictly increasing along the path, so a
+/// length maps to exactly one x and a vertical clip is equivalent.
+class _OpeningTraceRevealClipper extends CustomClipper<Rect> {
+  const _OpeningTraceRevealClipper(this.progress);
+
+  final double progress;
+
+  @override
+  Rect getClip(Size size) {
+    if (progress <= 0) return Rect.zero;
+    final sx = size.width / openingStageWidth;
+    return Rect.fromLTRB(
+      0,
+      0,
+      openingTraceStageXAt(progress) * sx,
+      size.height,
+    );
+  }
+
+  @override
+  bool shouldReclip(covariant _OpeningTraceRevealClipper old) =>
+      old.progress != progress;
 }

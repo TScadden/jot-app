@@ -115,6 +115,32 @@ Future<void> main() async {
   await CrashReporting.run(_bootstrap);
 }
 
+/// Decodes the opening's note logo before the first frame. Silent and
+/// bounded: any failure, or a decode slower than 300ms, just leaves
+/// the opening to decode it the way it always did.
+Future<void> _precacheOpeningLogo() async {
+  try {
+    final stream = const AssetImage(openingLogoAsset)
+        .resolve(ImageConfiguration.empty);
+    final done = Completer<void>();
+    late final ImageStreamListener listener;
+    listener = ImageStreamListener(
+      (image, synchronous) {
+        if (!done.isCompleted) done.complete();
+      },
+      onError: (error, stack) {
+        if (!done.isCompleted) done.complete();
+      },
+    );
+    stream.addListener(listener);
+    await done.future.timeout(const Duration(milliseconds: 300),
+        onTimeout: () {});
+    stream.removeListener(listener);
+  } catch (_) {
+    // A warm cache is an optimisation, never a requirement.
+  }
+}
+
 Future<void> _bootstrap() async {
   // Round 60 — launch timeline starts here (see launch_trace.dart;
   // in-memory only, printed only under --dart-define=LAUNCH_TRACE).
@@ -362,6 +388,13 @@ Future<void> _bootstrap() async {
   DailyScoreRefreshOwner.instance.onRefreshed = () {
     unawaited(WearCompanionSync.instance.pushToday());
   };
+  // Opening logo decode (Dec 23, 2026): the splash's note logo is the
+  // first thing the app draws, and an uncached asset decodes and
+  // uploads on the frames of its own bloom — the one part of the
+  // opening with no slack. Warm it here instead, bounded so a slow or
+  // broken asset read can never hold app start; the opening draws it
+  // at the same size, so this decode is the one it will use.
+  await _precacheOpeningLogo();
   runApp(
     TabsLabApp(
       bootstrapSession: bootstrapSession == null
