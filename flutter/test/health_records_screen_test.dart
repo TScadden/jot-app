@@ -81,6 +81,20 @@ Future<void> _open(WidgetTester t, _Repository repository) async {
   await t.pumpAndSettle();
 }
 
+Future<void> _reveal(WidgetTester t, String label) async {
+  final target = find.text(label);
+  if (target.evaluate().isEmpty) {
+    await t.scrollUntilVisible(target, 180, scrollable: find.byType(Scrollable).last);
+  } else {
+    await t.ensureVisible(target);
+  }
+  await t.pumpAndSettle();
+}
+
+Finder get _deleteButton => find.byWidgetPredicate(
+  (w) => w is IconButton && w.tooltip == 'Delete record',
+);
+
 void main() {
   setUp(() {
     FlutterSecureStorage.setMockInitialValues({});
@@ -140,7 +154,7 @@ void main() {
       isNull,
     );
     expect(
-      t.widget<IconButton>(find.byTooltip('Delete record')).onPressed,
+      t.widget<IconButton>(_deleteButton).onPressed,
       isNull,
     );
   });
@@ -152,7 +166,7 @@ void main() {
     await _open(t, repo);
     await t.tap(find.text('Office visit'));
     await t.pumpAndSettle();
-    await t.ensureVisible(find.text('Save completed event'));
+    await _reveal(t, 'Save completed event');
     await t.tap(find.text('Save completed event'));
     await t.pumpAndSettle();
     expect(
@@ -160,13 +174,13 @@ void main() {
       findsOneWidget,
     );
     expect(repo.writes, 0);
-    await t.ensureVisible(find.text('This event actually took place'));
+    await _reveal(t, 'This event actually took place');
     await t.tap(find.text('This event actually took place'));
-    await t.ensureVisible(find.text('Save completed event'));
+    await _reveal(t, 'Save completed event');
     await t.tap(find.text('Save completed event'));
     await t.pumpAndSettle();
     expect(repo.writes, 1);
-    await t.tap(find.byTooltip('Delete record'));
+    await t.tap(_deleteButton);
     await t.pumpAndSettle();
     await t.tap(find.text('Delete'));
     await t.pumpAndSettle();
@@ -202,9 +216,9 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('OK'));
     await t.pumpAndSettle();
-    await t.ensureVisible(find.text('This event actually took place'));
+    await _reveal(t, 'This event actually took place');
     await t.tap(find.text('This event actually took place'));
-    await t.ensureVisible(find.text('Save completed event'));
+    await _reveal(t, 'Save completed event');
     await t.tap(find.text('Save completed event'));
     await t.pumpAndSettle();
     expect(repo.writes, 1);
