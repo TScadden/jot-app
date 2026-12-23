@@ -43,25 +43,32 @@ class _Repository extends HealthRecordsRepository {
   }
 
   @override
-  Future<void> update(String id, HealthRecordDraft draft) async {
+  Future<void> update(HealthRecord record, HealthRecordDraft draft) async {
     writes++;
-    rows[rows.indexWhere((r) => r.id == id)] = HealthRecord(
-      id: id,
+    rows[rows.indexWhere((r) => r.id == record.id)] = HealthRecord(
+      id: record.id,
       event: draft,
     );
   }
 
   @override
-  Future<void> delete(String id) async {
+  Future<void> delete(HealthRecord record) async {
     writes++;
-    rows.removeWhere((r) => r.id == id);
+    rows.removeWhere((r) => r.id == record.id);
   }
+
+  ClinicalMcpGrant grant = const ClinicalMcpGrant(false, 0);
+  @override
+  Future<ClinicalMcpGrant> readGrant() async => grant;
+  @override
+  Future<ClinicalMcpGrant> setGrant(bool enabled) async =>
+      grant = ClinicalMcpGrant(enabled, grant.version + 1);
 }
 
 HealthRecord _fixture() => HealthRecord(
   id: 'fixture-visit',
   event: HealthRecordDraft.completed(
-    kind: HealthRecordKind.visit,
+    kind: HealthRecordKind.officeVisit,
     localDate: '2025-01-02',
     confirmedCompleted: true,
   ),
@@ -125,7 +132,7 @@ void main() {
     await t.tap(find.text('Retry'));
     await t.pumpAndSettle();
     expect(find.textContaining('Showing saved records'), findsOneWidget);
-    expect(find.text('Visit'), findsOneWidget);
+    expect(find.text('Office visit'), findsOneWidget);
     expect(
       t
           .widget<FloatingActionButton>(find.byType(FloatingActionButton))
@@ -143,7 +150,7 @@ void main() {
   ) async {
     final repo = _Repository()..rows.add(_fixture());
     await _open(t, repo);
-    await t.tap(find.text('Visit'));
+    await t.tap(find.text('Office visit'));
     await t.pumpAndSettle();
     await t.ensureVisible(find.text('Save completed event'));
     await t.tap(find.text('Save completed event'));
@@ -183,7 +190,7 @@ void main() {
       ),
     );
     await t.pumpAndSettle();
-    expect(find.text('Visit'), findsNothing);
+    expect(find.text('Office visit'), findsNothing);
     expect(find.text('Health records are unavailable.'), findsOneWidget);
   });
   testWidgets('create requires date and manual confirmation', (t) async {
@@ -202,7 +209,23 @@ void main() {
     await t.pumpAndSettle();
     expect(repo.writes, 1);
     expect(repo.rows.single.event.durationMinutes, isNull);
-    expect(repo.rows.single.event.minuteOfDay, isNull);
-    expect(find.text('Visit'), findsOneWidget);
+    expect(repo.rows.single.event.startAt, isNull);
+    expect(find.text('Office visit'), findsOneWidget);
+  });
+  testWidgets('grant is opt-in, confirmation and revoke use server result', (
+    t,
+  ) async {
+    final repo = _Repository();
+    await _open(t, repo);
+    await t.ensureVisible(find.text('Share yearly counts with my AI'));
+    await t.tap(find.text('Share yearly counts with my AI'));
+    await t.pumpAndSettle();
+    expect(repo.grant.enabled, isFalse);
+    await t.tap(find.text('Allow counts'));
+    await t.pumpAndSettle();
+    expect(repo.grant.enabled, isTrue);
+    await t.tap(find.text('Share yearly counts with my AI'));
+    await t.pumpAndSettle();
+    expect(repo.grant.enabled, isFalse);
   });
 }
