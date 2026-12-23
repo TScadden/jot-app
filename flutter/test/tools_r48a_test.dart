@@ -218,6 +218,75 @@ void main() {
     });
   });
 
+  // ── Lists: polished-layout additions (Dec 2026, option A) ───────
+  group('lists: icons and search', () {
+    test('listIconFor picks an icon from the list name', () {
+      expect(listIconFor('Groceries'), Icons.shopping_cart_outlined);
+      expect(listIconFor('Foods good for MCAS'), Icons.restaurant_outlined);
+      expect(
+          listIconFor('Questions for Dr. Patel'), Icons.chat_bubble_outline);
+      expect(listIconFor('Supplements to try'), Icons.medication_outlined);
+      expect(listIconFor('Packing for the trip'), Icons.luggage_outlined);
+      // Anything unrecognised falls back, and never throws.
+      expect(listIconFor(''), Icons.checklist_rounded);
+      expect(listIconFor('Zzz 123'), Icons.checklist_rounded);
+    });
+
+    FakeProfileServer serverWithManyLists() {
+      final server = FakeProfileServer();
+      server.userLists = jsonEncode([
+        {'name': 'Groceries', 'items': ['eggs', 'olive oil']},
+        {'name': 'Chores', 'items': ['vacuum']},
+        {'name': 'Travel', 'items': ['charger']},
+        {'name': 'Books', 'items': ['oil painting guide']},
+        {'name': 'Ideas', 'items': ['nothing here']},
+      ]);
+      return server;
+    }
+
+    testWidgets('search appears past five lists and filters by item text',
+        (tester) async {
+      final server = serverWithManyLists();
+      await pumpScreen(tester, ListsScreen(backend: server.backend()));
+      expect(find.text('Search lists and items'), findsOneWidget);
+
+      await tester.enterText(find.byType(TextField).first, 'oil');
+      await tester.pumpAndSettle();
+
+      // Both lists holding an "oil" item survive; the rest go.
+      expect(find.text('Groceries'), findsOneWidget);
+      expect(find.text('Books'), findsOneWidget);
+      expect(find.text('Chores'), findsNothing);
+      expect(find.text('Ideas'), findsNothing);
+      // The match is opened so the item itself is on screen.
+      expect(find.text('oil painting guide'), findsOneWidget);
+      // Nothing was written to the server by searching.
+      expect(server.posts, isEmpty);
+    });
+
+    testWidgets('search with no match says so and keeps the field',
+        (tester) async {
+      final server = serverWithManyLists();
+      await pumpScreen(tester, ListsScreen(backend: server.backend()));
+      await tester.enterText(find.byType(TextField).first, 'zzzz');
+      await tester.pumpAndSettle();
+      expect(find.textContaining('No lists or items match'), findsOneWidget);
+      expect(find.byType(TextField), findsOneWidget);
+    });
+
+    testWidgets('four lists stay without a search field', (tester) async {
+      final server = FakeProfileServer();
+      server.userLists = jsonEncode([
+        {'name': 'Groceries', 'items': <String>[]},
+        {'name': 'Chores', 'items': <String>[]},
+        {'name': 'Travel', 'items': <String>[]},
+        {'name': 'Books', 'items': <String>[]},
+      ]);
+      await pumpScreen(tester, ListsScreen(backend: server.backend()));
+      expect(find.text('Search lists and items'), findsNothing);
+    });
+  });
+
   // ── Lists: widget flows ──────────────────────────────────────────
   group('lists: widget write flows', () {
     FakeProfileServer serverWithLists() {
@@ -282,7 +351,9 @@ void main() {
       // Edit: tap the row, change the text, save with the check.
       await tester.tap(find.text('eggs'));
       await tester.pumpAndSettle();
-      await tester.enterText(find.byType(TextField).last, 'egg whites');
+      // The inline edit field sits with the item rows, above the
+      // card's add-an-item field, so it is the FIRST text field.
+      await tester.enterText(find.byType(TextField).first, 'egg whites');
       await tester.tap(find.byIcon(Icons.check));
       await tester.pumpAndSettle();
       var rows = server.userListsRows();
