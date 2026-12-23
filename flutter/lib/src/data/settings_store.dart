@@ -191,6 +191,12 @@ class SettingsStore extends ChangeNotifier {
   // defaults (Calories, Sleep, Resting HR) apply when unset.
   static const homeRingMetricsKey = 'settings_home_ring_metrics';
 
+  // Research redesign (Dec 23, 2026): the ids of research library
+  // entries the user has opened, comma-separated. Drives the
+  // "Read 2 of 3" progress line and the read check on each row.
+  // Device-level like the rest of this store.
+  static const researchReadEntriesKey = 'settings_research_read_entries';
+
   Future<String?> Function(String key) _read =
       (key) => const FlutterSecureStorage().read(key: key);
   Future<void> Function(String key, String value) _write =
@@ -210,6 +216,24 @@ class SettingsStore extends ChangeNotifier {
     required Future<void> Function(String key) delete,
   }) =>
       SettingsStore._(read, write, delete);
+
+  /// Ids of research entries the user has opened. Empty when never
+  /// set or unreadable.
+  Future<Set<String>> getResearchReadEntryIds() async {
+    try {
+      final v = await _read(researchReadEntriesKey);
+      if (v == null || v.isEmpty) return <String>{};
+      return v.split(',').where((e) => e.isNotEmpty).toSet();
+    } catch (_) {
+      return <String>{};
+    }
+  }
+
+  Future<void> setResearchReadEntryIds(Set<String> ids) async {
+    try {
+      await _write(researchReadEntriesKey, ids.join(','));
+    } catch (_) {}
+  }
 
   /// The Home rings' stored metric keys (left to right), or null
   /// when never set or unreadable — callers apply their defaults.

@@ -1617,10 +1617,12 @@ void main() {
       );
       expect(find.text('Extra fluids and salt for blood volume'),
           findsOneWidget);
-      expect(find.text('pair salt with fluids'), findsOneWidget);
+      // Option C: the entry opens on its own page, where the
+      // takeaways render sentence-cased above the detail text.
       expect(find.text('Long detail text'), findsNothing);
       await tester.tap(find.text('Extra fluids and salt for blood volume'));
       await tester.pumpAndSettle();
+      expect(find.text('Pair salt with fluids'), findsOneWidget);
       expect(find.text('Long detail text'), findsOneWidget);
     });
   });
