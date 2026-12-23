@@ -81,7 +81,7 @@ TabsBackend _aiBackend() {
 Future<void> _checkCoffee(WidgetTester tester) async {
   await tester.enterText(find.byType(TextField), 'coffee');
   await tester.pump();
-  await tester.tap(find.text('Check Sensitivity'));
+  await tester.tap(find.text('Check'));
   await tester.pumpAndSettle();
   expect(find.text('Coffee'), findsWidgets);
   expect(find.text('Some histamine.'), findsOneWidget);
@@ -165,7 +165,7 @@ void main() {
     // pumping manually in small steps (same fake-time budget).
     await tester.enterText(find.byType(TextField), 'coffee');
     await tester.pump(const Duration(milliseconds: 10));
-    await tester.tap(find.text('Check Sensitivity'));
+    await tester.tap(find.text('Check'));
     for (var i = 0; i < 40; i++) {
       await tester.pump(const Duration(milliseconds: 10));
       if (find.text('Some histamine.').evaluate().isNotEmpty) break;
@@ -205,7 +205,7 @@ void main() {
     // fake-time budget as test 3).
     await tester.enterText(find.byType(TextField), 'coffee');
     await tester.pump(const Duration(milliseconds: 10));
-    await tester.tap(find.text('Check Sensitivity'));
+    await tester.tap(find.text('Check'));
     for (var i = 0; i < 40; i++) {
       await tester.pump(const Duration(milliseconds: 10));
       if (find.text('Some histamine.').evaluate().isNotEmpty) break;

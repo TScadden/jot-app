@@ -270,6 +270,49 @@ token: 't',
     });
   });
 
+  group('foodVerdict', () {
+    FoodCheckResult of(List<String> levels) => FoodCheckResult(
+          foodName: 'x',
+          levels: [
+            for (var i = 0; i < levels.length; i++)
+              FoodTopicLevel(
+                  topicName: foodCoreTopics[i],
+                  level: levels[i],
+                  reasoning: 'r'),
+          ],
+        );
+
+    test('any High wins, whatever else is there', () {
+      final v = foodVerdict(of(['High', 'Low', 'Medium', 'Low', 'High']));
+      expect(v.level, 'High');
+      expect(v.label, 'Watch it');
+      expect(v.summary, 'High in 2 of 5 markers');
+    });
+
+    test('Medium wins when there is no High', () {
+      final v = foodVerdict(of(['Low', 'Medium', 'Low', 'Low', 'Low']));
+      expect(v.level, 'Medium');
+      expect(v.label, 'Go easy');
+      expect(v.summary, 'Medium in 1 of 5 markers');
+    });
+
+    test('all Low is the only all-clear', () {
+      final v = foodVerdict(of(['Low', 'Low', 'Low', 'Low', 'Low']));
+      expect(v.level, 'Low');
+      expect(v.label, 'Fine for you');
+      expect(v.summary, 'Low across all 5 markers');
+    });
+
+    test('an unrecognized level is never counted as an all-clear', () {
+      // normalizeFoodLevel passes unknown AI levels through verbatim;
+      // the verdict must not read four Lows plus "Critical" as fine.
+      final v = foodVerdict(of(['Low', 'Low', 'Low', 'Low', 'Critical']));
+      expect(v.label, isNot('Fine for you'));
+      expect(v.level, 'Unrated');
+      expect(v.summary, 'The check came back without a usable level');
+    });
+  });
+
   group('FoodToolScreen widget', () {
     testWidgets('AI failure → visible error, no fake results', (tester) async {
       final backend = backendWith(
@@ -286,7 +329,7 @@ token: 't',
       await tester.enterText(
           find.byType(TextField), 'spinach, coffee');
       await tester.pump(); // rebuild so the Check button enables
-      await tester.tap(find.text('Check Sensitivity'));
+      await tester.tap(find.text('Check'));
       await tester.pumpAndSettle();
       expect(find.textContaining('Could not load your data'), findsOneWidget);
       // No fabricated result cards.
@@ -317,10 +360,16 @@ token: 't',
               backend: backend, historyStore: _MemFoodStore())));
       await tester.enterText(find.byType(TextField), 'spinach');
       await tester.pump(); // rebuild so the Check button enables
-      await tester.tap(find.text('Check Sensitivity'));
+      await tester.tap(find.text('Check'));
       await tester.pumpAndSettle();
-      expect(find.text('Spinach'), findsOneWidget);
-      expect(find.text('High'), findsNWidgets(2)); // Histamine + Oxalate
+      // Verdict-first card: the one-word answer and the count line
+      // lead, and the top result opens with its marker reasoning.
+      expect(find.text('Watch it'), findsOneWidget);
+      expect(find.text('High in 2 of 5 markers'), // Histamine + Oxalate
+          findsOneWidget);
+      expect(find.text('Rich in histamine.'), findsOneWidget);
+      // The card title and the recent chip both say the food's name.
+      expect(find.text('Spinach'), findsWidgets);
       // Recent searches get a chip for this session (below the fold in the
       // test viewport, so offstage must be included).
       expect(find.text('Recently Checked', skipOffstage: false),
