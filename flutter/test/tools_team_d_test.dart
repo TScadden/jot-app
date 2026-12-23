@@ -313,6 +313,160 @@ token: 't',
     });
   });
 
+  group('conditions', () {
+    test('markersForCondition matches inside what the user typed', () {
+      expect(markersForCondition('MCAS'), ['Histamine', 'Inflammation']);
+      expect(markersForCondition('Suspected MCAS (2024)'),
+          ['Histamine', 'Inflammation']);
+      expect(markersForCondition('POTS'), ['Sugar', 'Inflammation']);
+      expect(markersForCondition('IBS-D'), ['FODMAP']);
+      expect(markersForCondition('Type 2 diabetes'), ['Sugar']);
+      // Nothing known: no guess.
+      expect(markersForCondition('broken wrist'), isEmpty);
+    });
+
+    test('markers are returned in foodCoreTopics order, deduped', () {
+      expect(markersForConditions(['MCAS', 'IBS', 'kidney stones']),
+          ['Histamine', 'FODMAP', 'Inflammation', 'Oxalate']);
+    });
+
+    test('the prompt names the conditions and asks for forYou', () {
+      final p = buildFoodPrompt(['spinach'], conditions: ['MCAS', 'POTS']);
+      expect(p, contains('MCAS, POTS'));
+      expect(p, contains('"forYou"'));
+      // Without conditions the native prompt is unchanged.
+      expect(buildFoodPrompt(['spinach']), isNot(contains('forYou')));
+    });
+
+    test('forYou is parsed, and a food without it still parses', () {
+      final raw = jsonEncode({
+        'spinach': {
+          'Histamine': {'level': 'High', 'reasoning': 'Rich.'},
+          'forYou': {
+            'MCAS': {'level': 'High', 'reasoning': 'Degranulates mast cells.'},
+            'POTS': {'level': 'Low', 'reasoning': 'No volume swing.'},
+          },
+        },
+        'rice': {
+          'Sugar': {'level': 'Medium', 'reasoning': 'Fast carbs.'},
+        },
+      });
+      final out = parseFoodAiResponse(raw);
+      final spinach = out.firstWhere((r) => r.foodName == 'spinach');
+      expect(spinach.conditionVerdicts.length, 2);
+      expect(spinach.coveredConditions, {'mcas', 'pots'});
+      expect(out.firstWhere((r) => r.foodName == 'rice').conditionVerdicts,
+          isEmpty);
+    });
+
+    test('condition verdicts survive the persisted round trip', () {
+      final result = FoodCheckResult(
+        foodName: 'spinach',
+        levels: const [
+          FoodTopicLevel(
+              topicName: 'Histamine', level: 'High', reasoning: 'Rich.'),
+        ],
+        conditionVerdicts: const [
+          FoodConditionVerdict(
+              conditionName: 'MCAS', level: 'High', reasoning: 'Mast cells.'),
+        ],
+      );
+      final back =
+          decodeFoodEncyclopedia(encodeFoodEncyclopedia({'spinach': result}));
+      expect(back['spinach']!.conditionVerdicts.single.conditionName, 'MCAS');
+      expect(back['spinach']!.conditionVerdicts.single.level, 'High');
+    });
+
+    test('history stored before this layer still decodes', () {
+      final legacy = jsonEncode({
+        'spinach': {
+          'foodName': 'spinach',
+          'levels': [
+            {'topicName': 'Histamine', 'level': 'High', 'reasoning': 'Rich.'},
+          ],
+        },
+      });
+      final back = decodeFoodEncyclopedia(legacy);
+      expect(back['spinach']!.levels.single.level, 'High');
+      expect(back['spinach']!.conditionVerdicts, isEmpty);
+    });
+
+    FoodCheckResult food(
+      Map<String, String> markers, {
+      Map<String, String> forYou = const {},
+    }) =>
+        FoodCheckResult(
+          foodName: 'x',
+          levels: [
+            for (final e in markers.entries)
+              FoodTopicLevel(
+                  topicName: e.key, level: e.value, reasoning: 'r'),
+          ],
+          conditionVerdicts: [
+            for (final e in forYou.entries)
+              FoodConditionVerdict(
+                  conditionName: e.key, level: e.value, reasoning: 'r'),
+          ],
+        );
+
+    const allFive = {
+      'Histamine': 'High',
+      'Sugar': 'Low',
+      'FODMAP': 'Low',
+      'Inflammation': 'Low',
+      'Oxalate': 'Low',
+    };
+
+    test('with no conditions the verdict is the plain marker reading', () {
+      final v = foodVerdict(food(allFive));
+      expect(v.label, 'Watch it');
+      expect(v.summary, 'High in 1 of 5 markers');
+    });
+
+    test("the AI's condition answer wins and names the condition", () {
+      final v = foodVerdict(
+        food(allFive, forYou: {'MCAS': 'High', 'POTS': 'Low'}),
+        conditions: ['MCAS', 'POTS'],
+      );
+      expect(v.label, 'Watch it');
+      expect(v.summary, 'A problem for your MCAS');
+    });
+
+    test('a food clear for every saved condition reads as fine', () {
+      final v = foodVerdict(
+        food(allFive, forYou: {'MCAS': 'Low', 'POTS': 'Low'}),
+        conditions: ['MCAS', 'POTS'],
+      );
+      expect(v.label, 'Fine for you');
+      expect(v.summary, 'Clear for all 2 of your conditions');
+    });
+
+    test('a condition answer for someone else is ignored', () {
+      // The food was checked under MCAS; the user now has only POTS,
+      // so that stale answer must not decide the verdict.
+      final v = foodVerdict(
+        food(allFive, forYou: {'MCAS': 'High'}),
+        conditions: ['POTS'],
+      );
+      // POTS cares about Sugar and Inflammation, both Low here.
+      expect(v.label, 'Fine for you');
+    });
+
+    test('without an AI answer only the relevant markers are read', () {
+      // High histamine, and the user has only kidney stones: oxalate
+      // is what matters for them, and it is Low.
+      final v = foodVerdict(food(allFive), conditions: ['kidney stones']);
+      expect(v.label, 'Fine for you');
+      expect(v.summary, 'Low across the markers that matter for you');
+    });
+
+    test('an unknown condition falls back to all five markers', () {
+      final v = foodVerdict(food(allFive), conditions: ['broken wrist']);
+      expect(v.label, 'Watch it');
+      expect(v.summary, 'High in 1 of 5 markers');
+    });
+  });
+
   group('FoodToolScreen widget', () {
     testWidgets('AI failure → visible error, no fake results', (tester) async {
       final backend = backendWith(

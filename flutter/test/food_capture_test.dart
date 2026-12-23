@@ -37,6 +37,12 @@ Map<String, dynamic> _food(Map<String, List<String>> topics) => {
         e.key: {'level': e.value[0], 'reasoning': e.value[1]},
     };
 
+Map<String, dynamic> _foodWith(
+  Map<String, List<String>> forYou,
+  Map<String, List<String>> topics,
+) =>
+    {..._food(topics), 'forYou': _food(forYou)};
+
 void main() {
   final outDir = Platform.environment['FOOD_OUT'];
   if (outDir == null || outDir.isEmpty) {
@@ -66,21 +72,30 @@ void main() {
     }
 
     final payload = {
-      'spinach': _food({
+      'spinach': _foodWith({
+        'MCAS': ['High', 'High-histamine leaf that can degranulate mast cells.'],
+        'POTS': ['Low', 'No meaningful blood-volume or blood-sugar swing.'],
+      }, {
         'Histamine': ['High', 'Naturally rich in histamine; can trigger mast cell reactions.'],
         'Sugar': ['Low', 'Extremely low glycemic load with negligible sugar.'],
         'FODMAP': ['Low', 'Monash rated low FODMAP, safe for IBS in standard servings.'],
         'Inflammation': ['Low', 'Packed with anti-inflammatory antioxidants and flavonoids.'],
         'Oxalate': ['High', 'Exceptionally high oxalate; can irritate kidneys or tissues.'],
       }),
-      'coffee': _food({
+      'coffee': _foodWith({
+        'MCAS': ['Medium', 'Roasted beans carry some histamine load.'],
+        'POTS': ['High', 'Caffeine worsens orthostatic symptoms and fluid loss.'],
+      }, {
         'Histamine': ['Medium', 'Roasting raises histamine moderately in most beans.'],
         'Sugar': ['Low', 'Black coffee carries no sugar.'],
         'FODMAP': ['Low', 'Low FODMAP in standard servings.'],
         'Inflammation': ['Medium', 'Caffeine can raise inflammatory markers in sensitive people.'],
         'Oxalate': ['Low', 'Modest oxalate load per cup.'],
       }),
-      'banana': _food({
+      'banana': _foodWith({
+        'MCAS': ['Low', 'Low histamine when eaten before it over-ripens.'],
+        'POTS': ['Low', 'Potassium and fibre, no orthostatic trigger.'],
+      }, {
         'Histamine': ['Low', 'Low histamine when eaten ripe but not overripe.'],
         'Sugar': ['Low', 'Moderate natural sugar with fibre to slow it.'],
         'FODMAP': ['Low', 'Unripe bananas are low FODMAP.'],
@@ -95,7 +110,16 @@ void main() {
           return http.Response(
               jsonEncode({'result': jsonEncode(payload)}), 200);
         }
-        return http.Response(jsonEncode({'profile': {}}), 200);
+        return http.Response(
+            jsonEncode({
+              'profile': {
+                'conditions': [
+                  {'name': 'MCAS'},
+                  {'name': 'POTS'},
+                ],
+              },
+            }),
+            200);
       }),
       sessionStore: FakeSessionStore()..token = 'tok',
     );
