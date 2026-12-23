@@ -20,6 +20,6 @@ jobs:
           cache: true
       - run: flutter pub get
       - name: Analyze changed client surfaces
-        run: flutter analyze --no-fatal-infos --no-fatal-warnings lib/src/data/health_record_models.dart lib/src/data/health_records_repository.dart lib/src/data/clinical_events_api.dart lib/src/features/tools/health_records_screen.dart lib/src/features/tools/tools_screen.dart lib/src/features/shell/main_shell.dart test/health_record_models_test.dart test/health_records_screen_test.dart test/clinical_events_api_test.dart
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings lib/src/data/health_record_models.dart lib/src/data/health_records_repository.dart lib/src/data/clinical_events_api.dart lib/src/features/tools/health_records_screen.dart lib/src/features/tools/tools_screen.dart lib/src/features/shell/main_shell.dart test/health_record_models_test.dart test/health_records_screen_test.dart test/clinical_events_api_test.dart lib/src/features/wrapped/wrapped_models.dart lib/src/features/wrapped/wrapped_card_view.dart test/wrapped_models_test.dart test/wrapped_card_view_test.dart
       - name: Focused synthetic tests
-        run: flutter test test/health_record_models_test.dart test/health_records_screen_test.dart test/clinical_events_api_test.dart test/tools_screen_test.dart
+        run: flutter test test/health_record_models_test.dart test/health_records_screen_test.dart test/clinical_events_api_test.dart test/tools_screen_test.dart test/wrapped_models_test.dart test/wrapped_card_view_test.dart

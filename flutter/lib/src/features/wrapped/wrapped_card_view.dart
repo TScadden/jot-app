@@ -27,6 +27,10 @@ const _topicIcons = <String, AssetImage>{
   'g11': AssetImage('assets/wrapped/star.png'),
   'g13': AssetImage('assets/wrapped/water.png'),
   'g14': AssetImage('assets/wrapped/labs.png'),
+  'g15': AssetImage('assets/wrapped/labs.png'),
+  'g16': AssetImage('assets/wrapped/clinical_calendar.png'),
+  'g17': AssetImage('assets/wrapped/clinical_imaging.png'),
+  'g18': AssetImage('assets/wrapped/clinical_clock.png'),
 };
 
 AssetImage _background(WrappedCard card) {

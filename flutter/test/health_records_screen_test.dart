@@ -84,7 +84,11 @@ Future<void> _open(WidgetTester t, _Repository repository) async {
 Future<void> _reveal(WidgetTester t, String label) async {
   final target = find.text(label);
   if (target.evaluate().isEmpty) {
-    await t.scrollUntilVisible(target, 180, scrollable: find.byType(Scrollable).last);
+    await t.scrollUntilVisible(
+      target,
+      180,
+      scrollable: find.byType(Scrollable).last,
+    );
   } else {
     await t.ensureVisible(target);
   }
@@ -153,10 +157,7 @@ void main() {
           .onPressed,
       isNull,
     );
-    expect(
-      t.widget<IconButton>(_deleteButton).onPressed,
-      isNull,
-    );
+    expect(t.widget<IconButton>(_deleteButton).onPressed, isNull);
   });
 
   testWidgets('completed confirmation required and edit/delete via live repo', (
