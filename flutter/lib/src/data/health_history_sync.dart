@@ -1979,6 +1979,11 @@ class HealthHistorySync {
       var spikeSummaryDaysFilled = 0;
       var spikeSummaryDaysClean = 0;
       var spikeSummaryDaysFailed = 0;
+      // TODAY SALVAGE (Dec 23, 2026): days whose read was partial
+      // but whose samples were published anyway (today only, see
+      // the clean gate below). Counted separately from clean days
+      // so the diagnostics never claim a partial day as clean.
+      var spikeSummaryDaysSalvaged = 0;
       String? spikeSummaryFirstFailureCode;
       // HEART RIDER 3: the first failing day's outcome DETAILS
       // ride along too — the `spikes` evidence's
@@ -2112,6 +2117,96 @@ class HealthHistorySync {
                     dayOutcome.partialCode ??
                     'HR_SAMPLES_READ_FAILED';
             spikeSummaryFirstFailureDetails ??= dayOutcome.errorDetails;
+            // TODAY SALVAGE (Dec 23, 2026): a partial read of
+            // TODAY still publishes what it read. Before this,
+            // the clean gate discarded every sample a partial
+            // day returned, so on a device whose day holds tens
+            // of thousands of readings — where today's read is
+            // partial on EVERY pass — the walk never once wrote
+            // today's spike count. The watch tile then read
+            // "Spikes ––" while the phone's own screens, which
+            // compute from samples in hand, showed the day's
+            // count, and the server's freshness stamp froze at
+            // the last pass that happened to read clean
+            // (founder report, Dec 23: tile "--", phone 40,
+            // "Data as of 1:26 PM" six hours stale).
+            //
+            // A partial read can only UNDERCOUNT — it is a
+            // subset of the day's samples, never a superset —
+            // so publishing it is strictly better than
+            // publishing nothing, and the watch's own
+            // no-regression floor keeps a smaller count from
+            // erasing a larger one already sent. The day is
+            // NOT marked covered and still counts as failed
+            // above: it stays due, and the next pass replaces
+            // this provisional count with a cleaner one.
+            //
+            // Past days are not salvaged: their count is
+            // durable evidence that later legs and the score
+            // read back, and a partial past day would freeze an
+            // undercount that nothing re-reads once coverage
+            // settles. Today is re-read every pass by design.
+            if (dateStr == todayStr && dayOutcome.value.isNotEmpty) {
+              final salvaged =
+                  computeDailyHrSpikeSummary(dayOutcome.value);
+              if (salvaged != null) {
+                spikeSummaryDaysSalvaged++;
+                // The salvaged day IS a filled summary and IS
+                // applied samples: both tallies count it, so the
+                // pass earns the Heart stamp (see earnedStamp
+                // below) instead of leaving "Synced N hr ago"
+                // frozen while real data landed.
+                spikeSummaryDaysFilled++;
+                spikeSummarySamplesApplied += dayOutcome.value.length;
+                put(
+                  dateStr,
+                  maxHr: salvaged.maxBpm,
+                  maxHrAt: salvaged.maxAtMs,
+                  over100: salvaged.minutesOver100,
+                  over120: salvaged.minutesOver120,
+                  spikeEvents: salvaged.spikeEvents,
+                  spikes: salvaged.spikeCount,
+                );
+                final salvagedRow = byDate[dateStr];
+                await _store.mergeCaptureLeg(
+                  salvagedRow == null ? const [] : [salvagedRow],
+                  stamp: stamp,
+                  obtainedAtMs: nowMs,
+                );
+                if (!_store.stampIsCurrent(stamp)) return false;
+                // Keep the samples the partial read paid for, so
+                // the Heart screen and the watch push's series
+                // fallback can both read today without paying
+                // the read again. Coverage is the honest read
+                // bound, and `complete: false` keeps the next
+                // pass re-reading the day.
+                try {
+                  final readCoverage = dayOutcome.coveredThroughMs ?? nowMs;
+                  await _seriesStore.writeDay(
+                    dateStr: dateStr,
+                    samples: dayOutcome.value,
+                    coveredThroughMs:
+                        readCoverage < nowMs ? readCoverage : nowMs,
+                    complete: false,
+                    ownerEmail: historyOwner,
+                  );
+                } catch (_) {}
+                final salvagedHighMs = extractSpikeHighMs(dayOutcome.value);
+                final salvagedReadAtMs = _now().millisecondsSinceEpoch;
+                _biometricsSync?.spikeInputs.record(
+                  dateStr, salvagedHighMs, atMs: salvagedReadAtMs,
+                  count: salvaged.spikeCount, owner: stamp,
+                );
+                final salvageSync = _biometricsSync;
+                if (salvageSync?.supportsLiveWatchDelivery == true) {
+                  unawaited(salvageSync!.sendFreshTodaySpikes(
+                    dateStr, spikeCount: salvaged.spikeCount,
+                    highMs: salvagedHighMs,
+                    stamp: stamp, readAtMs: salvagedReadAtMs,
+                  ));
+                }
+              }
+            }
             continue; // the day stays due; the pass moves on
           }
           spikeSummaryDaysClean++;
@@ -2231,12 +2326,19 @@ class HealthHistorySync {
         debugPendingSpikeTimingWrite = write;
         unawaited(write);
       }
+      // A salvaged today (see the clean gate above) counts as
+      // data landed for this verdict: a pass that published
+      // today's partial count reports PARTIAL, not a hard
+      // failure, so the diagnostics distinguish "read nothing"
+      // from "read today only, partially".
+      final bool spikeSummaryAnyData =
+          spikeSummaryDaysClean > 0 || spikeSummaryDaysSalvaged > 0;
       final String? spikeSummaryErrorCode =
-          spikeSummaryDaysFailed > 0 && spikeSummaryDaysClean == 0
+          spikeSummaryDaysFailed > 0 && !spikeSummaryAnyData
               ? (spikeSummaryFirstFailureCode ?? 'HR_SAMPLES_READ_FAILED')
               : null;
       final String? spikeSummaryPartialCode =
-          spikeSummaryDaysFailed > 0 && spikeSummaryDaysClean > 0
+          spikeSummaryDaysFailed > 0 && spikeSummaryAnyData
               ? 'SPIKE_SUMMARY_PARTIAL'
               : null;
       // Coverage (DESIGN §1): the summary leg settles per

@@ -215,7 +215,16 @@ void main() {
       expect(row['spikeCount'], 2);
     });
 
-    test('an unclean (window-missing) capture day records nothing',
+    // TODAY SALVAGE (Dec 23, 2026): this case pinned the
+    // founder's watch bug. Today's chunked read comes back
+    // window-missing on every pass of a day holding tens of
+    // thousands of readings, and recording nothing meant the
+    // watch read "Spikes --" while the phone's own screens
+    // showed the day's count. A partial read of TODAY now
+    // records what it read; the day stays due for a cleaner
+    // pass, and a partial PAST day still records nothing
+    // (heart_today_salvage_test.dart).
+    test('an unclean (window-missing) TODAY records what it read',
         () async {
       final store = _memStore();
       final biometrics = DailyBiometricsSync.withDeps(
@@ -240,8 +249,8 @@ void main() {
       HealthHistorySync.debugResetFlight();
       addTearDown(HealthHistorySync.debugResetFlight);
       await sync.capture(force: true);
-      expect(biometrics.spikeInputs.highMsFor(_day), isNull);
-      expect(biometrics.spikeInputs.recordedAtMs(_day), isNull);
+      expect(biometrics.spikeInputs.highMsFor(_day), isNotNull);
+      expect(biometrics.spikeInputs.recordedAtMs(_day), isNotNull);
     });
   });
 
