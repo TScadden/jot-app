@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/chest_service.dart';
 import 'package:tabs_lab/src/features/home/chest_art.dart';
 import 'package:tabs_lab/src/data/gem_service.dart';
+import 'package:tabs_lab/src/data/streak_store.dart';
+import 'package:tabs_lab/src/data/xp_service.dart';
 
 /// Chest open flow (CHESTS package, Nov 26, 2026; redesigned Dec 19,
 /// 2026 as option B "Reel", picked by the founder from the
@@ -102,6 +104,7 @@ class ChestOpenController extends ChangeNotifier {
     required this.chest,
     required this._opener,
     this._onBalance,
+    this._onRewardLanded,
     this.deferredStart = false,
   }) : _phase = deferredStart
            ? ChestOpenPhase.preEngagement
@@ -110,6 +113,14 @@ class ChestOpenController extends ChangeNotifier {
   final ChestItem chest;
   final Future<ChestOpenResult?> Function(String chestId) _opener;
   final void Function(int newBalance)? _onBalance;
+
+  /// Fired the moment the open call lands, NOT when the reward
+  /// screen is reached. By then the server has already granted
+  /// everything this chest pays — the gems, and a free level,
+  /// double-gems token or streak freeze if it rolled one — so the
+  /// local state has to catch up right here. Swiping the app away
+  /// mid-flow then costs nothing (Tyson, Dec 23 2026).
+  final void Function(ChestOpenResult result)? _onRewardLanded;
 
   /// Deferred start (auto-present path only): the open call is
   /// gated on the user's first chance tap — see [engage]. The
@@ -205,6 +216,7 @@ class ChestOpenController extends ChangeNotifier {
     }
     _result = result;
     _onBalance?.call(result.newBalance);
+    _onRewardLanded?.call(result);
     if (spendFirstChance) _tapsUsed = 1;
     _phase = ChestOpenPhase.chances;
     notifyListeners();
@@ -275,6 +287,7 @@ Future<void> showChestOpenFlow(
   ChestService? service,
   Future<ChestOpenResult?> Function(String chestId)? opener,
   void Function(int newBalance)? onBalance,
+  void Function(ChestOpenResult result)? onRewardLanded,
   bool deferredStart = false,
 }) {
   return Navigator.of(context).push<void>(
@@ -284,6 +297,7 @@ Future<void> showChestOpenFlow(
         service: service,
         opener: opener,
         onBalance: onBalance,
+        onRewardLanded: onRewardLanded,
         deferredStart: deferredStart,
       ),
       fullscreenDialog: true,
@@ -299,6 +313,10 @@ class ChestOpenScreen extends StatefulWidget {
   final Future<ChestOpenResult?> Function(String chestId)? opener;
   final void Function(int newBalance)? onBalance;
 
+  /// Test seam for the catch-up that runs when the open call
+  /// lands; production syncs XP and the streak state.
+  final void Function(ChestOpenResult result)? onRewardLanded;
+
   /// Auto-present engagement gate: see [showChestOpenFlow].
   final bool deferredStart;
 
@@ -308,6 +326,7 @@ class ChestOpenScreen extends StatefulWidget {
     this.service,
     this.opener,
     this.onBalance,
+    this.onRewardLanded,
     this.deferredStart = false,
   });
 
@@ -388,6 +407,7 @@ class _ChestOpenScreenState extends State<ChestOpenScreen>
           widget.opener ?? (widget.service ?? ChestService.instance).openChest,
       onBalance:
           widget.onBalance ?? (b) => GemService.instance.adoptServerBalance(b),
+      onRewardLanded: widget.onRewardLanded ?? _adoptReward,
       deferredStart: widget.deferredStart,
     )..addListener(_onPhase);
     _reelTo = _reelCycle; // the reel starts on common
@@ -462,6 +482,24 @@ class _ChestOpenScreenState extends State<ChestOpenScreen>
     _reelTo = next;
     _spunTaps = _controller.tapsUsed;
     unawaited(_spin.forward(from: 0));
+  }
+
+  /// Catch the local state up with what the server just granted.
+  /// Runs off the open call, so it has happened before the user
+  /// can reach the reward screen — or leave without it.
+  void _adoptReward(ChestOpenResult result) {
+    // XP always: a chest can pay a free level, and the level the
+    // Profile screen shows must not lag behind the grant.
+    unawaited(XpService.instance.sync());
+    // A streak freeze lands in the profile's purchased-freeze
+    // column, which the server has already incremented. Mirror
+    // that one step locally (clamped to 3 there as here), the way
+    // a verified gem purchase does, so the freeze shows on every
+    // surface now instead of after the next settle.
+    if (result.reward == ChestReward.freeze) {
+      final held = StreakStore.instance.state?.purchasedFreezes ?? 0;
+      unawaited(StreakStore.instance.adoptPurchasedFreezes(held + 1));
+    }
   }
 
   void _onPhase() {
