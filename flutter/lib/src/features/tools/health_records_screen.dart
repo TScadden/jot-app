@@ -554,9 +554,12 @@ class _HealthRecordEditorState extends State<_HealthRecordEditor> {
     body: !widget.repository.active
         ? const Center(child: Text('Session changed. Reopen Health Records.'))
         : SafeArea(
-            child: ListView(
+            child: SingleChildScrollView(
               padding: const EdgeInsets.all(16),
-              children: [
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
                 DropdownButtonFormField<HealthRecordKind>(
                   initialValue: _kind,
                   decoration: const InputDecoration(
@@ -685,7 +688,8 @@ class _HealthRecordEditorState extends State<_HealthRecordEditor> {
                         : 'Save completed event',
                   ),
                 ),
-              ],
+                ],
+              ),
             ),
           ),
   );
