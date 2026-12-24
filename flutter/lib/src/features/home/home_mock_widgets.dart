@@ -817,6 +817,9 @@ class HomeMiniTile extends StatelessWidget {
 String homeBatteryDetail(BatteryStackState? s) {
   if (s == null) return 'No data yet';
   return switch (s.mode) {
+    BatteryStackMode.active when s.historyStatus != null =>
+      s.isOver ? 'Over · ${s.historyStatus}' :
+          '${s.remainingPercent!.round()}% ${s.historyStatus}',
     BatteryStackMode.active when s.isOver => 'Over budget',
     BatteryStackMode.active => '${s.remainingPercent!.round()}% battery',
     BatteryStackMode.learning =>
