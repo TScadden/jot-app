@@ -3761,7 +3761,7 @@ class TabsBackend {
       expectedGeneration: generation,
     );
     if (response?.statusCode != 200 ||
-        await captureCoachActionSession() != current) return false;
+        await captureCoachActionSession() != current) { return false; }
     try {
       final raw = jsonDecode(response!.body);
       return raw is Map && raw['spikeCaptureVersion'] is int &&
