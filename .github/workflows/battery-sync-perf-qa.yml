@@ -1,0 +1,24 @@
+name: Battery sync performance QA
+on:
+  push:
+    branches: [rusty/battery-sync-perf-100324]
+concurrency:
+  group: battery-sync-perf-qa
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos --no-fatal-warnings lib/src/data/energy_battery_store.dart lib/src/data/health_history_sync.dart lib/src/data/health_connect_service.dart lib/src/data/heart_day_series_store.dart lib/src/features/home/home_screen.dart
+      - run: flutter test test/energy_battery_store_test.dart test/energy_battery_widget_test.dart test/heart_today_salvage_test.dart test/heart_day_series_store_test.dart
