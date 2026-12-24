@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 
 import 'health_connect_service.dart';
+import 'session_store.dart';
 
 /// Only named, standard Health Connect measurements. These are NOT
 /// replacements for Withings' proprietary skeletal muscle metrics.
@@ -132,3 +133,47 @@ class WithingsHealthConnectService {
     }
   }
 }
+
+/// Only newly exposed direct measurements in Key Metrics. Existing generic
+/// metrics are deliberately not duplicated here.
+const withingsAdditionalMetrics = [
+  WithingsMetric.bodyFat,
+  WithingsMetric.leanBodyMass,
+  WithingsMetric.boneMass,
+  WithingsMetric.bodyTemperature,
+  WithingsMetric.bmr,
+];
+
+typedef WithingsOwnerStamp = ({int generation, String owner});
+
+Future<WithingsOwnerStamp?> readWithingsOwner(SessionStore sessions) async {
+  try {
+    return await sessions.withCredentials((generation) async {
+      final owner = await sessions.readUserId() ??
+          (await sessions.readEmail())?.trim().toLowerCase();
+      final token = await sessions.readToken();
+      if (generation == null || owner == null || owner.trim().isEmpty ||
+          token == null || token.trim().isEmpty ||
+          await sessions.readEmailVerified() == false) return null;
+      return (generation: generation, owner: owner);
+    });
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Display conventions of existing Tabs profile/Key Metrics, with raw HC
+/// canonical values and timestamps retained unmodified.
+double withingsDisplayValue(double value, WithingsMetric metric) => switch (metric) {
+  WithingsMetric.weight || WithingsMetric.boneMass || WithingsMetric.leanBodyMass =>
+    value / 0.45359237,
+  WithingsMetric.height => value / 2.54,
+  _ => value,
+};
+String withingsDisplayUnit(WithingsMetric metric) => switch (metric) {
+  WithingsMetric.weight || WithingsMetric.boneMass || WithingsMetric.leanBodyMass => 'lb',
+  WithingsMetric.height => 'in',
+  _ => metric.unit,
+};
+String withingsNumber(double value) => value == value.truncateToDouble()
+    ? value.toStringAsFixed(0) : value.toStringAsFixed(2);
