@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -400,6 +401,57 @@ Future<HealthHistorySync> _buildCaptureSync({
 }
 
 void main() {
+  test('dense worker path accrues 21600 samples, remains event-loop responsive and round-trips', () async {
+    final workerDisk = <String, String>{};
+    final worker = EnergyBatteryStore.testInstance();
+    worker.debugSetStore(
+      read: (key) async => workerDisk[key],
+      write: (key, value) async => workerDisk[key] = value,
+      delete: (key) async => workerDisk.remove(key),
+      useWorkerIsolates: true,
+    );
+    await worker.warmFromDisk(currentEmail: _owner);
+    final referenceDisk = <String, String>{};
+    final reference = await _openStore(referenceDisk);
+    final start = DateTime.parse(_date).millisecondsSinceEpoch;
+    final samples = [
+      for (var i = 0; i < 21600; i++)
+        HrSample(timeMs: start + 1000 * i, bpm: 60 + (i % 70)),
+    ];
+    final atMs = start + 21600000;
+    final seed = _emptyDay();
+    var ticks = 0;
+    var longestGapMs = 0;
+    final watch = Stopwatch()..start();
+    var lastTick = 0;
+    final ticker = Timer.periodic(const Duration(milliseconds: 2), (_) {
+      final elapsed = watch.elapsedMilliseconds;
+      longestGapMs = math.max(longestGapMs, elapsed - lastTick);
+      lastTick = elapsed;
+      ticks++;
+    });
+    try {
+      await worker.writeSamples(daySeed: seed, samples: samples,
+        computedAtMs: atMs, stamp: worker.ownerStamp,
+        samplesAreComplete: true);
+      expect(ticks, greaterThan(0),
+        reason: 'foreground event loop should run during dense processing');
+      await worker.adoptCommitted(worker.ownerStamp);
+    } finally {
+      ticker.cancel();
+      watch.stop();
+    }
+    // Informational host timing, not a device frame-rate assertion.
+    debugPrint('Battery dense worker: ${watch.elapsedMilliseconds} ms wall, '
+        '$ticks timer ticks, ${longestGapMs} ms max observed timer gap');
+    await reference.writeSamples(daySeed: seed, samples: samples,
+      computedAtMs: atMs, stamp: reference.ownerStamp,
+      samplesAreComplete: true);
+    expect(_fields(worker.peekDay(_date)!), _fields(reference.peekDay(_date)!));
+    expect((_blob(workerDisk)['samples'] as Map)[_date], hasLength(21600));
+    expect(_blob(workerDisk)['samples'], _blob(referenceDisk)['samples']);
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
 
   late Map<String, String> disk;
