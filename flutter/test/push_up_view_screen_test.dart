@@ -200,9 +200,9 @@ Future<void> driveToCounting(
 }
 
 void main() {
-  test('the restored tile is default-off and founder-named', () {
+  test('the restored tile is tester-enabled and founder-named', () {
     expect(defaultToolTiles.any((t) => t.id == 'push_up_view'), isFalse);
-    expect(pushUpViewEnabled, isFalse);
+    expect(pushUpViewEnabled, isTrue);
     final tile = pushUpToolTile;
     expect(tile.title, 'Push-Up View');
     expect(tile.description, PushUpViewStrings.tileDescription);
