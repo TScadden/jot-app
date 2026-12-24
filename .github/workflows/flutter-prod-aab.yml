@@ -62,14 +62,10 @@
 #      step is skipped and the run is archive-only, exactly as before.
 #
 # Play upload policy (same founder rules as play-internal-release.yml):
-#   - Tracks: by default every build goes to BOTH the internal track
-#     and the closed testing ("tester") track, `alpha` (founder
-#     decision, Dec 18, 2026: updates go to both unless he says
-#     otherwise). The `tracks` dispatch input can narrow it to internal
-#     only. It is a fixed choice list: production (or any other track)
-#     cannot be selected. Status is hardcoded to `completed`: the
-#     release goes straight out to testers on those tracks (founder
-#     decision, Dec 18, 2026: no Play Console step on his side).
+#   - This candidate branch registers the bundle on Internal as a DRAFT only
+#     for review of new Health Connect permission declarations. Nothing rolls
+#     out to testers automatically. Explicit Console promotion after review is
+#     a separate operation. This branch cannot select alpha or production.
 #   - Production is never touched by this workflow.
 #   - Only runs on a manual dispatch (this workflow has no other
 #     trigger). Dispatch it on the branch whose commit was tested: the
@@ -104,12 +100,11 @@ on:
         required: true
         type: string
       tracks:
-        description: "Play tracks to upload to (never production)"
+        description: "Draft registration track (internal only, no rollout)"
         required: false
         type: choice
-        default: "internal,alpha"
+        default: "internal"
         options:
-          - "internal,alpha"
           - "internal"
 
 permissions:
@@ -503,25 +498,30 @@ jobs:
           path: ${{ env.AAB_PATH }}
           if-no-files-found: error
 
-      - name: Upload to Play (internal + tester tracks, rolled out)
-        # Armed only by the PLAY_UPLOADS_LIVE repository variable. Track
-        # and status are hardcoded: see "Play upload policy" above.
-        if: vars.PLAY_UPLOADS_LIVE == 'true'
+      - name: Register verified AAB on Internal as DRAFT (no rollout)
+        # This branch-specific registration never completes a tester release.
+        # Preserve all preceding verification/signing/artifact gates.
+        if: github.ref == 'refs/heads/rusty/phone-staging-withings-key-metrics-candidate' && vars.PLAY_UPLOADS_LIVE == 'true'
         uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1
         with:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           packageName: ${{ env.PACKAGE_NAME }}
           releaseFiles: ${{ env.AAB_PATH }}
-          tracks: ${{ inputs.tracks || 'internal,alpha' }}
-          status: completed
+          tracks: internal
+          status: draft
           # Play "What's new" text: update this file for every build.
           whatsNewDirectory: .github/play/whatsnew
           releaseName: "Tabs ${{ inputs.version_name }} (versionCode ${{ inputs.version_code }})"
 
-      - name: Note when the Play upload was skipped
-        if: vars.PLAY_UPLOADS_LIVE != 'true'
+      - name: Note Internal draft registration only (no tester rollout)
+        if: github.ref == 'refs/heads/rusty/phone-staging-withings-key-metrics-candidate' && vars.PLAY_UPLOADS_LIVE == 'true'
         run: |
-          echo "PLAY_UPLOADS_LIVE is not 'true': AAB archived only, nothing sent to Play." | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Verified AAB registered as an Internal draft only. No tester release was completed." | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Note when draft registration was skipped
+        if: github.ref != 'refs/heads/rusty/phone-staging-withings-key-metrics-candidate' || vars.PLAY_UPLOADS_LIVE != 'true'
+        run: |
+          echo "Draft registration not armed for this branch: AAB archived only, nothing sent to Play." | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Remove restored keystore and injected signing properties
         if: always()
