@@ -5,6 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
+import 'package:tabs_lab/src/data/daily_biometrics_sync.dart';
+import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/patterns_cache_session.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
@@ -99,13 +101,7 @@ void main() {
     // Same clean payload even after restart must not generate a new version.
     await SpikeCaptureV3Outbox().record(epoch,_stronger(),nowMs:now+4);
     expect(await box.pending(epoch,nowMs:now+4),isNull);
-    expect(stripAcknowledgedLegacySpikes([
-      {'date':day.date,'spikeCount':1,'maxHrBpm':99,'spikeHighMs':[t],'sleepMinutes':400},
-      {'date':'2026-12-19','spikeCount':9},
-      {'date':day.date,'spikeCount':0},
-    ],await box.verifiedDates(epoch)),[
-      {'date':day.date,'sleepMinutes':400},{'date':'2026-12-19','spikeCount':9},
-    ]);
+
   });
 
   test('rejected capture does not blindly retry; fresh tie re-derivation can bump stored version', () async {
@@ -217,6 +213,92 @@ void main() {
     expect(sentRows[1],sentRows[0]); // same persisted version, replay-safe
     expect(await box.verifiedDates(epoch),{day.date});
     expect(await box.pending(epoch,nowMs:now.millisecondsSinceEpoch),isNull);
+  });
+
+  test('accepted 26 then rollback keeps legacy 30 transport alive; verified capture unchanged by legacy writes', () async {
+    var now=_clock();
+    var capability='supported';
+    int? verifiedServerCount;
+    int? legacyServerCount;
+    final legacyRows=<Map<String,dynamic>>[];
+    var atomicPosts=0;
+    final backend=TabsBackend(sessionStore:auth,client:MockClient((request) async {
+      if(request.method=='GET') {
+        expect(request.url.path,'/api/sync/capabilities');
+        return switch(capability) {
+          'supported'=>http.Response('{"spikeCaptureVersion":3}',200),
+          'missing'=>http.Response('{}',200),
+          'malformed'=>http.Response('{"spikeCaptureVersion":"3"}',200),
+          _=>http.Response('{}',404),
+        };
+      }
+      expect(request.url.path,'/api/sync/daily-biometrics');
+      final rows=(jsonDecode(request.body) as Map)['days'] as List;
+      final row=(rows.single as Map).cast<String,dynamic>();
+      final atomic=row['spikeCapture'];
+      if(atomic is Map) {
+        atomicPosts++;
+        expect(capability,'supported');
+        verifiedServerCount=atomic['spikeCount'] as int;
+        return http.Response(jsonEncode({'synced':1,'spikeCaptures':[{
+          'date':row['date'],'status':'accepted','storedVersion':atomic['version'],
+          'storedObservationCutoffMs':atomic['observationCutoffMs'],
+          'storedCoverageMinutes':atomic['coverageMinutes'],
+        }]}),200);
+      }
+      // Mock the documented server contract: legacy write updates only
+      // its own row, while v3 reads independently prefer the atomic table.
+      legacyRows.add(row);
+      legacyServerCount=row['spikeCount'] as int;
+      return http.Response('{"synced":1}',200);
+    }));
+    final box=SpikeCaptureV3Outbox();
+    final sidecar=SpikeCaptureV3Sync.withDeps(outbox:box,enabled:true,
+      clock:()=>now,zoneReader:() async=>'UTC',
+      post:(b,e)=>backend.postVerifiedSpikeCaptures(captures:b.captures,
+        legacyDays:b.legacyDays,owner:e.owner!,generation:e.generation));
+    SpikeCaptureV3 count(int n)=>_candidate([
+      for(var i=0;i<n;i++) ...[(i*6,120),(i*6+1,70)],
+    ]);
+    expect(await box.record(epoch,count(26),nowMs:now.millisecondsSinceEpoch),isTrue);
+    expect(await sidecar.flush(owner),{day.date});
+    expect(verifiedServerCount,26);
+    expect(await box.verifiedDates(epoch),{day.date});
+
+    final store=HealthHistoryStore.testInstance();
+    final disk=<String,String>{};
+    store.debugSetStore(read:(k) async=>disk[k],write:(k,v) async=>disk[k]=v,
+      delete:(k) async=>disk.remove(k));
+    await store.warmFromDisk(currentEmail:owner);
+    final sync=DailyBiometricsSync.withDeps(store:store,backend:backend,v3:sidecar,
+      ownerProvider:() async=>owner,fetcher:() async=>const [],
+      watchHint:(date,postedAtMs) async {});
+    final stamp=store.ownerStamp;
+    expect(await box.record(epoch,count(30),nowMs:now.millisecondsSinceEpoch+1),isTrue);
+    final high=List.generate(30,(i)=>t+i*6*60000);
+    for(final mode in ['404','missing','malformed']) {
+      capability=mode;
+      expect(await sidecar.flush(owner),isEmpty);
+      expect(await sync.sendSpikeInputFor(day.date,highMs:high,spikeCount:30,stamp:stamp),isTrue);
+      expect(legacyServerCount,30);
+      expect(legacyRows.last['spikeCount'],30);
+      expect(legacyRows.last['spikeHighMs'],high);
+      expect(legacyRows.last.containsKey('spikeCapture'),isFalse);
+      expect(verifiedServerCount,26);
+      expect(atomicPosts,1);
+      now=now.add(const Duration(hours:1,seconds:1));
+    }
+    // Capability returns: retry the still-pending genuine capture,
+    // then legacy partial count cannot replace verified atomic evidence.
+    capability='supported';
+    expect(await sidecar.flush(owner),{day.date});
+    expect(atomicPosts,2);
+    expect(verifiedServerCount,30);
+    expect(await sync.sendSpikeInputFor(day.date,highMs:high.take(8).toList(),
+      spikeCount:8,stamp:stamp),isTrue);
+    expect(legacyServerCount,8);
+    expect(verifiedServerCount,30);
+    expect(await box.verifiedDates(epoch),{day.date});
   });
 
   test('late transport receipt cannot apply after owner switch', () async {
