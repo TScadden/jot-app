@@ -1,0 +1,66 @@
+name: Offline hydration race QA (scratch)
+on:
+  push:
+    branches: [rusty/offline-hydration-red-green-qa]
+permissions:
+  contents: read
+jobs:
+  offline-hydration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - name: Resolve dependencies
+        working-directory: flutter
+        run: flutter pub get
+      - name: Run hydration race pins on exact original 100325 source (expected red)
+        working-directory: flutter
+        run: |
+          set -euo pipefail
+          path=lib/src/data/offline_sync.dart
+          git show 3dd777f5eaa6c2b183cbbb879a586d1c31cecd5a:flutter/$path > "$path"
+          set +e
+          flutter test --reporter expanded test/offline_store_hydration_test.dart 2>&1 | tee "$RUNNER_TEMP/hydration-red.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          git checkout -- "$path"
+          test "$status" -ne 0
+          grep -F '+0 -9: Some tests failed.' "$RUNNER_TEMP/hydration-red.log"
+          test "$(grep -cF '[E]' "$RUNNER_TEMP/hydration-red.log")" -eq 9
+          echo "All nine deterministic pins reproduced the old hydration races."
+      - name: Focused fixed tests and adjacent offline/retry regressions
+        working-directory: flutter
+        run: |
+          flutter test --reporter expanded \
+            test/offline_store_hydration_test.dart \
+            test/offline_streak_test.dart \
+            test/foreground_log_retry_test.dart \
+            test/habits_offline_first_test.dart \
+            test/tool_profile_offline_test.dart \
+            test/key_metrics_offline_test.dart \
+            test/wsnap_local_paint_test.dart \
+            test/weekly_snapshot_reopen_performance_test.dart
+      - name: Flutter analyzer
+        working-directory: flutter
+        run: flutter analyze
+      - name: Flutter full regression (existing baseline gate)
+        working-directory: flutter
+        run: |
+          set -u
+          rm -f test-machine.json test-stderr.log test-exit.txt
+          set +e
+          flutter test --machine > test-machine.json 2> test-stderr.log
+          echo $? > test-exit.txt
+          set -e
+          tail -n 30 test-stderr.log || true
+          TEST_EXIT_CODE="$(cat test-exit.txt)" python3 ../.github/scripts/baseline_gate.py test-machine.json
