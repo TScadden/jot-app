@@ -170,12 +170,18 @@ double withingsDisplayValue(double value, WithingsMetric metric) => switch (metr
   WithingsMetric.weight || WithingsMetric.boneMass || WithingsMetric.leanBodyMass =>
     value / 0.45359237,
   WithingsMetric.height => value / 2.54,
+  WithingsMetric.bodyTemperature => value * 9 / 5 + 32,
   _ => value,
 };
 String withingsDisplayUnit(WithingsMetric metric) => switch (metric) {
   WithingsMetric.weight || WithingsMetric.boneMass || WithingsMetric.leanBodyMass => 'lb',
   WithingsMetric.height => 'in',
+  WithingsMetric.bodyTemperature => '°F',
   _ => metric.unit,
 };
 String withingsNumber(double value) => value == value.truncateToDouble()
     ? value.toStringAsFixed(0) : value.toStringAsFixed(2);
+
+/// Temperature differences are scaled without the absolute Fahrenheit offset.
+double withingsDisplayDelta(double delta, WithingsMetric metric) =>
+    metric == WithingsMetric.bodyTemperature ? delta * 9 / 5 : withingsDisplayValue(delta, metric);
