@@ -1,0 +1,37 @@
+name: Key Metrics final QA
+on:
+  push:
+    branches: [rusty/key-metrics-nonblocking-qa3]
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+      - working-directory: flutter
+        run: flutter pub get
+      - name: Strict analyzer
+        working-directory: flutter
+        run: flutter analyze
+      - name: Focused and adjacent regressions
+        if: always()
+        working-directory: flutter
+        run: flutter test --reporter expanded test/key_metrics_offline_test.dart test/withings_readings_test.dart test/tools_team_c_test.dart test/recent_tracker_evidence_test.dart test/tracker_setup_button_test.dart test/tools_r48fix_b_test.dart test/tools_r48b_test.dart test/ws2_migration_r70_test.dart test/ios_handoff_failfirst_test.dart test/user_journey_walkthrough_test.dart
+  full:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+      - working-directory: flutter
+        run: flutter pub get
+      - name: Full regression
+        working-directory: flutter
+        run: flutter test
