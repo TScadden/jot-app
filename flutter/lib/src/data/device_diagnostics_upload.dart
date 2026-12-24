@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+
+import 'crash_breadcrumb_store.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 import 'hc_coverage_store.dart';
@@ -102,6 +104,14 @@ class DeviceDiagnosticsUpload {
           e.key: e.value.toJson(),
       },
       'lastPass': cov.lastPass?.toJson(),
+      // What the last run died of (Dec 24, 2026). `lastFatal` is the
+      // type and our own frames of the last uncaught Dart error, never
+      // its message. `uncleanExitAtMs` is when a previous run started
+      // that never recorded a clean exit — the only trace a process
+      // the system kills for memory leaves behind, because it throws
+      // nothing for any handler to catch.
+      'lastFatal': CrashBreadcrumbStore.instance.lastFatal,
+      'uncleanExitAtMs': CrashBreadcrumbStore.instance.uncleanExitAtMs,
     };
   }
 }
