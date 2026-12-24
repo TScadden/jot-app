@@ -22,6 +22,17 @@ the account generation is checked before/after every read, and screen is
 cleared on pause/dispose. No display value from an unsupported or blocked
 provider is inferred.
 
+## Reading experience
+
+Two-column source-labeled cards (one column at narrow widths or large text)
+show genuine latest value, local measurement time, or precise availability.
+Setup and unsupported-source disclosure live in an accessible help sheet;
+optional permissions retain their explicit just-in-time disclosure. A card
+opens a selected 7/30-day detail view with exact reading history and observed
+scatter points on elapsed time, without interpolation or invented readings.
+Skeletal muscle mass has a dedicated concise unavailable card. Android back
+returns from details to the dashboard before exiting the tool.
+
 ## Scope matrix
 
 | Measurement | Standard HC record | New view | Permission |
