@@ -1,37 +1,40 @@
-name: Key Metrics final QA
+name: Bandit narrow replay verification
 on:
   push:
     branches: [rusty/key-metrics-nonblocking-qa3]
 permissions:
   contents: read
 jobs:
-  focused:
+  replay:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: exact-live-baseline
+            ref: 3dd777f5eaa6c2b183cbbb879a586d1c31cecd5a
+          - lane: exact-isolated-key-metrics
+            ref: f8ed5b0a1d6369918acd694d9e8474b73a7ab1b8
+          - lane: exact-combined-candidate
+            ref: 209a73a91e6ecbb1dedb6bd0fb54eccb8e3ad2a8
+    name: ${{ matrix.lane }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.ref }}
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: "3.47.7"
           channel: stable
       - working-directory: flutter
         run: flutter pub get
-      - name: Strict analyzer
+      - name: Replay exact failing test three times, no release
         working-directory: flutter
-        run: flutter analyze
-      - name: Focused and adjacent regressions
-        if: always()
-        working-directory: flutter
-        run: flutter test --reporter expanded test/key_metrics_offline_test.dart test/withings_readings_test.dart test/tools_team_c_test.dart test/recent_tracker_evidence_test.dart test/tracker_setup_button_test.dart test/tools_r48fix_b_test.dart test/tools_r48b_test.dart test/ws2_migration_r70_test.dart test/ios_handoff_failfirst_test.dart test/user_journey_walkthrough_test.dart
-  full:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: "3.47.7"
-          channel: stable
-      - working-directory: flutter
-        run: flutter pub get
-      - name: Full regression
-        working-directory: flutter
-        run: flutter test
+        run: |
+          git rev-parse HEAD
+          status=0
+          for i in 1 2 3; do
+            echo "Iteration $i"
+            flutter test --reporter expanded test/bandit_tap_replay_test.dart --plain-name 'tap still replays after a parent rebuild' || status=1
+          done
+          exit "$status"
