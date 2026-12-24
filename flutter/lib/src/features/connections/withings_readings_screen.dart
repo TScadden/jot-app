@@ -396,10 +396,11 @@ class _WithingsReadingsScreenState extends State<WithingsReadingsScreen>
           children: [
             Text('About Withings data', style: Theme.of(context).textTheme.titleLarge),
             const SizedBox(height: 12),
-            const Text('In Withings, open Profile → Settings → Export health data to '
-                'Health Connect. Choose the categories to export. Accounts created '
-                'on or after October 13, 2026 may need Withings+ to export. '
-                'This is not a direct Withings account link.'),
+            if (!_latest.values.any((r) => r.readings.isNotEmpty))
+              const Text('If Withings readings are missing, confirm access in Health Connect. '
+                  'Only if Withings is not linked, open Withings → Profile → Settings → '
+                  'Export health data to Health Connect. Accounts created on or after '
+                  'October 13, 2026 may need Withings+ to export.'),
             const SizedBox(height: 12),
             const Text('Only actual records written by Withings appear here. This '
                 'readings view is on-device, read-only, and does not add data to '
@@ -445,7 +446,7 @@ class _WithingsReadingsScreenState extends State<WithingsReadingsScreen>
                           ? 'Some readings could not be checked' : 'No exported readings',
                   style: Theme.of(context).textTheme.bodySmall),
             ])),
-            IconButton(onPressed: _showHelp, icon: const Icon(Icons.info_outline), tooltip: 'Setup and data privacy'),
+            IconButton(onPressed: _showHelp, icon: const Icon(Icons.info_outline), tooltip: 'Source and data privacy'),
           ]),
         ),
       ),
@@ -480,7 +481,7 @@ class _WithingsReadingsScreenState extends State<WithingsReadingsScreen>
       ]),
       const SizedBox(height: 12),
       OutlinedButton.icon(onPressed: _showHelp, icon: const Icon(Icons.info_outline),
-        label: const Text('Setup, unavailable data & privacy')),
+        label: const Text('Data availability & privacy')),
     ],
   );
 
@@ -597,7 +598,7 @@ class _WithingsReadingsScreenState extends State<WithingsReadingsScreen>
       appBar: AppBar(
         leading: _detail ? BackButton(onPressed: _backToDashboard) : null,
         title: const Text('Connected Data'),
-        actions: [IconButton(onPressed: _showHelp, icon: const Icon(Icons.help_outline), tooltip: 'Setup and privacy')],
+        actions: [IconButton(onPressed: _showHelp, icon: const Icon(Icons.help_outline), tooltip: 'Data availability and privacy')],
       ),
       body: SafeArea(
         child: ListView.builder(
