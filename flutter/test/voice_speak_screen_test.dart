@@ -93,7 +93,7 @@ Future<void> _pump(WidgetTester tester, {int frames = 4}) async {
   }
 }
 
-Future<VoiceLogParse?> _show(
+Future<VoiceSpeakOutcome?> _show(
   WidgetTester tester, {
   required _FakeSession session,
   TabsBackend? backend,
@@ -102,13 +102,13 @@ Future<VoiceLogParse?> _show(
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.reset);
 
-  VoiceLogParse? popped;
+  VoiceSpeakOutcome? popped;
   final completer = Completer<void>();
   await tester.pumpWidget(MaterialApp(
     home: Builder(
       builder: (context) => TextButton(
         onPressed: () async {
-          popped = await Navigator.of(context).push<VoiceLogParse>(
+          popped = await Navigator.of(context).push<VoiceSpeakOutcome>(
             MaterialPageRoute(
               builder: (_) => VoiceSpeakScreen(
                 categories: _categories,
@@ -264,10 +264,9 @@ void main() {
     expect(find.byKey(const Key('voiceSortedConfirm')), findsOneWidget);
   });
 
-  testWidgets('Add to log pops the parse; closing pops nothing',
-      (tester) async {
+  testWidgets('Add to log pops the parse marked confirmed', (tester) async {
     final session = _FakeSession();
-    VoiceLogParse? popped;
+    VoiceSpeakOutcome? popped;
     tester.view.physicalSize = const Size(1080, 2400);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -276,7 +275,7 @@ void main() {
       home: Builder(
         builder: (context) => TextButton(
           onPressed: () async {
-            popped = await Navigator.of(context).push<VoiceLogParse>(
+            popped = await Navigator.of(context).push<VoiceSpeakOutcome>(
               MaterialPageRoute(
                 builder: (_) => VoiceSpeakScreen(
                   categories: _categories,
@@ -306,10 +305,59 @@ void main() {
     await _pump(tester, frames: 20);
 
     expect(popped, isNotNull);
-    expect(popped!.text, 'Had toast and coffee.');
-    expect(popped!.categoryId, '3');
+    expect(popped!.confirmed, isTrue,
+        reason: 'Add to log means log it — Quick Log saves on this');
+    expect(popped!.parse.text, 'Had toast and coffee.');
+    expect(popped!.parse.categoryId, '3');
     expect(session.cancelled, isTrue,
         reason: 'the mic is released when the screen goes away');
+  });
+
+  testWidgets('Edit hands the words over unconfirmed, keeping the sort',
+      (tester) async {
+    final session = _FakeSession();
+    VoiceSpeakOutcome? popped;
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(MaterialApp(
+      home: Builder(
+        builder: (context) => TextButton(
+          onPressed: () async {
+            popped = await Navigator.of(context).push<VoiceSpeakOutcome>(
+              MaterialPageRoute(
+                builder: (_) => VoiceSpeakScreen(
+                  categories: _categories,
+                  session: session,
+                  backend: _backendReturning({
+                    'categoryId': '1',
+                    'text': 'Lower back pain.',
+                    'symptom': 'Lower back pain',
+                    'severity': null,
+                    'alsoNoted': <String>[],
+                  }),
+                ),
+              ),
+            );
+          },
+          child: const Text('open'),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('open'));
+    await _pump(tester);
+    session.say('lower back pain');
+    await _pump(tester);
+    await tester.tap(find.byKey(const Key('voiceSpeakDone')));
+    await _pump(tester, frames: 8);
+    await tester.tap(find.byKey(const Key('voiceSortedEdit')));
+    await _pump(tester, frames: 20);
+
+    expect(popped, isNotNull);
+    expect(popped!.confirmed, isFalse, reason: 'Edit never saves');
+    expect(popped!.parse.text, 'Lower back pain.',
+        reason: 'the tidied text is kept, not thrown back to the raw words');
   });
 
   group('VoiceLogParse.fromJson', () {
