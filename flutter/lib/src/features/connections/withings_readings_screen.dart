@@ -545,6 +545,9 @@ class _WithingsReadingsScreenState extends State<WithingsReadingsScreen>
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Text('Observed readings', style: text.titleMedium),
                     Text('Each dot is a recorded measurement. No estimated points.', style: text.bodySmall),
+                    if (_metric == WithingsMetric.bloodPressure)
+                      Text('Purple: systolic · secondary color: diastolic', style: text.bodySmall),
+                    Text('Units: ${_metric.unit}', style: text.bodySmall),
                     const SizedBox(height: 12),
                     Semantics(
                       label: 'Chart of ${result.readings.length} recorded observations, see reading history for exact values.',
@@ -598,6 +601,7 @@ class _WithingsReadingsScreenState extends State<WithingsReadingsScreen>
       ),
       body: SafeArea(
         child: ListView.builder(
+          key: ValueKey(_detail ? 'withings_detail' : 'withings_dashboard'),
           padding: const EdgeInsets.all(16),
           itemCount: 1 + readings.length,
           itemBuilder: (context, index) {
