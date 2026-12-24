@@ -340,6 +340,11 @@ class EnergyBatteryStore {
   String? _ownerEmail;
   int _generation = 0;
   int _loadedPersistedGeneration = 0;
+  // Single committed snapshot cache. Compare the actual bytes, not merely
+  // a version which could be reused by another isolate/account after clear.
+  String? _lastCommittedRaw;
+  ({Object? ownerEmail, Object? ownerEpoch, _BatteryBlobSnapshot snapshot})?
+      _lastCommittedDecoded;
   String? _epoch;
   SendPort? _loadedMemoryFence;
   bool _loaded = false;
@@ -492,6 +497,8 @@ class EnergyBatteryStore {
     _ownerEmail = owner;
     _generation++;
     _loadedPersistedGeneration = 0;
+    _lastCommittedRaw = null;
+    _lastCommittedDecoded = null;
     _epoch = null;
     _loadedMemoryFence = null;
     _loaded = false;
@@ -675,7 +682,11 @@ class EnergyBatteryStore {
           }
           if (!stampIsCurrent(stamp)) return;
           if (fence != _currentMemoryFence) return abort();
-          if (blob != null) _adopt(blob.snapshot);
+          if (blob != null) {
+            _adopt(blob.snapshot);
+            _lastCommittedRaw = raw;
+            _lastCommittedDecoded = blob;
+          }
           // The day this battery first bound to its owner: the anchor the
           // calibration count runs forward from (Tyson's ruling,
           // Dec 17, 2026). Stamped once, at first warm; a blob written
@@ -694,6 +705,7 @@ class EnergyBatteryStore {
   Future<({Object? ownerEmail, Object? ownerEpoch, _BatteryBlobSnapshot snapshot})?>
       _decodeSnapshot(String? raw) async {
     if (raw == null) return null;
+    if (raw == _lastCommittedRaw) return _lastCommittedDecoded;
     if (_useWorkerIsolates && raw.length >= 65536) {
       return compute(_decodeSnapshotWorker, raw);
     }
@@ -853,6 +865,9 @@ class EnergyBatteryStore {
     }
     if (_accepts(stamp)) {
       _loadedPersistedGeneration = nextGeneration;
+      _lastCommittedRaw = encoded;
+      _lastCommittedDecoded = (ownerEmail: request.email,
+          ownerEpoch: request.epoch, snapshot: request.snapshot);
     }
   }
 
@@ -975,6 +990,8 @@ class EnergyBatteryStore {
       // Rebase the operation on the committed state before applying its rules.
       final committed = blob?.snapshot;
       _adopt(committed);
+      _lastCommittedRaw = raw;
+      _lastCommittedDecoded = blob;
       try {
         if (await change() && _accepts(stamp)) await _persist(stamp, epoch);
       } catch (_) {
