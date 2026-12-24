@@ -745,6 +745,112 @@ void main() {
           reason: 'the landed roll still names what the chest is worth');
     });
 
+    // The reel paints a long translated strip inside a clipped viewport.
+    // A keyed word can exist without being visible, so verify that the
+    // landed word is centered in the actual viewport after every spin.
+    void expectLandedWord(WidgetTester tester, ChestRarity rarity) {
+      final label = find.byKey(const Key('chestTierLabel'));
+      expect(label, findsOneWidget);
+      expect(tester.widget<Text>(label).data, rarity.stageLabel);
+      final reel = find.ancestor(
+        of: label,
+        matching: find.byType(ClipRRect),
+      ).first;
+      final viewport = tester.getRect(reel);
+      final word = tester.getRect(label);
+      expect(word.width, greaterThan(0));
+      expect(word.height, greaterThan(0));
+      expect(viewport.contains(word.center), isTrue);
+      expect(word.center.dx, closeTo(viewport.center.dx, 0.1));
+      expect(word.center.dy, closeTo(viewport.center.dy, 0.1));
+    }
+
+    testWidgets('reel labels stay visible after every settled spin', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      const steps = [
+        ChestRarity.common,
+        ChestRarity.uncommon,
+        ChestRarity.uncommon,
+      ];
+      final fake = FakeChests()
+        ..openResult = roll(steps, kind: ChestKind.water, gems: 25);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ChestOpenScreen(
+            chest: chest('a', ChestTier.daily),
+            service: fake.service,
+          ),
+        ),
+      );
+      await tester.pump();
+      expectLandedWord(tester, ChestRarity.common);
+      for (final rarity in steps) {
+        await tester.tap(find.byKey(const Key('chestOpenStage')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 700));
+        await tester.pump();
+        expectLandedWord(tester, rarity);
+        expect(
+          tester.widget<Text>(find.byKey(const Key('chestWorth'))).data,
+          ChestCopy.worth(rarity.payout),
+        );
+      }
+      expect(find.text('Tap to open'), findsOneWidget);
+      expect(fake.openCalls, 1);
+    });
+
+    testWidgets('reel label stays visible on final legendary rapid spin', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      const steps = [
+        ChestRarity.epic,
+        ChestRarity.mythic,
+        ChestRarity.legendary,
+      ];
+      final fake = FakeChests()
+        ..openResult = const ChestOpenResult(
+          tapOutcomes: [false, false, false],
+          finalTier: ChestTier.mega,
+          finalKind: ChestKind.milestone,
+          rarity: ChestRarity.legendary,
+          revealSteps: steps,
+          reward: ChestReward.freeLevel,
+          gemsGranted: 0,
+          newBalance: 445,
+        );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ChestOpenScreen(
+            chest: chest('a', ChestTier.daily),
+            service: fake.service,
+            onRewardLanded: (_) {},
+          ),
+        ),
+      );
+      await tester.pump();
+      expectLandedWord(tester, ChestRarity.common);
+      for (final _ in steps) {
+        await tester.tap(find.byKey(const Key('chestOpenStage')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      await tester.pump(const Duration(milliseconds: 700));
+      await tester.pump();
+      expectLandedWord(tester, ChestRarity.legendary);
+      expect(find.text('A free level'), findsOneWidget);
+      expect(find.text('Tap to open'), findsOneWidget);
+      expect(fake.openCalls, 1);
+    });
+
     /// Push a deferred (auto-present) flow over a host page via
     /// the production push helper, with a counting opener seam.
     Future<void> pushDeferred(
