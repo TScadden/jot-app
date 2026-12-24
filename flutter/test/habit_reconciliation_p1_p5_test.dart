@@ -246,7 +246,7 @@ void main() {
               find.text(
                   'Could not update that habit. Our server did not accept the change.'),
               success ? findsNothing : findsOneWidget);
-          expect(find.text('\u2713 Done'),
+          expect(find.text('Done'),
               success ? findsOneWidget : findsNothing);
           if (!success && !missing) {
             expect(find.text('Check in'), findsOneWidget);
