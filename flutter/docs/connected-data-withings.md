@@ -35,12 +35,12 @@ returns from details to the dashboard before exiting the tool.
 
 ## Scope matrix
 
-| Measurement | Standard HC record | New view | Permission |
+| Measurement | Standard HC record | Canonical unit → display | Permission |
 |---|---|---|---|
-| Weight | WeightRecord | kg | existing READ_WEIGHT |
-| Height | HeightRecord | cm | existing READ_HEIGHT |
-| Bone mass | BoneMassRecord | kg | optional READ_BONE_MASS |
-| Lean body mass (not skeletal muscle) | LeanBodyMassRecord | kg | optional READ_LEAN_BODY_MASS |
+| Weight | WeightRecord | kg → lb | existing READ_WEIGHT |
+| Height | HeightRecord | cm → ft/in (chart in inches) | existing READ_HEIGHT |
+| Bone mass | BoneMassRecord | kg → lb | optional READ_BONE_MASS |
+| Lean body mass (not skeletal muscle) | LeanBodyMassRecord | kg → lb | optional READ_LEAN_BODY_MASS |
 | Body fat percentage (not fat mass kg) | BodyFatRecord | % | optional READ_BODY_FAT |
 | Point body temperature (not continuous average) | BodyTemperatureRecord | °C | optional READ_BODY_TEMPERATURE |
 | Blood pressure | BloodPressureRecord | systolic/diastolic mmHg | existing READ_BLOOD_PRESSURE |
