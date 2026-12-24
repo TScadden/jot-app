@@ -576,7 +576,7 @@ class _WithingsReadingsScreenState extends State<WithingsReadingsScreen>
                       label: 'Chart of ${result.readings.length} recorded observations, see reading history for exact values.',
                       child: SizedBox(
                         width: double.infinity, height: 130,
-                        child: Row(children: [
+                        child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                           Padding(
                             padding: const EdgeInsets.only(right: 6),
                             child: Column(mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -586,7 +586,7 @@ class _WithingsReadingsScreenState extends State<WithingsReadingsScreen>
                                 Text(chartMin == null ? '' : _displayValue(chartMin, _metric).toStringAsFixed(2), style: text.bodySmall),
                               ]),
                           ),
-                          Expanded(child: CustomPaint(painter: _ObservedPoints(
+                          Expanded(child: CustomPaint(key: const ValueKey('withings_observed_chart'), painter: _ObservedPoints(
                             result.readings,
                             Theme.of(context).colorScheme.primary,
                             Theme.of(context).colorScheme.tertiary,
