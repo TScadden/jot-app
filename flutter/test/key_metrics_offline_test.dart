@@ -67,6 +67,18 @@ class _Device extends HealthConnectService {
   Future<double?> readHrvRmssd(String date) async => 42.4;
 }
 
+class _EmptyGenericDevice extends _Device {
+  _EmptyGenericDevice() : super(resting: null);
+  @override
+  Future<List<HrSample>> readHeartRateSamples(String date) async => const [];
+  @override
+  Future<double?> readRespiratoryRate(String date) async => null;
+  @override
+  Future<double?> readOxygenSaturation(String date) async => null;
+  @override
+  Future<double?> readHrvRmssd(String date) async => null;
+}
+
 /// The screen reads history twice: the stored slice
 /// (fetchFromHealthConnect false), which is local and feeds the day
 /// selector and the resting-HR fallback, and the fresh Health
@@ -375,6 +387,48 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('49.99'),findsNothing);
     expect(find.byKey(const ValueKey('key_metrics_withings_bodyFat')),findsNothing);
+  });
+
+  testWidgets('Withings-only local readings remain available during complete generic and profile outage',
+      (tester) async {
+    final profile = _profile();
+    final hc = _EmptyGenericDevice();
+    final history = _PickerHistory();
+    const channel = MethodChannel('key_metrics_withings_local_only');
+    final calls = <String>[];
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel,(call) async {
+      final metric = call.arguments['metric'] as String;
+      calls.add(metric);
+      if (metric != 'bodyFat') return {'status':'permission'};
+      return {'status':'ready','source':WithingsHealthConnectService.sourcePackage,
+        'metric':metric,'records':[{'t':DateTime.now().millisecondsSinceEpoch,'value':24.2}]};
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel,null));
+    await _mount(tester,profile,hc,history,await _snapshot(),
+      withings:WithingsHealthConnectService(channel:channel));
+    profile.pull.complete(null);
+    history.finish();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Could not load your metrics'),findsOneWidget);
+    expect(find.text('Try again'),findsOneWidget);
+    expect(calls,isEmpty);
+    final refresh = find.byKey(const ValueKey('key_metrics_withings_refresh'));
+    await tester.scrollUntilVisible(refresh,300);
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    expect(calls,hasLength(5));
+    final card = find.byKey(const ValueKey('key_metrics_withings_bodyFat'));
+    await tester.ensureVisible(card);
+    expect(tester.widget<MetricTile>(find.descendant(of:card,matching:find.byType(MetricTile))).value,'24.20');
+    expect(find.textContaining('Could not load your metrics'),findsOneWidget);
+    await profile.credentials.saveSession(token:'other',refreshToken:'other',email:'other@example.invalid');
+    await tester.ensureVisible(refresh);
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('key_metrics_withings_bodyFat')),findsNothing);
+    expect(find.text('24.20'),findsNothing);
+    expect(calls,hasLength(5));
   });
 
 }
