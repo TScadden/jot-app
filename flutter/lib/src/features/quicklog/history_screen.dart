@@ -8,6 +8,8 @@ import 'package:tabs_lab/src/data/home_data_cache.dart';
 import 'package:tabs_lab/src/data/offline_sync.dart';
 import 'package:tabs_lab/src/data/text_caps.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
+import 'package:tabs_lab/src/data/push_up_session.dart';
+import 'package:tabs_lab/src/data/workout_merge.dart';
 import 'package:tabs_lab/src/data/run_store.dart';
 import 'package:tabs_lab/src/data/workout_sync_store.dart';
 import 'package:tabs_lab/src/features/tools/body_workout.dart';
@@ -71,12 +73,19 @@ List<String> parseEntryChips(String chipsJson) {
 String entryCombinedText(QuickLogEntry entry) {
   if (isIntakeEntry(entry)) return entry.body;
   if (hasWaterMirrorTag(entry)) return entry.body;
+  if (isPushUpSessionEntry(entry)) return entry.body;
   final manual = entry.manualText;
   if (!manual.isNotBlank) return entry.body;
   if (entry.body == manual || entry.body.endsWith(manual)) {
     return entry.body;
   }
   return '${entry.body}\n\n$manual';
+}
+
+/// Display-only composition; source log and session summary stay intact.
+String? mergedPushUpDisplayBody(QuickLogEntry entry, {WorkoutSyncStore? store}) {
+  final s = store ?? WorkoutSyncStore.instance;
+  return mergedPushUpBody(entry, s.summariesForEntry(entry.id));
 }
 
 /// Native `updateText(body, "")`: the edited combined text becomes the
@@ -799,7 +808,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
     QuickLogEntry entry,
     int index, {
     LogEntryOutboxRecord? cancelledRecord,
-    ({String key, WorkoutLink link})? priorWorkoutLink,
+    List<({String key, WorkoutLink link})>? priorWorkoutLink,
     RunRecord? priorRunRecord,
   }) {
     ScaffoldMessenger.of(context).showSnackBar(
@@ -827,7 +836,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
     QuickLogEntry entry,
     int index,
     LogEntryOutboxRecord? cancelledRecord, {
-    ({String key, WorkoutLink link})? priorWorkoutLink,
+    List<({String key, WorkoutLink link})>? priorWorkoutLink,
     RunRecord? priorRunRecord,
   }) async {
     // Vera Wave A Condition 1 (BLOCKING, data loss): the outbox
@@ -867,7 +876,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
     // failure symmetry, same restore the delete-failure exits use).
     final prior = priorWorkoutLink;
     if (prior != null) {
-      await WorkoutSyncStore.instance.restoreLink(prior.key, prior.link);
+      await WorkoutSyncStore.instance.restoreLinks(prior);
       if (!mounted) return;
     }
     // Runs tool (Nov 29, 2026): the run's tombstone is lifted
@@ -956,13 +965,13 @@ class _HistoryScreenState extends State<HistoryScreen> {
       // about (a failed warm is the C-01 state: links are
       // unreadable, and the next capture's warm retries).
       final priorWorkoutLink = WorkoutSyncStore.instance.isWarmed
-          ? await WorkoutSyncStore.instance.tombstoneForEntry(entry.id)
+          ? await WorkoutSyncStore.instance.tombstoneAllForEntry(entry.id)
           : null;
       if (!mounted) return;
       Future<void> restoreWorkoutLink() async {
         final prior = priorWorkoutLink;
         if (prior == null) return;
-        await WorkoutSyncStore.instance.restoreLink(prior.key, prior.link);
+        await WorkoutSyncStore.instance.restoreLinks(prior);
       }
       // Runs tool tombstone (Nov 29, 2026, SPEC decision 3):
       // same discipline as the workout tombstone above — when
@@ -1687,7 +1696,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                 Padding(
                   padding: const EdgeInsets.only(right: 12),
                   child: Text(
-                  entry.body,
+                  mergedPushUpDisplayBody(entry) ?? entry.body,
                   style: TextStyle(
                     color: NotelColors.textPrimary,
                     fontSize: 17,
@@ -1842,6 +1851,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
   /// its link. The category picker below keeps showing/using
   /// the REAL category (a functional control, not a label).
   bool get _isSyncedWorkout => isSyncedWorkoutForDisplay(_entry);
+  bool get _isMergedPushUp => mergedPushUpDisplayBody(_entry) != null;
 
   /// Phase 1 item 4: an Intake-tagged entry's text edit routes to
   /// the intake editor sheet — never the free-text editor, which
@@ -2023,7 +2033,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
               ),
               const SizedBox(height: 8),
               Text(
-                entryCombinedText(_entry),
+                mergedPushUpDisplayBody(_entry) ?? entryCombinedText(_entry),
                 style: TextStyle(
                   color: NotelColors.textPrimary,
                   fontSize: 22,
@@ -2186,7 +2196,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
               // Provenance ONLY — the entry stays editable and
               // deletable like any log entry, so the picker and
               // Edit affordance below render unchanged.
-              if (_isSyncedWorkout) ...[
+              if (_isSyncedWorkout || _isMergedPushUp) ...[
                 const Text(
                   kSyncedWorkoutDetailBanner,
                   style: TextStyle(
