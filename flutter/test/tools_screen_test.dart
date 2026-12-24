@@ -98,7 +98,7 @@ void main() {
     // Bento redesign (Dec 18, 2026): the tools with a live glance
     // lead so they fill the featured cards; the rest keep the
     // native order.
-    test('has all 16 tiles in bento order', () {
+    test('has all 15 tiles in bento order', () {
       final ids = defaultToolTiles.map((t) => t.id).toList();
       expect(ids, [
         'habits',
@@ -116,7 +116,6 @@ void main() {
         'trends',
         'food',
         'research',
-        'connected_data',
       ]);
     });
 
@@ -151,12 +150,12 @@ void main() {
       final ordered = applyTileOrder(defaultToolTiles, ['notes', 'habits']);
       expect(ordered.first.id, 'notes');
       expect(ordered[1].id, 'habits');
-      expect(ordered.length, 16);
+      expect(ordered.length, 15);
     });
 
     test('unknown ids are dropped', () {
       final ordered = applyTileOrder(defaultToolTiles, ['nope', 'habits']);
-      expect(ordered.length, 16);
+      expect(ordered.length, 15);
       expect(ordered.first.id, 'habits');
       expect(ordered.any((t) => t.id == 'nope'), isFalse);
     });
@@ -166,7 +165,7 @@ void main() {
     test('a stale saved community id is dropped', () {
       final ordered =
           applyTileOrder(defaultToolTiles, ['community', 'habits']);
-      expect(ordered.length, 16);
+      expect(ordered.length, 15);
       expect(ordered.any((t) => t.id == 'community'), isFalse);
       expect(ordered.first.id, 'habits');
     });
@@ -177,7 +176,7 @@ void main() {
     test('a stale saved sleep id is dropped', () {
       final ordered =
           applyTileOrder(defaultToolTiles, ['sleep', 'habits']);
-      expect(ordered.length, 16);
+      expect(ordered.length, 15);
       expect(ordered.any((t) => t.id == 'sleep'), isFalse);
       expect(ordered.first.id, 'habits');
     });
@@ -189,7 +188,7 @@ void main() {
     test('a stale saved medications id is dropped', () {
       final ordered =
           applyTileOrder(defaultToolTiles, ['medications', 'habits']);
-      expect(ordered.length, 16);
+      expect(ordered.length, 15);
       expect(ordered.any((t) => t.id == 'medications'), isFalse);
       expect(ordered.first.id, 'habits');
     });
@@ -208,7 +207,7 @@ void main() {
       final ids = next.map((t) => t.id).toList();
       expect(ids[1], 'notes');
       expect(ids[6], 'water');
-      expect(ids.length, 16);
+      expect(ids.length, 15);
       expect(ids.where((id) => id != 'water' && id != 'notes').toList(),
           defaultToolTiles
               .map((t) => t.id)
@@ -420,18 +419,6 @@ void main() {
         );
         expect(find.text(tile.title), findsWidgets);
       }
-    });
-
-    testWidgets('Connected Data is a searchable real tool', (tester) async {
-      await _pumpTools(tester, _memoryStore());
-      await tester.enterText(find.byKey(const ValueKey('tools_search')), 'connected data');
-      await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(find.text('Connected Data'), 200,
-          scrollable: _toolsScroll);
-      await tester.tap(find.text('Connected Data'));
-      await tester.pumpAndSettle();
-      expect(find.text('Withings via Health Connect'), findsOneWidget);
-      expect(find.byType(ToolPlaceholderScreen), findsNothing);
     });
 
     testWidgets('featured cards without live data show the description',
