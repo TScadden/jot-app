@@ -114,7 +114,7 @@ void main() {
       checked = source;
       return HealthPickerEvidence.noData;
     }));
-    await tester.ensureVisible(source(HealthPickerSource.withings));
+    await tester.scrollUntilVisible(source(HealthPickerSource.withings), 200);
     await tester.tap(source(HealthPickerSource.withings));
     await tester.pumpAndSettle();
     expect(find.textContaining('Export health data to Health Connect'), findsOneWidget);
