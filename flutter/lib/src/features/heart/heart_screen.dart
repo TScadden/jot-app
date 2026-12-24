@@ -1111,6 +1111,16 @@ class _HeartScreenState extends State<HeartScreen> {
       var progressSamples = const <HrSample>[];
       HrWindowLedger? progressLedger;
       var loadDeadlinePassed = false;
+      // Only an original full raw day read may create a v3 observation.
+      // A delta merged over persisted series is never capture evidence.
+      final captureSync = DailyBiometricsSync.instance;
+      final captureOwner = widget.email?.trim().toLowerCase();
+      final v3Observation = captureSync.supportsSpikeCaptureV3 &&
+          identical(_store, HealthHistoryStore.instance) &&
+          captureOwner != null && captureOwner == loadOwner.email &&
+          _store.stampIsCurrent(loadOwner) &&
+          deltaFromMs == null && deltaUntilMs == null
+          ? await captureSync.beginSpikeCaptureV3(dayStart,loadOwner) : null;
       final readOutcome = _service.readHrDayChunked(
         day: dayStart,
         fromMs: deltaFromMs,
@@ -1244,6 +1254,12 @@ class _HeartScreenState extends State<HeartScreen> {
           );
         },
       );
+      if (v3Observation != null && _store.stampIsCurrent(loadOwner)) {
+        // The sidecar validates every window and session; the deadline's
+        // partial outcome is never accepted, even if samples exist.
+        unawaited(captureSync.recordSpikeCaptureV3(observation:v3Observation,
+          outcome:outcome,stamp:loadOwner,finishedAtMs:_now().millisecondsSinceEpoch));
+      }
       raw = outcome.value;
       errCode = outcome.errorCode;
       partialCode = outcome.partialCode;

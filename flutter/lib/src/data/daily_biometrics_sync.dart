@@ -61,7 +61,10 @@ import 'dart:developer' as developer;
 import 'package:flutter/services.dart';
 
 import 'package:tabs_lab/src/data/health_data.dart'
-    show computeDailyHrSpikeSummary;
+    show HrSample, computeDailyHrSpikeSummary;
+import 'package:tabs_lab/src/data/health_connect_service.dart' show HcReadOutcome;
+import 'package:tabs_lab/src/data/spike_capture_v3.dart';
+import 'package:tabs_lab/src/data/spike_capture_v3_sync.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/data/spike_input.dart';
@@ -75,7 +78,8 @@ class DailyBiometricsSync {
       : store = HealthHistoryStore.instance,
         _backend = TabsBackend(),
         _outcomePoster = null,
-        _watchHint = null;
+        _watchHint = null,
+        _v3Override = null;
 
   /// Injectable for tests: [poster] / [fetcher] replace the
   /// backend calls, [ownerProvider] replaces the session-email
@@ -93,18 +97,25 @@ class DailyBiometricsSync {
     this._rowPoster,
     this._outcomePoster,
     this._watchHint,
+    SpikeCaptureV3Sync? v3,
+    this._backend,
     required Future<List<DailyBiometrics>> Function() this._fetcher,
     required Future<String?> Function() this._ownerProvider,
-  }) : _backend = null;
+  }) : _v3Override = v3;
 
   final HealthHistoryStore store;
   final TabsBackend? _backend;
+  final SpikeCaptureV3Sync? _v3Override;
+  late final SpikeCaptureV3Sync? _v3 = _v3Override ??
+      (_backend != null && spikeCaptureV3Enabled
+          ? SpikeCaptureV3Sync(backend:_backend) : null);
   Future<bool> Function(List<DailyBiometrics> days)? _poster;
   Future<bool> Function(List<Map<String, dynamic>> rows)? _rowPoster;
   final Future<DailyBiometricsPostOutcome> Function(
       List<Map<String, dynamic>> rows)? _outcomePoster;
   final Future<void> Function(String date, int postedAtMs)? _watchHint;
   bool get supportsLiveWatchDelivery => _backend != null || _watchHint != null;
+  bool get supportsSpikeCaptureV3 => _v3?.enabled == true;
   static const _wearChannel =
       MethodChannel('com.notel.notel.playground.flutter/wear');
 
@@ -129,6 +140,53 @@ class DailyBiometricsSync {
   /// clean day reads, keyed by walked date. In memory only (see
   /// [SpikeInputLedger]); the history store is untouched.
   final SpikeInputLedger spikeInputs = SpikeInputLedger();
+
+  /// Only called immediately before an unbounded clean native day read.
+  /// Default-off makes this a no-op for every existing ordinary build.
+  Future<SpikeCaptureObservation?> beginSpikeCaptureV3(
+      DateTime day, HealthHistoryStoreStamp stamp) async {
+    final v3=_v3;
+    if(v3==null || !store.stampIsCurrent(stamp) || stamp.email==null ||
+        store.warmLoadedUnownedData) { return null; }
+    final owner=_normalizeEmail(await _sessionEmail());
+    if (owner!=stamp.email || !store.stampIsCurrent(stamp)) return null;
+    return v3.begin(day:day,owner:owner);
+  }
+
+  Future<void> recordSpikeCaptureV3({
+    required SpikeCaptureObservation? observation,
+    required HcReadOutcome<List<HrSample>> outcome,
+    required HealthHistoryStoreStamp stamp,
+    required int finishedAtMs,
+  }) async {
+    final v3=_v3;
+    if(v3==null || observation==null || !store.stampIsCurrent(stamp) ||
+        stamp.email==null || observation.epoch.owner!=stamp.email ||
+        _normalizeEmail(await _sessionEmail())!=stamp.email ||
+        !store.stampIsCurrent(stamp)) { return; }
+    final queued=await v3.record(observation:observation,outcome:outcome,finishedAtMs:finishedAtMs);
+    if(queued && store.stampIsCurrent(stamp) &&
+        observation.day.date==DateTime.now().toIso8601String().substring(0,10)) {
+      // Current-day capture shouldn't wait behind historical upload. Only a
+      // typed v3 receipt may notify the watch of a new atomic observation.
+      unawaited(_flushSpikeCapturesV3());
+    }
+  }
+
+  Future<void> _flushSpikeCapturesV3() async {
+    final v3=_v3;
+    if(v3==null) return;
+    try {
+      final stamp=store.ownerStamp;
+      final owner=_normalizeEmail(await _sessionEmail());
+      if(owner==null || stamp.email!=owner || store.warmLoadedUnownedData ||
+          !store.stampIsCurrent(stamp)) { return; }
+      final dates=await v3.flush(owner);
+      if (!store.stampIsCurrent(stamp) || _normalizeEmail(await _sessionEmail())!=owner) return;
+      final today=DateTime.now().toIso8601String().substring(0,10);
+      if(dates.contains(today)) await _notifyWatch(today);
+    } catch (_) {}
+  }
 
   /// Rows per POST in the bulk series send — far under the
   /// server's batch cap (5000), and small enough that one failed
@@ -165,7 +223,26 @@ class DailyBiometricsSync {
       final ok = await poster(rows);
       return (ok: ok, code: ok ? 'sent' : 'failed', reason: null);
     }
-    final outcome = await _backend!.postDailyBiometricsRowsWithOutcome(rows);
+    // Legacy transport must keep working even if a previously verified
+    // atomic day is followed by a backend rollback. Never suppress these
+    // fields based on a client floor or a capability GET that can race a
+    // rollback. On v3 servers the shared reader always prefers the atomic
+    // capture; ordinary legacy writes cannot downgrade that evidence.
+    final backend=_backend!;
+    final v3=_v3;
+    DailyBiometricsPostOutcome outcome;
+    if(v3!=null && v3.enabled) {
+      final stamp=store.ownerStamp;
+      final session=await backend.captureCoachActionSession();
+      if(session==null || session.owner!=stamp.email ||
+          !store.stampIsCurrent(stamp)) {
+        return (ok:false,code:'no_session',reason:null);
+      }
+      outcome=await TabsBackend.forSession(session.generation,
+        ()=>backend.postDailyBiometricsRowsWithOutcome(rows));
+    } else {
+      outcome=await backend.postDailyBiometricsRowsWithOutcome(rows);
+    }
     // Watch freeze diagnosis (Dec 19, 2026): every production send
     // leaves its outcome on the Heart read diagnostics card.
     await store.recordBiometricsPostOutcome(
@@ -324,7 +401,11 @@ class DailyBiometricsSync {
     late final Future<bool> future;
     future = (() async {
       await fastAtStart;
-      return _run(todayPriority: priority);
+      final landed=await _run(todayPriority: priority);
+      // Retry durable v3 aggregates independently of the legacy batch result.
+      // Never block phone/watch legacy delivery on capability or v3 retry.
+      unawaited(_flushSpikeCapturesV3());
+      return landed;
     })().whenComplete(() {
       if (!priority.isCompleted) priority.complete();
       if (identical(_inFlight, future)) {
