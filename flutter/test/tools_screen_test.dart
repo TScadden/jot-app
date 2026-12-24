@@ -424,7 +424,7 @@ void main() {
 
     testWidgets('Connected Data is a searchable real tool', (tester) async {
       await _pumpTools(tester, _memoryStore());
-      await tester.enterText(find.byKey(const ValueKey('tools_search')), 'Connected Data');
+      await tester.enterText(find.byKey(const ValueKey('tools_search')), 'connected data');
       await tester.pumpAndSettle();
       await tester.scrollUntilVisible(find.text('Connected Data'), 200,
           scrollable: _toolsScroll);
