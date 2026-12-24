@@ -41,7 +41,7 @@ No duplicate weight/height/BP/RHR/HRV/RR cards are introduced.
 | Bone mass | BoneMassRecord | kg → lb | optional READ_BONE_MASS |
 | Lean body mass (not skeletal muscle) | LeanBodyMassRecord | kg → lb | optional READ_LEAN_BODY_MASS |
 | Body fat percentage (not fat mass kg) | BodyFatRecord | % | optional READ_BODY_FAT |
-| Point body temperature (not continuous average) | BodyTemperatureRecord | °C | optional READ_BODY_TEMPERATURE |
+| Point body temperature (not continuous average) | BodyTemperatureRecord | °C → °F | optional READ_BODY_TEMPERATURE |
 | BMR | BasalMetabolicRateRecord | kcal/day | existing READ_BASAL_METABOLIC_RATE |
 
 These HC types are supported by Android, **not proof that any particular
