@@ -271,7 +271,7 @@ Future<void> _openGuide(
         : 'In Samsung Health, open Settings, then Health Connect. Allow Samsung Health to write data and sync your watch to your phone.',
     HealthPickerSource.withings => isIOS
         ? 'The dedicated Withings readings view is not available on this phone.'
-        : 'In the Withings app, open Profile → Settings → Export health data to Health Connect. Choose the categories to share. Withings may require Withings+ for accounts created on or after October 13, 2026. Actual readings depend on your device, subscription, exported categories and permissions. For source-specific readings, open Tools → Connected Data in Tabs.',
+        : 'In the Withings app, open Profile → Settings → Export health data to Health Connect. Choose the categories to share. Withings may require Withings+ for accounts created on or after October 13, 2026. Actual readings depend on your device, subscription, exported categories and permissions. For additional Withings readings already exported to Health Connect, open Tools → Key Metrics in Tabs.',
   };
   final proceed = await showModalBottomSheet<bool>(
     context: context,
