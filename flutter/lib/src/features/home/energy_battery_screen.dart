@@ -21,6 +21,8 @@ class BatteryBreakdownData {
     required this.sentence,
     this.paceTickPercent,
     this.canRetryHistory = false,
+    this.activityPending = false,
+    this.activityStale = false,
   });
 
   factory BatteryBreakdownData.fromSummary(
@@ -88,6 +90,8 @@ class BatteryBreakdownData {
   final double zoneMinutesPeak;
   final String sentence;
   final bool canRetryHistory;
+  final bool activityPending;
+  final bool activityStale;
 
   bool get isActive => mode == BatteryStackMode.active;
 
@@ -291,7 +295,9 @@ class EnergyBatteryScreen extends StatelessWidget {
                         child: _RichFigureColumn(
                           key: spentKey,
                           label: 'Spent',
-                          value: '${(data.spentPercent ?? 0).round()}%',
+                          value: data.activityPending
+                              ? '—'
+                              : '${(data.spentPercent ?? 0).round()}%',
                           labelStyle: figureLabelStyle,
                           valueStyle: figureValueStyle,
                         ),
@@ -304,7 +310,9 @@ class EnergyBatteryScreen extends StatelessWidget {
                             Text('Pace', style: figureLabelStyle),
                             const SizedBox(height: 4),
                             Text(
-                              _paceLabel(data.pace ?? BatteryPace.onPace),
+                              data.activityPending || data.activityStale
+                                  ? '—'
+                                  : _paceLabel(data.pace ?? BatteryPace.onPace),
                               style: figureValueStyle,
                             ),
                           ],
@@ -353,7 +361,9 @@ class EnergyBatteryScreen extends StatelessWidget {
                               ),
                             ),
                             Text(
-                              formatZoneMinutes(zones[i].minutes),
+                              data.activityPending
+                                  ? '—'
+                                  : formatZoneMinutes(zones[i].minutes),
                               style: TextStyle(
                                 fontSize: 14,
                                 fontWeight: FontWeight.w600,

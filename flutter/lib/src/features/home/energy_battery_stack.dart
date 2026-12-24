@@ -38,8 +38,14 @@ class BatteryStackState {
     this.historyStatus,
   });
 
-  const BatteryStackState.active({required double remainingPercent})
-    : this._(mode: BatteryStackMode.active, remainingPercent: remainingPercent);
+  const BatteryStackState.active({
+    required double remainingPercent,
+    String? historyStatus,
+  }) : this._(
+          mode: BatteryStackMode.active,
+          remainingPercent: remainingPercent,
+          historyStatus: historyStatus,
+        );
 
   const BatteryStackState.learning({required int validDays, String? historyStatus})
     : this._(mode: BatteryStackMode.learning, validDays: validDays,
@@ -189,9 +195,19 @@ BatteryResolvedToday resolveTodayBattery({
     wakingEndMs: wakingEndMs,
   );
 
+  final hasActivity = summary?.rhrBaselineUsed != null &&
+      zoneRest + zoneSteady + zoneHigh + zonePeak > 0;
+  final activityAt = summary?.computedAtMs ?? 0;
+  final observationTarget = math.min(clock.millisecondsSinceEpoch, wakingEndMs);
+  final staleActivity = hasActivity &&
+      activityAt < observationTarget - const Duration(minutes: 5).inMilliseconds;
+  final activityPending = !hasActivity;
+  final needsActivity = activityPending || staleActivity;
   final b0 = summary?.b0InForce ?? calibration.b0;
   final double remaining;
-  if (summary != null &&
+  if (activityPending) {
+    remaining = startPercent.toDouble();
+  } else if (summary != null &&
       summary.endRemainingPercent != null &&
       summary.startPercent == startPercent &&
       summary.b0InForce == b0) {
@@ -203,31 +219,43 @@ BatteryResolvedToday resolveTodayBattery({
       b0: b0,
     );
   }
-  final spent = math.max(0.0, startPercent - remaining);
-  final pace = batteryPace(
-    remainingPercent: remaining,
-    tickPercent: tickPercent,
-  );
+  final spent = hasActivity ? math.max(0.0, startPercent - remaining) : null;
+  final pace = needsActivity
+      ? null
+      : batteryPace(remainingPercent: remaining, tickPercent: tickPercent);
+  final through = DateTime.fromMillisecondsSinceEpoch(activityAt);
+  final throughLabel =
+      '${through.hour.toString().padLeft(2, '0')}:${through.minute.toString().padLeft(2, '0')}';
 
   return BatteryResolvedToday(
-    stackState: BatteryStackState.active(remainingPercent: remaining),
+    stackState: BatteryStackState.active(
+      remainingPercent: remaining,
+      historyStatus: activityPending ? 'start' : (staleActivity ? 'syncing' : null),
+    ),
     breakdownData: BatteryBreakdownData(
       remainingPercent: remaining,
       startPercent: startPercent,
       spentPercent: spent,
       pace: pace,
-      paceTickPercent: tickPercent,
+      paceTickPercent: needsActivity ? null : tickPercent,
+      activityPending: activityPending,
+      activityStale: staleActivity,
+      canRetryHistory: needsActivity,
       zoneMinutesRest: zoneRest,
       zoneMinutesSteady: zoneSteady,
       zoneMinutesHigh: zoneHigh,
       zoneMinutesPeak: zonePeak,
-      sentence: BatteryBreakdownData.resolveSentence(
-        hold: hold,
-        startPercent: startPercent,
-        scoreValue: scoreValue,
-        euSpent: euSpent,
-        remainingPercent: remaining,
-      ),
+      sentence: activityPending
+          ? "Starting battery is $startPercent%. Waiting for today's heart-rate activity."
+          : staleActivity
+              ? 'Observed activity through $throughLabel. Catching up.'
+              : BatteryBreakdownData.resolveSentence(
+                  hold: hold,
+                  startPercent: startPercent,
+                  scoreValue: scoreValue,
+                  euSpent: euSpent,
+                  remainingPercent: remaining,
+                ),
     ),
   );
 }

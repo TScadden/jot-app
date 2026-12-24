@@ -2235,6 +2235,12 @@ class HealthHistorySync {
                     ownerEmail: historyOwner,
                   );
                 } catch (_) {}
+                // Accrue the proven prefix while it is available, instead of
+                // waiting for the unrelated historical-day walk to finish.
+                await _recoverTodayBattery(
+                  now: now, historyStamp: stamp, admission: batteryAdmission,
+                );
+                if (!_store.stampIsCurrent(stamp)) return false;
                 final salvagedHighMs = extractSpikeHighMs(dayOutcome.value);
                 final salvagedReadAtMs = _now().millisecondsSinceEpoch;
                 _biometricsSync?.spikeInputs.record(
@@ -2350,6 +2356,15 @@ class HealthHistorySync {
               ownerEmail: historyOwner,
             );
           } catch (_) {}
+          if (dateStr == todayStr) {
+            // Calibrated, same-owner cache may be consumed independently of
+            // the remaining history walk. Final score/calibration still runs
+            // through the normal end-of-pass capture path.
+            await _recoverTodayBattery(
+              now: now, historyStamp: stamp, admission: batteryAdmission,
+            );
+            if (!_store.stampIsCurrent(stamp)) return false;
+          }
           // Energy Battery v1 capture seam: stage each clean heart day's
           // samples here so battery start evaluation runs after the
           // score-write phase of this same pass.
@@ -2843,7 +2858,7 @@ class HealthHistorySync {
   /// accept late batches through the same write path.
   /// Reuse Heart's verified contiguous current-day cache, but never samples
   /// beyond its watermark. A bounded retry advances only a proven prefix;
-  /// disconnected/missing windows cannot be turned into an active Battery.
+  /// the view marks older observed activity as catching up.
   // Cache-only recovery is independent of the full history native flight.
   // Home, detail and repeated retry taps share one recovery per owner/day.
   static final _savedBatteryRecoveries = <({
@@ -2942,9 +2957,10 @@ class HealthHistorySync {
           );
         }
       }
-      if (!current() ||
-          through < cutoff - const Duration(minutes: 5).inMilliseconds ||
-          samples.isEmpty) {
+      // A proven contiguous prefix is useful even when the provider is
+      // still catching up. Keep the actual observation cutoff, so the UI
+      // labels this as partial and never computes a present-time pace from it.
+      if (!current() || through <= start || samples.isEmpty) {
         return;
       }
       final previous = battery.peekDay(date);
