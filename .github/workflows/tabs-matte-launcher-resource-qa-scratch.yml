@@ -1,0 +1,85 @@
+name: Matte launcher icon resource QA (scratch)
+on:
+  push:
+    branches: [rusty/tabs-matte-icon-resource-qa]
+permissions:
+  contents: read
+jobs:
+  launcher-resources:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify committed asset provenance, masks and density pixels
+        run: |
+          python3 -m pip install Pillow==13.0.0 numpy==2.3.5
+          python3 flutter/tool/generate_tabs_launcher.py --preview "$RUNNER_TEMP/tabs-matte-launcher-preview.png"
+          git diff --exit-code 209a73a91e6ecbb1dedb6bd0fb54eccb8e3ad2a8 -- flutter/android/app/src/main/AndroidManifest.xml flutter/android/app/build.gradle.kts flutter/android/app/src/lab flutter/android/app/src/prod
+      - name: Publish synthetic image-only mask preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: tabs-matte-launcher-mask-preview
+          path: ${{ runner.temp }}/tabs-matte-launcher-preview.png
+          if-no-files-found: error
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - name: Resolve Flutter SDK and dependencies
+        working-directory: flutter
+        run: |
+          flutter pub get
+          flutter_root="$(dirname "$(dirname "$(readlink -f "$(command -v flutter)")")")"
+          printf 'sdk.dir=%s\nflutter.sdk=%s\n' "$ANDROID_HOME" "$flutter_root" > android/local.properties
+      - name: Link actual Lab debug and Prod release resources (no assemble, bundle or signing)
+        working-directory: flutter/android
+        run: ./gradlew :app:processLabDebugResources :app:processProdReleaseResources --no-daemon --stacktrace
+      - name: Verify linked manifest and adaptive/legacy resources through AAPT2
+        run: |
+          set -euo pipefail
+          export AAPT2="$(find "$ANDROID_HOME/build-tools" -name aapt2 -type f | sort -V | tail -1)"
+          test -x "$AAPT2"
+          python3 - <<'PY'
+          import os, re, subprocess, zipfile
+          from pathlib import Path
+          aapt = os.environ["AAPT2"]
+          roots = list(Path("flutter/build/app/intermediates/processed_res").rglob("*.ap_"))
+          variants = {"labDebug": "com.notel.notel.playground.flutter", "prodRelease": "com.notel.notel"}
+          names = ("ic_launcher", "ic_launcher_round", "ic_tabs_matte_background", "ic_tabs_matte_foreground")
+          for variant, pkg in variants.items():
+              files = [p for p in roots if variant.lower() in str(p).lower()]
+              assert files, ("missing linked resource package", variant)
+              p = files[0]
+              dump = subprocess.check_output([aapt, "dump", "resources", str(p)], text=True)
+              ids = {}
+              for name in names:
+                  m = re.search(r"resource (0x[0-9a-fA-F]+) (?:[^\s]+:)?mipmap/" + name + r"(?:\s|$)", dump)
+                  assert m, (variant, name, "resource ID missing")
+                  ids[name] = m.group(1).lower()
+              manifest = subprocess.check_output([aapt, "dump", "xmltree", str(p), "--file", "AndroidManifest.xml"], text=True)
+              assert f'package="{pkg}"' in manifest or f'package="{pkg}" (Raw' in manifest, (variant, "manifest package")
+              for attr, name in (("icon", "ic_launcher"), ("roundIcon", "ic_launcher_round")):
+                  lines = [line for line in manifest.splitlines() if re.search(r":" + attr + r"(?:\(|=)", line)]
+                  assert any(ids[name] in line.lower() for line in lines), (variant, attr, "wrong manifest reference")
+              with zipfile.ZipFile(p) as z:
+                  contents = z.namelist()
+              for name in names:
+                  for density in ("mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"):
+                      pattern = rf"res/mipmap-{density}(?:-v\d+)?/{name}\.png$"
+                      assert any(re.fullmatch(pattern, entry) for entry in contents), (variant, name, density)
+              for name in ("ic_launcher", "ic_launcher_round"):
+                  xmls = [v for v in contents if v.startswith("res/mipmap-anydpi-v26/") and v.endswith(f"/{name}.xml")]
+                  assert len(xmls) == 1, (variant, name, "adaptive XML")
+                  tree = subprocess.check_output([aapt, "dump", "xmltree", str(p), "--file", xmls[0]], text=True).lower()
+                  assert ids["ic_tabs_matte_background"] in tree and ids["ic_tabs_matte_foreground"] in tree
+              print(f"{variant}: {pkg}; manifest icon+roundIcon resolve; 20 PNGs + both adaptive XMLs linked; matte layers resolved")
+          PY
