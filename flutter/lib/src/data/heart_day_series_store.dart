@@ -129,6 +129,9 @@ class HeartDaySeriesStore {
     return d == null ? null : File('${d.path}/index.json');
   }
 
+  bool _decodeOnWorker = true;
+  int _readGeneration = 0;
+
   @visibleForTesting
   void debugSetIO({
     required Future<String?> Function(String dateStr) readDay,
@@ -136,7 +139,9 @@ class HeartDaySeriesStore {
     required Future<void> Function(String dateStr) deleteDay,
     required Future<String?> Function() readIndex,
     required Future<void> Function(String json) writeIndex,
+    bool decodeOnWorker = false,
   }) {
+    _decodeOnWorker = decodeOnWorker;
     _readDayFile = readDay;
     _writeDayFile = writeDay;
     _deleteDayFile = deleteDay;
@@ -146,6 +151,7 @@ class HeartDaySeriesStore {
 
   @visibleForTesting
   void debugReset() {
+    _readGeneration++;
     _days.clear();
     _knownDates.clear();
     _persistedSignatures.clear();
@@ -208,15 +214,22 @@ class HeartDaySeriesStore {
   Future<HeartDaySeries?> readDay(String dateStr) async {
     final mem = _days[dateStr];
     if (mem != null) return mem;
+    final generation = _readGeneration;
+    final owner = _ownerEmail;
     try {
       final raw = await _readDayFile(dateStr);
       if (raw == null) return null;
-      final parsed = _parseDay(raw, dateStr);
-      if (parsed == null) return null;
+      final decoded = await _decodeDay(raw, dateStr);
+      if (generation != _readGeneration || owner != _ownerEmail ||
+          decoded == null) return null;
+      // A newer incoming series may have landed while the worker parsed.
+      final newer = _days[dateStr];
+      if (newer != null) return newer;
+      final parsed = decoded.series;
       // The day file carries its own owner stamp: even with
       // the index lost, another account's series is never
       // served (B3) — it is deleted on sight.
-      final fileOwner = _fileOwner(raw);
+      final fileOwner = decoded.owner;
       if (fileOwner != null &&
           _ownerEmail != null &&
           fileOwner != _ownerEmail) {
@@ -239,26 +252,29 @@ class HeartDaySeriesStore {
     if (!RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(dateStr)) return null;
     try {
       final raw = await _readDayFile(dateStr);
-      if (raw == null || _fileOwner(raw) != owner) return null;
-      return _parseDay(raw, dateStr);
+      if (raw == null) return null;
+      final decoded = await _decodeDay(raw, dateStr);
+      return decoded?.owner == owner ? decoded?.series : null;
     } catch (_) {
       return null;
     }
   }
 
-  String? _fileOwner(String raw) {
-    try {
-      final map = jsonDecode(raw);
-      if (map is Map) return _normEmail(map['ownerEmail'] as String?);
-    } catch (_) {}
-    return null;
+  Future<({String? owner, HeartDaySeries series})?> _decodeDay(
+      String raw, String date) async {
+    final request = (raw: raw, date: date);
+    return _decodeOnWorker && raw.length >= 65536
+        ? compute(_decodeDayWorker, request)
+        : _decodeDayWorker(request);
   }
 
-  HeartDaySeries? _parseDay(String raw, String expectDate) {
+  static ({String? owner, HeartDaySeries series})? _decodeDayWorker(
+      ({String raw, String date}) request) {
     try {
-      final map = jsonDecode(raw);
-      if (map is! Map) return null;
-      if (map['date'] != expectDate) return null;
+      final map = jsonDecode(request.raw);
+      if (map is! Map || map['date'] != request.date) return null;
+      final owner = _normEmail(map['ownerEmail'] as String?);
+      final expectDate = request.date;
       final samples = <HrSample>[];
       final times = map['t'];
       final bpms = map['b'];
@@ -291,7 +307,7 @@ class HeartDaySeriesStore {
           }
         }
       }
-      return HeartDaySeries(
+      return (owner: owner, series: HeartDaySeries(
         dateStr: expectDate,
         // Stored series are valid-only by the write contract;
         // re-filter on read so a hand-edited or legacy file can
@@ -299,7 +315,7 @@ class HeartDaySeriesStore {
         samples: validHrSamples(samples),
         coveredThroughMs: (map['coveredThroughMs'] as num?)?.toInt() ?? 0,
         complete: map['complete'] == true,
-      );
+      ));
     } catch (_) {
       return null;
     }
@@ -315,7 +331,7 @@ class HeartDaySeriesStore {
   static const int _encodeOffThreadAboveSamples = 2000;
 
   /// The compact on-disk shape: the samples as two flat int lists.
-  /// [_parseDay] still reads the original list-of-objects shape.
+  /// [_decodeDayWorker] still reads the original list-of-objects shape.
   Map<String, Object?> _dayPayload(HeartDaySeries day, String? owner) => {
         'ownerEmail': owner,
         'date': day.dateStr,
@@ -373,6 +389,7 @@ class HeartDaySeriesStore {
           if (d is String) d,
       ];
       if (email != null && storedOwner != null && storedOwner != email) {
+        _readGeneration++;
         // Another account's series: wipe files + memory.
         for (final d in dayList) {
           unawaited(_deleteDayFile(d));
@@ -420,6 +437,7 @@ class HeartDaySeriesStore {
     final email = _normEmail(currentEmail);
     if (email == null) return false;
     if (_ownerEmail != null && _ownerEmail != email) {
+      _readGeneration++;
       final dates = _knownDates.toList();
       _days.clear();
       _knownDates.clear();
