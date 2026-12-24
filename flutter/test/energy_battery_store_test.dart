@@ -459,7 +459,7 @@ void main() {
     }
     // Informational host timing, not a device frame-rate assertion.
     debugPrint('Battery dense worker: ${watch.elapsedMilliseconds} ms wall, '
-        '$ticks timer ticks, ${longestGapMs} ms max observed timer gap');
+        '$ticks timer ticks, $longestGapMs ms max observed timer gap');
     await reference.writeSamples(daySeed: seed, samples: samples,
       computedAtMs: atMs, stamp: reference.ownerStamp,
       samplesAreComplete: true);

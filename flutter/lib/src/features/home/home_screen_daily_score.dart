@@ -88,7 +88,9 @@ extension _HomeDailyScore on _HomeScreenState {
           if (!mounted || !batteryStore.stampIsCurrent(boundStamp) ||
               expectedOwner != (widget.email ?? historyStore.ownerEmail)
                   ?.trim().toLowerCase() ||
-              today != historyDateStr(DateTime.now())) return;
+              today != historyDateStr(DateTime.now())) {
+            return;
+          }
           await _refreshEnergyBattery(recoverSavedHeart: false);
         }).catchError((Object _) {}));
       }
@@ -329,7 +331,9 @@ extension _HomeDailyScore on _HomeScreenState {
         unawaited(sync.recoverTodayBatteryFromSavedHeart().then((_) async {
           if (!mounted || !store.stampIsCurrent(ownerStamp) ||
               owner != widget.email?.trim().toLowerCase() ||
-              today != historyDateStr(DateTime.now())) return;
+              today != historyDateStr(DateTime.now())) {
+            return;
+          }
           await _refreshEnergyBattery(recoverSavedHeart: false);
         }).catchError((Object _) {}));
       }

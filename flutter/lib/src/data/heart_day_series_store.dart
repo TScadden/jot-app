@@ -221,7 +221,9 @@ class HeartDaySeriesStore {
       if (raw == null) return null;
       final decoded = await _decodeDay(raw, dateStr);
       if (generation != _readGeneration || owner != _ownerEmail ||
-          decoded == null) return null;
+          decoded == null) {
+        return null;
+      }
       // A newer incoming series may have landed while the worker parsed.
       final newer = _days[dateStr];
       if (newer != null) return newer;
