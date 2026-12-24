@@ -2579,9 +2579,6 @@ class HealthHistorySync {
       _captureStage = 'battery';
       if (_batteryStore != null) {
         final todayStr = _historyDateStr(now);
-        await _recoverTodayBattery(
-          now: now, historyStamp: stamp, admission: batteryAdmission,
-        );
         for (final walked in batteryWalkDays) {
           if (walked.dateStr == todayStr) continue;
           await _updateBatteryForDay(
@@ -2866,8 +2863,13 @@ class HealthHistorySync {
       if (stamp == null) return;
       bool current() => _store.stampIsCurrent(historyStamp) &&
           battery.stampIsCurrent(stamp);
+      await battery.adoptCommitted(stamp);
       if (!current() || battery.calibration == null) return;
       final date = _historyDateStr(now);
+      // Do not evaluate today's morning start ahead of the normal rollover
+      // finalization. In particular, an unclosed Over yesterday must block
+      // upward refinement and the new day's start.
+      if (battery.unfinalizedPastDates(date).isNotEmpty) return;
       final inputs = await battery.readScoreInputs(date, history: _store);
       if (!current() || inputs == null || inputs.rhrBaseline == null ||
           inputs.scoreValue == null || inputs.legsPresent < 2) {
@@ -2931,6 +2933,7 @@ class HealthHistorySync {
       await _updateBatteryForDay(
         dateStr: date, todayStr: date, samples: samples, nowMs: through,
         historyStamp: historyStamp, admission: admission,
+        allowCalibrationUpdates: false,
       );
     } catch (_) {
       // Optional recovery must not fail capture or block Home.
@@ -2945,6 +2948,7 @@ class HealthHistorySync {
     required HealthHistoryStoreStamp historyStamp,
     required BatterySessionFence admission,
     int? spikeCount,
+    bool allowCalibrationUpdates = true,
   }) async {
     final batteryStore = _batteryStore;
     if (batteryStore == null) return;
@@ -2972,13 +2976,20 @@ class HealthHistorySync {
       }
 
       final morning = batteryStore.morningStartFor(dateStr, scoreInputs);
-      await batteryStore.updateCalibration(
-        asOfDate: dateStr,
-        stamp: batteryStamp,
-        crashHold:
-            morning.hold == BatteryHold.crash ||
-            batteryStore.previousDayCrashed(dateStr),
-      );
+      // A foreground/cache-only recovery uses the already-established B0.
+      // The ordinary capture finalizes older days and performs refinement.
+      if (allowCalibrationUpdates) {
+        await batteryStore.updateCalibration(
+          asOfDate: dateStr,
+          stamp: batteryStamp,
+          crashHold:
+              morning.hold == BatteryHold.crash ||
+              batteryStore.previousDayCrashed(dateStr),
+        );
+      } else if (batteryStore.calibration == null ||
+          batteryStore.unfinalizedPastDates(todayStr).isNotEmpty) {
+        return;
+      }
       if (!_store.stampIsCurrent(historyStamp) ||
           !batteryStore.stampIsCurrent(batteryStamp)) {
         return;
