@@ -933,7 +933,9 @@ class WorkoutSyncStore {
         current?.state != WorkoutLinkState.linked ||
         current?.origin != WorkoutLinkOrigin.synced ||
         (sibling != null && (sibling.state != WorkoutLinkState.adopted ||
-            sibling.origin != WorkoutLinkOrigin.manual))) return false;
+            sibling.origin != WorkoutLinkOrigin.manual))) {
+      return false;
+    }
     _reverse.remove(oldEntryId);
     _links[key] = WorkoutLink(state: WorkoutLinkState.adopted,
         entryId: newEntryId, origin: WorkoutLinkOrigin.manual,
@@ -974,6 +976,7 @@ class WorkoutSyncStore {
   }
 
   Future<void> restoreLinks(List<({String key, WorkoutLink link})> prior) async {
+    if (prior.isEmpty) return;
     final generation = _ownerEpoch;
     await _ensureWarmed();
     if (_deletion.blocked || generation != _ownerEpoch) return;

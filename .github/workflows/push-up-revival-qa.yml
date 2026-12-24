@@ -26,6 +26,20 @@ jobs:
         if: always()
         working-directory: flutter
         run: flutter test --reporter expanded test/push_up_counter_test.dart test/push_up_session_test.dart test/push_up_view_screen_test.dart test/tools_screen_test.dart test/workout_sync_push_up_flip_test.dart test/workout_sync_push_up_merge_test.dart test/workout_dedup_history_test.dart test/workout_sync_service_test.dart test/workout_sync_history_test.dart test/workout_sync_store_test.dart test/wave_a_remainder_test.dart test/lean_test_pull_session1_test.dart
+  full:
+    needs: focused
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+      - working-directory: flutter
+        run: flutter pub get
+      - name: Full regression
+        working-directory: flutter
+        run: flutter test
   native:
     runs-on: ubuntu-latest
     steps:

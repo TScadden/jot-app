@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' show FontFeature;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -69,7 +68,7 @@ class BackendPushUpSessionGateway implements PushUpSessionGateway {
   Future<bool> bindOwner() async {
     try {
       _owner ??= await backend.captureCoachActionSession();
-      return isCurrent();
+      return await isCurrent();
     } catch (_) {
       return false;
     }
@@ -190,7 +189,9 @@ class _PushUpViewScreenState extends State<PushUpViewScreen>
   PushUpRepCounter _counter = PushUpRepCounter();
   Timer? _ticker;
   int _sourceEpoch = 0;
+  bool _foreground = true;
   bool _cameraActive = false;
+  bool _tapTransition = false;
   bool _cameraRestarting = false;
   bool _faceAutoPaused = false;
   bool _ownerCheckBusy = false;
@@ -272,9 +273,21 @@ class _PushUpViewScreenState extends State<PushUpViewScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _foreground = true;
+      return;
+    }
     if (state != AppLifecycleState.paused &&
         state != AppLifecycleState.hidden &&
-        state != AppLifecycleState.detached) return;
+        state != AppLifecycleState.detached) {
+      return;
+    }
+    _foreground = false;
+    if (_phase == _Phase.starting) {
+      if (mounted) setState(() => _phase = _Phase.setup);
+      unawaited(_stopSource());
+      return;
+    }
     if (_phase == _Phase.counting || _phase == _Phase.setup) {
       _stopwatch.stop();
       _counter.pause();
@@ -292,7 +305,8 @@ class _PushUpViewScreenState extends State<PushUpViewScreen>
   }
 
   Future<bool> _verifyOwner() async {
-    final current = await _gateway.isCurrent();
+    var current = false;
+    try { current = await _gateway.isCurrent(); } catch (_) {}
     if (!mounted) return false;
     if (!current) {
       _ticker?.cancel();
@@ -334,9 +348,9 @@ class _PushUpViewScreenState extends State<PushUpViewScreen>
   }
 
   Future<void> _startCamera({bool recoverSession = false}) async {
-    if (_cameraRestarting) return;
+    if (_cameraRestarting || !_foreground) return;
     _cameraRestarting = true;
-    if (!await _verifyOwner() || !mounted) {
+    if (!await _verifyOwner() || !mounted || !_foreground) {
       _cameraRestarting = false;
       return;
     }
@@ -349,7 +363,7 @@ class _PushUpViewScreenState extends State<PushUpViewScreen>
     _lastFaceMs = null;
     try {
       await source.start();
-      if (!mounted || epoch != _sourceEpoch || !await _verifyOwner()) {
+      if (!mounted || !_foreground || epoch != _sourceEpoch || !await _verifyOwner() || !mounted || !_foreground || epoch != _sourceEpoch) {
         await source.dispose();
         return;
       }
@@ -473,7 +487,7 @@ class _PushUpViewScreenState extends State<PushUpViewScreen>
   }
 
   Future<void> _beginSession(PushUpSessionMode mode) async {
-    if (_phase == _Phase.counting || _finishing || !await _verifyOwner() || !mounted || _phase == _Phase.counting) return;
+    if (_phase == _Phase.counting || _finishing || !_foreground || !await _verifyOwner() || !mounted || !_foreground || _phase == _Phase.counting) return;
     _mode = mode;
     _paused = false;
     _faceAutoPaused = false;
@@ -487,7 +501,7 @@ class _PushUpViewScreenState extends State<PushUpViewScreen>
 
   Future<void> _enableAwake() async {
     final ok = await _keepAwake(true);
-    if (!mounted || _phase != _Phase.counting || _finishing || _paused) {
+    if (!mounted || !_foreground || _phase != _Phase.counting || _finishing || _paused) {
       if (ok) await _keepAwake(false);
       return;
     }
@@ -501,12 +515,18 @@ class _PushUpViewScreenState extends State<PushUpViewScreen>
   }
 
   Future<void> _useTapMode() async {
-    if (_phase == _Phase.counting || _finishing) return;
-    await _stopSource();
-    _tapCurrent = 0;
-    _tapSets.clear();
-    _tapSetNumber = 1;
-    await _beginSession(PushUpSessionMode.tap);
+    if (_phase == _Phase.counting || _finishing || _tapTransition || !_foreground) return;
+    _tapTransition = true;
+    try {
+      await _stopSource();
+      if (!mounted || !_foreground || _phase == _Phase.counting) return;
+      _tapCurrent = 0;
+      _tapSets.clear();
+      _tapSetNumber = 1;
+      await _beginSession(PushUpSessionMode.tap);
+    } finally {
+      _tapTransition = false;
+    }
   }
 
   int get _currentSetReps =>
@@ -621,7 +641,7 @@ class _PushUpViewScreenState extends State<PushUpViewScreen>
       });
       return;
     }
-    if (!mounted || !await _verifyOwner()) return;
+    if (!await _verifyOwner() || !mounted) return;
     final messenger = ScaffoldMessenger.of(context);
     _allowPop = true;
     Navigator.of(context).pop();

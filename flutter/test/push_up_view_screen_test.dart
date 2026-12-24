@@ -19,6 +19,7 @@ class FakeSignalSource implements PushUpSignalSource {
   PushUpSignalFailure? failure;
   bool started = false;
   bool disposed = false;
+  Completer<void>? startGate;
 
   @override
   Stream<PushUpFrame> get frames => _controller.stream;
@@ -27,6 +28,7 @@ class FakeSignalSource implements PushUpSignalSource {
   Future<void> start() async {
     final f = failure;
     if (f != null) throw f;
+    if (startGate != null) await startGate!.future;
     started = true;
   }
 
@@ -55,6 +57,7 @@ class FakeGateway implements PushUpSessionGateway {
   final List<QuickLogEntry> staged = [];
   bool stageResult = true;
   bool ownerCurrent = true;
+  Completer<bool>? stageGate;
   int allocations = 0;
   int attempts = 0;
   @override
@@ -74,8 +77,9 @@ class FakeGateway implements PushUpSessionGateway {
   @override
   Future<bool> stageEntry(QuickLogEntry entry) async {
     attempts++;
-    if (stageResult && ownerCurrent) staged.add(entry);
-    return stageResult;
+    final ok = stageGate == null ? stageResult : await stageGate!.future;
+    if (ok && ownerCurrent) staged.add(entry);
+    return ok && ownerCurrent;
   }
 }
 
@@ -499,6 +503,76 @@ void main() {
     final payload = PushUpSessionPayload.tryParse(gateway.staged.single.manualText)!;
     expect(payload.reps, 2);
     expect(payload.sets, [1, 1]);
+  });
+
+  testWidgets('background releases camera; explicit Resume reconnects without resetting reps', (tester) async {
+    final first = FakeSignalSource();
+    final second = FakeSignalSource();
+    final gateway = FakeGateway();
+    var factories = 0;
+    await openTool(tester, screen: PushUpViewScreen(
+      store: storeSeen(true), gateway: gateway,
+      signalSourceFactory: () => factories++ == 0 ? first : second,
+      keepAwake: (_) async => true,
+    ));
+    await driveToCounting(tester, first);
+    await emitFrames(tester, first, [0.42, 0.45, 0.33], startMs: 2000);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(first.disposed, isTrue);
+    expect(find.text('Camera off · On-device'), findsOneWidget);
+    expect(second.started, isFalse);
+    await tester.ensureVisible(find.text(PushUpViewStrings.resumeLabel));
+    await tester.tap(find.text(PushUpViewStrings.resumeLabel));
+    await tester.pump(); await tester.pump(const Duration(milliseconds: 100));
+    expect(second.started, isTrue);
+    await emitFrames(tester, second, [0.30], startMs: 4000);
+    await tester.ensureVisible(find.text(PushUpViewStrings.resumeLabel));
+    await tester.tap(find.text(PushUpViewStrings.resumeLabel));
+    await tester.pump();
+    await emitFrames(tester, second, [0.30, 0.42, 0.45, 0.33], startMs: 5000);
+    expect(find.descendant(of: find.byKey(const ValueKey('push_up_total')), matching: find.text('2')), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    expect(second.disposed, isTrue);
+  });
+
+  testWidgets('background during camera startup disposes the stale source', (tester) async {
+    final source = FakeSignalSource()..startGate = Completer<void>();
+    final gateway = FakeGateway();
+    await openTool(tester, screen: buildScreen(source: source, gateway: gateway));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    source.startGate!.complete();
+    await tester.pump(); await tester.pump(const Duration(milliseconds: 100));
+    expect(source.disposed, isTrue);
+    expect(find.text('Restart camera'), findsOneWidget);
+    expect(find.byKey(const ValueKey('push_up_rep_ring')), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('rapid Save taps stage exactly one durable ID', (tester) async {
+    final source = FakeSignalSource();
+    final gateway = FakeGateway()..stageGate = Completer<bool>();
+    await openTool(tester, screen: buildScreen(source: source, gateway: gateway));
+    await driveToCounting(tester, source);
+    await emitFrames(tester, source, [0.42, 0.45, 0.33], startMs: 2000);
+    await tester.ensureVisible(find.text(PushUpViewStrings.endLabel));
+    await tester.tap(find.text(PushUpViewStrings.endLabel));
+    await pumpUntilFound(tester, find.text(PushUpViewStrings.doneTitle));
+    final save = find.text(PushUpViewStrings.saveLabel);
+    await tester.ensureVisible(save);
+    await tester.tap(save);
+    await tester.tap(save, warnIfMissed: false);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(gateway.allocations, 1);
+    expect(gateway.attempts, 1);
+    gateway.stageGate!.complete(true);
+    await pumpUntilGone(tester, find.byType(PushUpViewScreen));
+    expect(gateway.staged, hasLength(1));
   });
 
 }
