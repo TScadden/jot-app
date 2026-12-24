@@ -14,6 +14,7 @@ import 'pattern_surface_store.dart';
 import 'session_store.dart';
 import 'settings_store.dart';
 import 'spike_capture_timing_store.dart';
+import 'spike_capture_v3_outbox.dart';
 
 typedef PatternsCacheEpoch = ({int generation, String? owner});
 
@@ -307,6 +308,8 @@ class PatternsCacheSession {
         () => _storage.delete(key: SettingsStore.intakeTargetsKey),
     SpikeCaptureTimingStore.storageKey:
         () => _storage.delete(key: SpikeCaptureTimingStore.storageKey),
+    SpikeCaptureV3Outbox.storageKey:
+        () => _storage.delete(key: SpikeCaptureV3Outbox.storageKey),
   };
 
   static Future<void> _wipe() =>
