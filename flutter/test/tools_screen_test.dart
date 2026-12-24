@@ -680,4 +680,37 @@ void main() {
       expect(find.text('Done'), findsOneWidget);
     });
   });
+  testWidgets('Push-Up View is enabled in this tester release; explicit off and on work', (tester) async {
+    expect(pushUpViewEnabled, isTrue);
+    await _pumpTools(tester, _memoryStore());
+    await tester.enterText(find.byKey(const ValueKey('tools_search')), 'Push-Up');
+    await tester.pumpAndSettle();
+    expect(find.text('Push-Up View'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(MaterialApp(home: ToolsScreen(
+      orderStore: _memoryStore(),
+      liveLoader: () async => const {},
+      membershipReader: () async => null,
+      pushUpEnabledOverride: false,
+    )));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('tools_search')), 'Push-Up');
+    await tester.pumpAndSettle();
+    expect(find.text('Push-Up View'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(MaterialApp(home: ToolsScreen(
+      orderStore: _memoryStore(),
+      liveLoader: () async => const {},
+      membershipReader: () async => null,
+      pushUpEnabledOverride: true,
+      pushUpScreenBuilder: () => const Scaffold(body: Text('Enabled push-up route')),
+    )));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('tools_search')), 'Push-Up');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Push-Up View'));
+    await tester.pumpAndSettle();
+    expect(find.text('Enabled push-up route'), findsOneWidget);
+  });
+
 }

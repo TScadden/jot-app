@@ -864,6 +864,15 @@ class MainActivity : FlutterFragmentActivity() {
                             result.error("PACKAGE_NAME_FAILED", e.message, null)
                         }
                     }
+                    "setKeepScreenOn" -> {
+                        val on = call.argument<Boolean>("on") == true
+                        if (on) {
+                            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        } else {
+                            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                        result.success(true)
+                    }
                     else -> result.notImplemented()
                 }
             }
