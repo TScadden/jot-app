@@ -1,4 +1,4 @@
-# Connected Data: Withings via Android Health Connect (draft)
+# Key Metrics: additional Withings via Android Health Connect readings (draft)
 
 This does not link a Withings account, use Withings' API or request any
 Withings credential, paid plan, medical-cloud access or data outside a user's
@@ -9,9 +9,8 @@ October 13, 2026. The export choices vary by device, subscription and app
 version; the support page does not guarantee an exhaustive export matrix.
 
 The writer is [the official Android Withings package](https://play.google.com/store/apps/details?id=com.withings.wiscale2),
-`com.withings.wiscale2`. The app opens Tools → Connected Data or Connected
-Apps → Withings readings. Existing source-specific onboarding evidence probes
-only that package. Recent 7/30 day reads in the new owner-only tool use
+`com.withings.wiscale2`. Open Tools → Key Metrics; no separate tool or connected-app entry is added. Existing source-specific onboarding evidence probes
+only that package. Recent 7/30 day reads in the existing Key Metrics owner-only section use
 Health Connect's DataOrigin filter plus explicit package verification, known
 grants, native bounded pagination, no partial-success-as-empty, and record
 deduplication by measurement time and exact numeric pair. No database
@@ -24,36 +23,32 @@ provider is inferred.
 
 ## Reading experience
 
-Two-column source-labeled cards (one column at narrow widths or large text)
-show genuine latest value, local measurement time, or precise availability.
-Setup and unsupported-source disclosure live in an accessible help sheet;
-optional permissions retain their explicit just-in-time disclosure. A card
-opens a selected 7/30-day detail view with exact reading history and observed
-scatter points on elapsed time, without interpolation or invented readings.
-Skeletal muscle mass has a dedicated concise unavailable card. Android back
-returns from details to the dashboard before exiting the tool.
+The existing six Key Metrics tiles, profile fallback, offline caches, dates,
+and CSV exports remain unchanged. Five additional cards use the same native
+MetricTile appearance for Body fat percentage, Lean body mass, Bone mass,
+Point body temperature, and BMR. The Withings source section reads explicitly
+on Refresh, without re-running generic metrics, and displays only records
+on the selected civil day. No carry-forward or guessed values. Tap a card
+for source-specific recent history, bounded scatter points (not interpolated),
+numeric scale endpoints and optional single-type permission disclosure.
+The detail is an ordinary Key Metrics child route, not a separate tool.
+No duplicate weight/height/BP/RHR/HRV/RR cards are introduced.
 
 ## Scope matrix
 
 | Measurement | Standard HC record | Canonical unit → display | Permission |
 |---|---|---|---|
-| Weight | WeightRecord | kg → lb | existing READ_WEIGHT |
-| Height | HeightRecord | cm → ft/in (chart in inches) | existing READ_HEIGHT |
 | Bone mass | BoneMassRecord | kg → lb | optional READ_BONE_MASS |
 | Lean body mass (not skeletal muscle) | LeanBodyMassRecord | kg → lb | optional READ_LEAN_BODY_MASS |
 | Body fat percentage (not fat mass kg) | BodyFatRecord | % | optional READ_BODY_FAT |
 | Point body temperature (not continuous average) | BodyTemperatureRecord | °C | optional READ_BODY_TEMPERATURE |
-| Blood pressure | BloodPressureRecord | systolic/diastolic mmHg | existing READ_BLOOD_PRESSURE |
-| Resting heart rate | RestingHeartRateRecord | bpm | existing READ_RESTING_HEART_RATE |
-| HRV | HeartRateVariabilityRmssdRecord | ms | existing READ_HEART_RATE_VARIABILITY |
-| Respiratory rate | RespiratoryRateRecord | breaths/min | existing READ_RESPIRATORY_RATE |
 | BMR | BasalMetabolicRateRecord | kcal/day | existing READ_BASAL_METABOLIC_RATE |
 
 These HC types are supported by Android, **not proof that any particular
 Withings device writes them**. A granted, completed, empty query says no
 Withings records in the selected date range, not a zero measurement. Permission
 missing, read failure, and capacity limit are separate. Genuine zero is not
-converted to absence. Existing Tabs generic HR, Sleep, activity/steps/calories
+converted to absence. Existing Tabs generic weight, height, BP, HR, HRV, RR, Sleep, activity/steps/calories
 and supported workout readings are unchanged; new source-specific screen does
 not duplicate larger sampled streams or compute new cross-source values.
 
