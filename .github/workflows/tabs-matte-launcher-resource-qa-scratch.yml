@@ -55,21 +55,36 @@ jobs:
           import os, re, subprocess, zipfile
           from pathlib import Path
           aapt = os.environ["AAPT2"]
-          roots = list(Path("flutter/build/app/intermediates/processed_res").rglob("*.ap_"))
+          roots = [Path("flutter/build/app/intermediates"), Path("flutter/android/app/build/intermediates"), Path("build/app/intermediates")]
           variants = {"labDebug": "com.notel.notel.playground.flutter", "prodRelease": "com.notel.notel"}
           names = ("ic_launcher", "ic_launcher_round", "ic_tabs_matte_background", "ic_tabs_matte_foreground")
           for variant, pkg in variants.items():
-              files = [p for p in roots if variant.lower() in str(p).lower()]
-              assert files, ("missing linked resource package", variant)
-              p = files[0]
+              # AGP 8/9 use different linked resource intermediate names.
+              files = []
+              for root in roots:
+                  for p in root.rglob("*"):
+                      if not p.is_file() or variant.lower() not in str(p).lower():
+                          continue
+                      if p.suffix.lower() not in (".ap_", ".apk", ".zip", ".ap"):
+                          continue
+                      if zipfile.is_zipfile(p):
+                          with zipfile.ZipFile(p) as z:
+                              entries = z.namelist()
+                          if "AndroidManifest.xml" in entries and "resources.arsc" in entries:
+                              files.append(p)
+              assert files, ("missing linked binary resource package", variant, [str(r) for r in roots if r.exists()])
+              p = sorted(files, key=lambda p: ("process" not in str(p).lower(), str(p)))[0]
+              print(f"{variant}: linked resource package {p}")
               dump = subprocess.check_output([aapt, "dump", "resources", str(p)], text=True)
-              ids = {}
+              ids, blocks = {}, {}
               for name in names:
-                  m = re.search(r"resource (0x[0-9a-fA-F]+) (?:[^\s]+:)?mipmap/" + name + r"(?:\s|$)", dump)
+                  m = re.search(r"(?m)^\s*resource (0x[0-9a-fA-F]+) (?:[^\s]+:)?mipmap/" + name + r"(?:\s|$)", dump)
                   assert m, (variant, name, "resource ID missing")
                   ids[name] = m.group(1).lower()
+                  finish = re.search(r"(?m)^\s*resource 0x[0-9a-fA-F]+ ", dump[m.end():])
+                  blocks[name] = dump[m.end():m.end()+finish.start()] if finish else dump[m.end():]
               manifest = subprocess.check_output([aapt, "dump", "xmltree", str(p), "--file", "AndroidManifest.xml"], text=True)
-              assert f'package="{pkg}"' in manifest or f'package="{pkg}" (Raw' in manifest, (variant, "manifest package")
+              assert f'package="{pkg}"' in manifest, (variant, "manifest package")
               for attr, name in (("icon", "ic_launcher"), ("roundIcon", "ic_launcher_round")):
                   lines = [line for line in manifest.splitlines() if re.search(r":" + attr + r"(?:\(|=)", line)]
                   assert any(ids[name] in line.lower() for line in lines), (variant, attr, "wrong manifest reference")
@@ -78,11 +93,13 @@ jobs:
               for name in names:
                   for density in ("mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"):
                       pattern = rf"res/mipmap-{density}(?:-v\d+)?/{name}\.png$"
-                      assert any(re.fullmatch(pattern, entry) for entry in contents), (variant, name, density)
+                      assert any(re.fullmatch(pattern, entry) for entry in contents) or re.search(r"\(" + density + r"(?:-v\d+)?\).*?\.png", blocks[name]), (variant, name, density, blocks[name][:300])
               for name in ("ic_launcher", "ic_launcher_round"):
                   xmls = [v for v in contents if v.startswith("res/mipmap-anydpi-v26/") and v.endswith(f"/{name}.xml")]
-                  assert len(xmls) == 1, (variant, name, "adaptive XML")
+                  if not xmls:
+                      xmls = [v for v in re.findall(r"res/[^\s]+\.xml", blocks[name]) if v in contents]
+                  assert len(xmls) == 1, (variant, name, "adaptive XML", blocks[name][:300])
                   tree = subprocess.check_output([aapt, "dump", "xmltree", str(p), "--file", xmls[0]], text=True).lower()
-                  assert ids["ic_tabs_matte_background"] in tree and ids["ic_tabs_matte_foreground"] in tree
+                  assert ids["ic_tabs_matte_background"] in tree and ids["ic_tabs_matte_foreground"] in tree, (variant, name, "adaptive layers")
               print(f"{variant}: {pkg}; manifest icon+roundIcon resolve; 20 PNGs + both adaptive XMLs linked; matte layers resolved")
           PY
