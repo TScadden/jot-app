@@ -98,6 +98,7 @@ class _MetricsData {
   final int? restingHr;
   final double? hrv;
   final bool hcConnected;
+  final Set<String> unavailable;
 
   const _MetricsData({
     this.avgHr,
@@ -107,6 +108,7 @@ class _MetricsData {
     this.restingHr,
     this.hrv,
     this.hcConnected = false,
+    this.unavailable = const {},
   });
 
   bool get hasValue => avgHr != null || weightLbs != null ||
@@ -125,6 +127,7 @@ class _MetricsData {
       restingHr: restingHr,
       hrv: hrv,
       hcConnected: hcConnected,
+      unavailable: unavailable,
     );
   }
 }
@@ -134,6 +137,8 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
   // Keep one bridge instance for the six-read batch's error-code claim
   // protocol; default construction must not replace it between reads.
   late final HealthConnectService _hc = widget.healthConnect ?? HealthConnectService();
+
+
 
   /// R70 WS2 — one union reader instance for the screen, so its
   /// per-metric failure tracking (the service's error code) always
@@ -201,6 +206,10 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
   /// drives the day-selector / calendar selectability like native.
   Set<String> _datesWithData = const {};
   Map<String, dynamic>? _profile;
+  bool _usingSavedProfile = false;
+  HistoryUnion? _storedUnion;
+  Future<({HistoryUnion? value, bool failed})>? _storedHistory;
+  Future<void>? _dateWorker;
   final Map<String, _MetricsData> _perDateCache = {};
 
   String get _selectedKey => _dateStr(_selectedDate);
@@ -246,17 +255,21 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
   /// replies are delivered one message at a time and Dart
   /// microtasks (these continuations) flush between messages, so
   /// the first continuation to run after a code is set belongs to
-  /// the read that set it: failure attribution stays per-read,
-  /// exactly as the sequential [_readGuarded] (the same protocol
-  /// the union reader uses — see health_history_queries.dart).
+  /// the read that set it in the original injected service seam.
+  /// Production requests now each own their diagnostic slots, so a
+  /// late reply or a sibling cannot overwrite the failure signal.
   /// A throwing / timed-out read still reports failed via the
   /// catch, and only for itself.
   Future<({T? value, bool failed})> _readGuardedClaim<T>(
-      Future<T> Function() call) async {
+      HealthConnectService reader, Future<T> Function() call) async {
+    if (widget.healthConnect == null) {
+      reader.lastReadErrorCode = null;
+      reader.lastPartialErrorCode = null;
+    }
     try {
       final value = await call().timeout(const Duration(seconds: 10));
-      final failed = _hc.lastReadErrorCode != null;
-      if (failed) _hc.lastReadErrorCode = null;
+      final failed = reader.lastReadErrorCode != null;
+      if (failed) reader.lastReadErrorCode = null;
       // B-01: a PARTIAL signal is claimed the same way and counts
       // as failed FOR CACHE ADMISSION — a partial HR read (some
       // chunks missing) must not let the assembled result enter
@@ -265,8 +278,8 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
       // BOTH codes null). The value itself is still returned and
       // displayed exactly as before; only the session caching of
       // the result changes.
-      final partial = _hc.lastPartialErrorCode != null;
-      if (partial) _hc.lastPartialErrorCode = null;
+      final partial = reader.lastPartialErrorCode != null;
+      if (partial) reader.lastPartialErrorCode = null;
       return (value: value, failed: failed || partial);
     } catch (_) {
       return (value: null, failed: true);
@@ -279,13 +292,18 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
   /// its honest empty value as a clean (non-failed) result; an
   /// unknown grant layer attempts, exactly like the claim read.
   Future<({T? value, bool failed})> _attempted<T>(Set<String> permissions,
-      Future<T> Function() call, T emptyValue,
+      Future<T> Function(HealthConnectService) call, T emptyValue,
       {bool anySufficient = false}) {
     if (!hcShouldAttemptRead(permissions, _grantSnapshot?.missingIfKnown,
         anySufficient: anySufficient)) {
       return Future.value((value: emptyValue, failed: false));
     }
-    return _readGuardedClaim(call);
+    // Scalar bridge errors use instance-wide slots. A private reader per
+    // production request prevents both parallel and timed-out predecessor
+    // calls from misattributing errors. All readers use the same channel;
+    // constructing one doesn't issue a provider request.
+    final reader = widget.healthConnect ?? HealthConnectService();
+    return _readGuardedClaim(reader, () => call(reader));
   }
 
   /// Soft budget for the screen's fresh history refresh, with the
@@ -311,6 +329,10 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
     _loadTicket++;
     _scope = null;
     _perDateCache.clear();
+    _storedUnion = null;
+    _storedHistory = null;
+    _dateWorker = null;
+    _usingSavedProfile = false;
     setState(() {
       _data = const _MetricsData();
       _profile = null;
@@ -344,7 +366,10 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
     if (!await _current(scope, ticket)) return;
     if (!mounted) return;
     setState(() {
-      _profile = profile;
+      if (profile != null) {
+        _profile = profile;
+        _usingSavedProfile = false;
+      }
       _profileLoading = false;
       _error = profile == null ? _unavailable : null;
     });
@@ -367,6 +392,10 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
     final ticket = ++_loadTicket;
     _scope = null;
     _perDateCache.clear();
+    _storedUnion = null;
+    _storedHistory = null;
+    _dateWorker = null;
+    _usingSavedProfile = false;
     setState(() {
       _localBusy = true;
       _restingFallbackLoading = false;
@@ -386,6 +415,12 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
     }
     if (!await _current(scope, ticket)) return;
     _scope = scope;
+    if (scope.cached != null) {
+      setState(() {
+        _profile = scope.cached;
+        _usingSavedProfile = true;
+      });
+    }
 
     // Dispatch both chains under the same account fence. Neither chain
     // waits for the other; local data is visible even on a stalled pull.
@@ -413,70 +448,118 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
           anySufficient: true))
         HistoryMetric.calories,
     };
-    final storedHistory = unionMetrics.isEmpty
+    // HRV is already persisted by the generic history pipeline. Include
+    // it in the local store slice only; the day-specific HRV read above
+    // remains the single live provider request for the selected day.
+    final storedMetrics = <HistoryMetric>{
+      ...unionMetrics,
+      if (hcShouldAttemptRead(hrvPermissions, missing)) HistoryMetric.hrv,
+    };
+    _storedHistory = storedMetrics.isEmpty
         ? null
         : _unionGuarded(() => _queries.loadDays(7,
-            metrics: unionMetrics, fetchFromHealthConnect: false));
-    final freshHistory = unionMetrics.isEmpty
-        ? null
-        : _unionGuarded(
-            () => _queries.loadDays(7,
-                metrics: unionMetrics,
-                readTimeout: HealthConnectService.readTimeout,
-                unionBudget: _historyBudget),
-            timeout: _historyBudget + const Duration(seconds: 5));
-
-    final seq = ++_partialSeq;
-    final data = await _loadDate(_selectedDate, hcConnected: _anyHcAttempt,
-        history: storedHistory,
-        onPartial: (partial, resolved) =>
-            _paintPartial(partial, resolved, scope, ticket, seq));
-    if (!await _current(scope, ticket)) return;
-    if (!mounted) return;
-    setState(() {
-      _restingFallbackLoading = false;
-      _pending = const {};
-      _data = data;
+            metrics: storedMetrics, fetchFromHealthConnect: false));
+    final dayWork = _startDateWork(scope, ticket);
+    final freshWork = dayWork.then((_) async {
+      if (unionMetrics.isEmpty || !await _current(scope, ticket)) return null;
+      return (await _unionGuarded(() => _queries.loadDays(7,
+          metrics: unionMetrics,
+          readTimeout: HealthConnectService.readTimeout,
+          unionBudget: _historyBudget),
+          timeout: _historyBudget + const Duration(seconds: 5))).value;
     });
-
-    final stored = (await storedHistory)?.value;
+    final stored = (await _storedHistory)?.value;
     if (!await _current(scope, ticket)) return;
     if (!mounted) return;
     setState(() {
+      _storedUnion = stored;
       _datesWithData = _availableDates(stored);
       _localBusy = false;
+      _applyStoredMetrics();
     });
 
-    // The fresh refresh only ever adds: a day Health Connect knows
-    // about that the store has not caught up with yet, and today's
-    // resting HR when neither the day read nor the store had it.
-    final fresh = (await freshHistory)?.value;
-    if (fresh == null) return;
-    if (!await _current(scope, ticket)) return;
+    // Let direct date reads get through the provider before starting
+    // the optional seven-day refresh. The immediate stored union and
+    // date controls do not wait for this background work.
+    final fresh = await freshWork;
+    if (fresh == null || !await _current(scope, ticket)) return;
     if (!mounted) return;
     setState(() {
       _datesWithData = {..._datesWithData, ..._availableDates(fresh)};
       if (_data.restingHr == null) {
         final refreshed = fresh.restingHr[_selectedKey];
         if (refreshed != null && refreshed > 0) {
-          _data = _MetricsData(
-            avgHr: _data.avgHr,
-            weightLbs: _data.weightLbs,
-            breathingRate: _data.breathingRate,
-            bloodOxygen: _data.bloodOxygen,
-            restingHr: refreshed,
-            hrv: _data.hrv,
-            hcConnected: _data.hcConnected,
-          );
+          _data = _mergeResolved(_data, _MetricsData(restingHr: refreshed),
+              {_mResting});
+          _pending = _pending.difference({_mResting});
         }
       }
     });
+  }
+
+  void _applyStoredMetrics() {
+    final saved = _storedUnion?.restingHr[_selectedKey];
+    if (_data.restingHr == null && saved != null && saved > 0) {
+      _data = _mergeResolved(_data, _MetricsData(restingHr: saved), {_mResting});
+      _pending = _pending.difference({_mResting});
+    }
+    final savedHrv = _storedUnion?.hrv[_selectedKey];
+    if (_data.hrv == null && savedHrv != null && savedHrv > 0) {
+      _data = _mergeResolved(_data, _MetricsData(hrv: savedHrv), {_mHrv});
+      _pending = _pending.difference({_mHrv});
+    }
+  }
+
+  static _MetricsData _mergeResolved(_MetricsData old, _MetricsData next,
+      Set<String> resolved) => _MetricsData(
+    avgHr: resolved.contains(_mHr) ? next.avgHr ?? old.avgHr : old.avgHr,
+    weightLbs: resolved.contains(_mWeight) ? next.weightLbs ?? old.weightLbs : old.weightLbs,
+    breathingRate: resolved.contains(_mBreathing) ? next.breathingRate ?? old.breathingRate : old.breathingRate,
+    bloodOxygen: resolved.contains(_mOxygen) ? next.bloodOxygen ?? old.bloodOxygen : old.bloodOxygen,
+    restingHr: resolved.contains(_mResting) ? next.restingHr ?? old.restingHr : old.restingHr,
+    hrv: resolved.contains(_mHrv) ? next.hrv ?? old.hrv : old.hrv,
+    hcConnected: next.hcConnected || old.hcConnected,
+    unavailable: {...old.unavailable.difference(resolved), ...next.unavailable.intersection(resolved)},
+  );
+
+  // One active date batch per screen. A burst of date taps changes the
+  // UI immediately but coalesces provider work to the latest selection.
+  Future<void> _startDateWork(ToolProfileRead scope, int ticket) {
+    final active = _dateWorker;
+    if (active != null) return active;
+    final work = _runDateWork(scope, ticket);
+    _dateWorker = work;
+    unawaited(work.whenComplete(() {
+      if (identical(_dateWorker, work)) _dateWorker = null;
+    }));
+    return work;
+  }
+
+  Future<void> _runDateWork(ToolProfileRead scope, int ticket) async {
+    while (await _current(scope, ticket)) {
+      final date = _selectedDate;
+      final seq = _partialSeq;
+      final data = await _loadDate(date, hcConnected: _anyHcAttempt,
+          history: _storedHistory,
+          onPartial: (partial, resolved) =>
+              _paintPartial(partial, resolved, scope, ticket, seq));
+      if (!await _current(scope, ticket) || !mounted) return;
+      if (seq != _partialSeq) continue;
+      setState(() {
+        _data = _mergeResolved(_data, data, _allMetrics.toSet());
+        _applyStoredMetrics();
+        _pending = const {};
+        _restingFallbackLoading = false;
+      });
+      return;
+    }
   }
 
   static Set<String> _availableDates(HistoryUnion? union) => {
     ...?union?.restingHr.keys,
     ...?union?.sleepMinutes.keys,
     ...?union?.calories.keys,
+    ...?union?.hrv.keys,
   };
 
   /// Paints the metrics that have already landed, leaving the rest on
@@ -488,9 +571,9 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
     if (!await _current(scope, ticket)) return;
     if (!mounted || seq != _partialSeq) return;
     setState(() {
-      _data = partial;
+      _data = _mergeResolved(_data, partial, resolved);
       _pending = _pending.difference(resolved);
-      _restingFallbackLoading = _pending.contains(_mResting);
+      _restingFallbackLoading = _pending.contains(_mResting) && _data.restingHr == null;
     });
   }
 
@@ -520,6 +603,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
     // the whole session. Genuinely-empty results (clean reads, no
     // data) cache exactly as before.
     var anyReadFailed = false;
+    final unavailable = <String>{};
     if (hcConnected) {
       // Perf fix: the six day reads are independent bridge calls —
       // they used to run one after another (up to six 10s-bounded
@@ -539,18 +623,18 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
       // ITS OWN permission gate (against the snapshot stored by
       // [_load]); a gated-off read reports its honest empty value
       // and never touches the bridge.
-      final hrFuture = _attempted(heartPermissions,
-          () => _hc.readHeartRateSamples(key), const <HrSample>[]);
-      final restingFuture = _attempted(restingHeartRatePermissions,
-          () => _hc.readRestingHeartRate(key), null);
+      final hrFuture = _attempted( heartPermissions,
+          (reader) => reader.readHeartRateSamples(key), const <HrSample>[]);
+      final restingFuture = _attempted( restingHeartRatePermissions,
+          (reader) => reader.readRestingHeartRate(key), null);
       final weightFuture = _attempted(
-          weightPermissions, () => _hc.readLatestWeightKg(), null);
-      final respFuture = _attempted(respiratoryRatePermissions,
-          () => _hc.readRespiratoryRate(key), null);
-      final oxyFuture = _attempted(oxygenSaturationPermissions,
-          () => _hc.readOxygenSaturation(key), null);
+          weightPermissions, (reader) => reader.readLatestWeightKg(), null);
+      final respFuture = _attempted( respiratoryRatePermissions,
+          (reader) => reader.readRespiratoryRate(key), null);
+      final oxyFuture = _attempted( oxygenSaturationPermissions,
+          (reader) => reader.readOxygenSaturation(key), null);
       final hrvFuture =
-          _attempted(hrvPermissions, () => _hc.readHrvRmssd(key), null);
+          _attempted( hrvPermissions, (reader) => reader.readHrvRmssd(key), null);
 
       _MetricsData snapshot() => _MetricsData(
         avgHr: avgHr,
@@ -560,64 +644,85 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
         restingHr: restingHr,
         hrv: hrv,
         hcConnected: hcConnected,
+        unavailable: Set.of(unavailable),
       );
 
-      // Each read paints on its own, the moment it lands, instead of
-      // the screen waiting for all six. The reads already ran
-      // concurrently; only their presentation was all-or-nothing.
-      final hr = await hrFuture;
-      anyReadFailed = anyReadFailed || hr.failed;
-      final samples = hr.value ?? const <HrSample>[];
-      final daytime = daytimeHeartRateAvg(samples);
-      if (daytime != null) avgHr = daytime;
-      await onPartial(snapshot(), {_mHr});
-
-      final resting = await restingFuture;
-      anyReadFailed = anyReadFailed || resting.failed;
-      restingHr = nonZeroInt(resting.value);
-      // Resting HR stays pending only while its history fallback is
-      // still to come; that pending flag is what renders the
-      // "Loading resting HR history" note.
-      final restingFallbackWanted = restingHr == null &&
-          hcShouldAttemptRead(
-              reportMetricPermissions[HistoryMetric.restingHr]!,
-              _grantSnapshot?.missingIfKnown);
-      await onPartial(
-          snapshot(), restingFallbackWanted ? const {} : {_mResting});
-
-      final weight = await weightFuture;
-      anyReadFailed = anyReadFailed || weight.failed;
-      final weightKg = weight.value;
-      if (weightKg != null && weightKg > 0) weightLbs = weightKg * 2.20462;
-      await onPartial(snapshot(), {_mWeight});
-
-      final resp = await respFuture;
-      anyReadFailed = anyReadFailed || resp.failed;
-      breathing = nonZeroDouble(resp.value);
-      await onPartial(snapshot(), {_mBreathing});
-
-      final oxy = await oxyFuture;
-      anyReadFailed = anyReadFailed || oxy.failed;
-      oxygen = nonZeroDouble(oxy.value);
-      await onPartial(snapshot(), {_mOxygen});
-
-      final hrvRes = await hrvFuture;
-      anyReadFailed = anyReadFailed || hrvRes.failed;
-      hrv = nonZeroDouble(hrvRes.value);
-      await onPartial(snapshot(), {_mHrv});
-
-      if (restingFallbackWanted && scope != null &&
-          await _current(scope, ticket)) {
-        // The fallback is an independent range lookup, shared with
-        // the day-selector read when the caller started one.
-        final hist = await (history ??
-            _unionGuarded(() => _queries.loadDays(7,
-                metrics: {HistoryMetric.restingHr},
-                fetchFromHealthConnect: false)));
-        anyReadFailed = anyReadFailed || hist.failed;
-        restingHr = hist.value?.restingHr[key];
-        await onPartial(snapshot(), {_mResting});
+      // Handlers run as each independent result lands, not in the
+      // order in which the requests were issued. A slow HR request
+      // cannot keep a fast oxygen/HRV/weight tile on a skeleton.
+      // Production readers can resolve a clean null independently.
+      // An injected legacy service sharing diagnostic slots leaves
+      // nulls pending until failure status for the batch is known.
+      // Real values always paint immediately.
+      final results = <Future<void>>[
+        hrFuture.then((hr) async {
+          anyReadFailed = anyReadFailed || hr.failed;
+          if (hr.failed) unavailable.add(_mHr);
+          final samples = hr.value ?? const <HrSample>[];
+          final daytime = samples.length > 2048
+              ? await compute(daytimeHeartRateAvg, samples)
+              : daytimeHeartRateAvg(samples);
+          if (daytime != null) avgHr = daytime;
+          await onPartial(snapshot(), avgHr != null || hr.failed || widget.healthConnect == null ? {_mHr} : const {});
+        }),
+        restingFuture.then((resting) async {
+          anyReadFailed = anyReadFailed || resting.failed;
+          if (resting.failed) unavailable.add(_mResting);
+          restingHr = nonZeroInt(resting.value);
+          final fallbackWanted = restingHr == null &&
+              hcShouldAttemptRead(
+                  reportMetricPermissions[HistoryMetric.restingHr]!,
+                  _grantSnapshot?.missingIfKnown);
+          if (fallbackWanted && scope != null && await _current(scope, ticket)) {
+            await onPartial(snapshot(), const {});
+            final hist = await (history ??
+                _unionGuarded(() => _queries.loadDays(7,
+                    metrics: {HistoryMetric.restingHr},
+                    fetchFromHealthConnect: false)));
+            anyReadFailed = anyReadFailed || hist.failed;
+            if (hist.failed) unavailable.add(_mResting);
+            restingHr = hist.value?.restingHr[key];
+          }
+          await onPartial(snapshot(), restingHr != null || resting.failed || widget.healthConnect == null ? {_mResting} : const {});
+        }),
+        weightFuture.then((weight) async {
+          anyReadFailed = anyReadFailed || weight.failed;
+          if (weight.failed) unavailable.add(_mWeight);
+          final weightKg = weight.value;
+          if (weightKg != null && weightKg > 0) weightLbs = weightKg * 2.20462;
+          await onPartial(snapshot(), weightLbs != null || weight.failed || widget.healthConnect == null ? {_mWeight} : const {});
+        }),
+        respFuture.then((resp) async {
+          anyReadFailed = anyReadFailed || resp.failed;
+          if (resp.failed) unavailable.add(_mBreathing);
+          breathing = nonZeroDouble(resp.value);
+          await onPartial(snapshot(), breathing != null || resp.failed || widget.healthConnect == null ? {_mBreathing} : const {});
+        }),
+        oxyFuture.then((oxy) async {
+          anyReadFailed = anyReadFailed || oxy.failed;
+          if (oxy.failed) unavailable.add(_mOxygen);
+          oxygen = nonZeroDouble(oxy.value);
+          await onPartial(snapshot(), oxygen != null || oxy.failed || widget.healthConnect == null ? {_mOxygen} : const {});
+        }),
+        hrvFuture.then((hrvRes) async {
+          anyReadFailed = anyReadFailed || hrvRes.failed;
+          if (hrvRes.failed) unavailable.add(_mHrv);
+          hrv = nonZeroDouble(hrvRes.value);
+          await onPartial(snapshot(), hrv != null || hrvRes.failed || widget.healthConnect == null ? {_mHrv} : const {});
+        }),
+      ];
+      await Future.wait(results);
+      if (anyReadFailed && widget.healthConnect != null) {
+        // Fail closed for missing readings only; no cached real
+        // value is discarded just because another metric failed.
+        if (avgHr == null) unavailable.add(_mHr);
+        if (weightLbs == null) unavailable.add(_mWeight);
+        if (breathing == null) unavailable.add(_mBreathing);
+        if (oxygen == null) unavailable.add(_mOxygen);
+        if (restingHr == null) unavailable.add(_mResting);
+        if (hrv == null) unavailable.add(_mHrv);
       }
+
     }
 
     _MetricsData result() => _MetricsData(
@@ -628,6 +733,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
       restingHr: restingHr,
       hrv: hrv,
       hcConnected: hcConnected,
+      unavailable: Set.of(unavailable),
     );
     final data = result();
     if (!anyReadFailed && scope != null && await _current(scope, ticket)) {
@@ -637,33 +743,21 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
   }
 
   Future<void> _selectDate(DateTime date) async {
-    if (_localBusy || _exporting || _dateStr(date) == _selectedKey) return;
+    if (_exporting || _dateStr(date) == _selectedKey) return;
     final scope = _scope;
     final ticket = _loadTicket;
     if (scope == null || !await _current(scope, ticket)) return;
-    if (!mounted || _localBusy) return;
-    final hcConnected = _data.hcConnected;
+    if (!mounted) return;
+    final cached = _perDateCache[_dateStr(date)];
+    ++_partialSeq;
     setState(() {
       _selectedDate = date;
-      _localBusy = true;
       _restingFallbackLoading = false;
-      _pending = _allMetrics.toSet();
-      _data = const _MetricsData();
+      _pending = cached != null ? const {} : _allMetrics.toSet();
+      _data = cached ?? const _MetricsData();
+      _applyStoredMetrics();
     });
-    final seq = ++_partialSeq;
-    // Date changes reuse the grant snapshot stored by [_load]
-    // (carried on the data) — no re-probe per date.
-    final data = await _loadDate(date, hcConnected: hcConnected,
-        onPartial: (partial, resolved) =>
-            _paintPartial(partial, resolved, scope, ticket, seq));
-    if (!await _current(scope, ticket)) return;
-    if (!mounted) return;
-    setState(() {
-      _data = data;
-      _restingFallbackLoading = false;
-      _pending = const {};
-      _localBusy = false;
-    });
+    await _startDateWork(scope, ticket);
   }
 
   bool _dateHasData(DateTime date) {
@@ -689,7 +783,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
   Future<void> _exportCsv(int days, bool includeSpikes) async {
     final scope = _scope;
     final ticket = _loadTicket;
-    if (_localBusy || _exporting || scope == null || !await _current(scope, ticket)) return;
+    if (_localBusy || _pending.isNotEmpty || _exporting || scope == null || !await _current(scope, ticket)) return;
     if (!mounted) return;
     setState(() => _exporting = true);
     try {
@@ -1047,13 +1141,13 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
               icon: Icon(Icons.download,
                   color: NotelColors.textSecondary,
                   semanticLabel: 'Export CSV'),
-              onPressed: _localBusy || _scope == null ? null : _showExportDialog,
+              onPressed: _localBusy || _pending.isNotEmpty || _scope == null ? null : _showExportDialog,
             ),
           IconButton(
             icon: Icon(Icons.calendar_month,
                 color: NotelColors.textSecondary,
                 semanticLabel: 'Select Date'),
-            onPressed: _localBusy || _exporting || _scope == null ? null : _pickDate,
+            onPressed: _exporting || _scope == null || _localBusy ? null : _pickDate,
           ),
         ],
       ),
@@ -1135,10 +1229,13 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
     final isToday = _isTodaySelected;
     // A metric still being read is not a metric with no reading: the
     // "calculated at night" note waits until its own read has landed.
+    String? failedNote(String metric, Object? value) =>
+        value == null && d.unavailable.contains(metric) ? 'Reading unavailable' : null;
     String? nightNote(String name, Object? value, String metric) =>
-        (isToday && value == null && !_pending.contains(metric))
+        failedNote(metric, value) ??
+        ((isToday && value == null && !_pending.contains(metric))
             ? '$name is calculated at night. Check back tomorrow.'
-            : null;
+            : null);
 
     return Column(
       children: [
@@ -1150,7 +1247,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
                 Icon(Icons.cloud_outlined, size: 18, color: NotelColors.textSecondary),
                 const SizedBox(width: 8),
                 Expanded(child: Text(
-                  _profileLoading ? (d.hasValue ? 'Loading synced profile · device readings shown' : 'Loading synced profile') :
+                  _usingSavedProfile ? (_profileLoading ? 'Showing saved profile · updating…' : 'Showing saved profile · reconnect to refresh') : _profileLoading ? (d.hasValue ? 'Loading synced profile · device readings shown' : 'Loading synced profile') :
                       (d.hasValue ? 'Synced profile unavailable · showing device readings' : 'Synced profile unavailable'),
                   style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
                 )),
@@ -1171,7 +1268,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
                 color: NotelColors.primary,
                 isLoading: _pending.contains(_mHr),
                 subtitle: 'Daytime average (7am–11pm)',
-                customNote: isToday ? getProfileNote(d.avgHr) : null,
+                customNote: failedNote(_mHr, d.avgHr) ?? (isToday ? getProfileNote(d.avgHr) : null),
               ),
               MetricTile(
                 title: 'Weight',
@@ -1180,7 +1277,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
                 icon: Icons.monitor_weight,
                 color: NotelColors.info,
                 isLoading: _pending.contains(_mWeight),
-                customNote: getProfileNote(d.weightLbs),
+                customNote: failedNote(_mWeight, d.weightLbs) ?? getProfileNote(d.weightLbs),
               ),
               MetricTile(
                 title: 'Breathing Rate',
@@ -1214,7 +1311,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
                 subtitle: 'Last daily reading',
                 customNote: _restingFallbackLoading
                     ? 'Loading resting HR history'
-                    : null,
+                    : failedNote(_mResting, d.restingHr),
               ),
               MetricTile(
                 title: 'HRV',
@@ -1290,7 +1387,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
               return Opacity(
                 opacity: hasData ? 1 : 0.3,
                 child: InkWell(
-                  onTap: hasData && !_localBusy && !_exporting ? () => _selectDate(date) : null,
+                  onTap: hasData && _scope != null && !_localBusy && !_exporting ? () => _selectDate(date) : null,
                   borderRadius: BorderRadius.circular(24),
                   child: SizedBox(
                     width: 44,
@@ -1370,6 +1467,7 @@ class _WithingsKeyMetricsSectionState extends State<_WithingsKeyMetricsSection>
   late final _sessions = widget.sessions ?? SessionStore();
   late final _service = widget.service ?? WithingsHealthConnectService();
   final _results = <WithingsMetric, WithingsReadResult>{};
+  final _latestByDate = <WithingsMetric, Map<String, WithingsReading>>{};
   WithingsOwnerStamp? _owner;
   int _ticket = 0;
   bool _busy = false;
@@ -1387,6 +1485,7 @@ class _WithingsKeyMetricsSectionState extends State<_WithingsKeyMetricsSection>
   void dispose() {
     ++_ticket;
     _results.clear();
+    _latestByDate.clear();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -1404,6 +1503,7 @@ class _WithingsKeyMetricsSectionState extends State<_WithingsKeyMetricsSection>
       _checkedAt = null;
       _checkedDays = null;
       _results.clear();
+      _latestByDate.clear();
       _notice = notice;
     });
   }
@@ -1437,17 +1537,37 @@ class _WithingsKeyMetricsSectionState extends State<_WithingsKeyMetricsSection>
       _busy = true;
       _notice = null;
       _results.clear();
+      _latestByDate.clear();
       _checkedAt = started;
       _checkedDays = days;
     });
     final owner = await _verify(ticket);
     if (owner == null) return;
-    for (final metric in withingsAdditionalMetrics) {
-      if (await _verify(ticket) != owner) return;
-      final result = await _service.read(metric, days);
-      if (await _verify(ticket) != owner || !mounted) return;
-      setState(() => _results[metric] = result);
+    var nextMetric = 0;
+    Future<void> worker() async {
+      while (nextMetric < withingsAdditionalMetrics.length &&
+          mounted && ticket == _ticket) {
+        final metric = withingsAdditionalMetrics[nextMetric++];
+        final result = await _service.read(metric, days, latestPerDay: true);
+        if (await _verify(ticket) != owner || !mounted) return;
+        final index = <String, WithingsReading>{};
+        if (result.status == WithingsReadStatus.ready) {
+          // Results are sorted newest-first. Index once off the build
+          // path; selecting another date is an O(1) lookup per tile.
+          for (final point in result.readings) {
+            final date = _dateStr(DateTime.fromMillisecondsSinceEpoch(point.timeMs));
+            index.putIfAbsent(date, () => point);
+          }
+        }
+        setState(() {
+          _results[metric] = result;
+          _latestByDate[metric] = index;
+        });
+      }
     }
+    // At most two provider calls, instead of five serial deadlines or
+    // five concurrent bursts. No polling, retries or background sync.
+    await Future.wait([worker(), worker()]);
     if (await _verify(ticket) != owner || !mounted) return;
     setState(() => _busy = false);
   }
@@ -1475,21 +1595,15 @@ class _WithingsKeyMetricsSectionState extends State<_WithingsKeyMetricsSection>
     return 'Withings · ${l.formatMediumDate(t)} · ${l.formatTimeOfDay(TimeOfDay.fromDateTime(t))}';
   }
 
-  bool _onDate(WithingsReading reading) {
-    final t = DateTime.fromMillisecondsSinceEpoch(reading.timeMs);
-    final d = widget.selectedDate;
-    return t.year == d.year && t.month == d.month && t.day == d.day;
-  }
-
   Widget _tile(WithingsMetric metric) {
     final result = _results[metric];
-    final readings = result?.readings.where(_onDate).toList() ?? [];
-    final point = readings.isEmpty ? null : readings.first;
+    final point = _latestByDate[metric]?[_dateStr(widget.selectedDate)];
     final day = widget.selectedDate;
-    final dayEnd = DateTime(day.year, day.month, day.day + 1);
+    final dayStart = DateTime(day.year, day.month, day.day);
+    // A partially covered boundary day cannot prove an empty day.
     final outside = _checkedAt != null && _checkedDays != null &&
-        dayEnd.isBefore(_checkedAt!.subtract(Duration(days: _checkedDays!)));
-    final note = result == null ? 'Not checked' : switch (result.status) {
+        dayStart.isBefore(_checkedAt!.subtract(Duration(days: _checkedDays!)));
+    final note = result == null ? (_busy ? 'Checking…' : 'Not checked') : switch (result.status) {
       WithingsReadStatus.permission => 'Tap to check access',
       WithingsReadStatus.unavailable => 'Read unavailable',
       WithingsReadStatus.limit => 'Range too large',
@@ -1512,9 +1626,8 @@ class _WithingsKeyMetricsSectionState extends State<_WithingsKeyMetricsSection>
         unit: withingsDisplayUnit(metric),
         icon: icon,
         color: NotelColors.primary,
-        isLoading: _busy && result == null,
         subtitle: point == null ? null : _dateNote(point),
-        customNote: point != null || (_busy && result == null) ? null : note,
+        customNote: point != null ? null : note,
       ),
     );
   }
@@ -1583,7 +1696,7 @@ class MetricTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final hasValue = value != null && !isLoading;
+    final hasValue = value != null;
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
@@ -1607,7 +1720,7 @@ class MetricTile extends StatelessWidget {
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              if (isLoading && customNote == null)
+              if (isLoading && !hasValue && customNote == null)
                 // Founder's rule: something that genuinely must load
                 // shows a skeleton shaped like the real content. The
                 // tile's own reading is the only thing waiting — the
@@ -1630,7 +1743,7 @@ class MetricTile extends StatelessWidget {
                   children: [
                     Flexible(
                       child: Text(
-                        isLoading ? '--' : (value ?? 'No Data Recorded'),
+                        value ?? (isLoading ? '--' : 'No Data Recorded'),
                         style: TextStyle(
                           fontSize: (!hasValue) ? 13 : 32,
                           fontWeight:

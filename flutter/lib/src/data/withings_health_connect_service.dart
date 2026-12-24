@@ -48,7 +48,8 @@ class WithingsHealthConnectService {
   static const sourcePackage = 'com.withings.wiscale2';
   final MethodChannel _channel;
 
-  Future<WithingsReadResult> read(WithingsMetric metric, int days) async {
+  Future<WithingsReadResult> read(WithingsMetric metric, int days,
+      {bool latestPerDay = false}) async {
     const unavailable = WithingsReadResult(WithingsReadStatus.unavailable);
     if (days != 7 && days != 30) return unavailable;
     try {
@@ -56,6 +57,7 @@ class WithingsHealthConnectService {
           .invokeMethod<Map>('readWithingsMeasurements', {
             'metric': metric.name,
             'days': days,
+            if (latestPerDay) 'latestPerDay': true,
           })
           .timeout(const Duration(seconds: 16));
       if (raw == null) return unavailable;

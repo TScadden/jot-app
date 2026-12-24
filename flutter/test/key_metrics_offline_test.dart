@@ -67,6 +67,27 @@ class _Device extends HealthConnectService {
   Future<double?> readHrvRmssd(String date) async => 42.4;
 }
 
+class _SlowHeartDevice extends _Device {
+  _SlowHeartDevice() : super(weight: 71);
+  final heartGate = Completer<List<HrSample>>();
+  final heartDates = <String>[];
+
+  @override
+  Future<List<HrSample>> readHeartRateSamples(String date) {
+    heartReads++;
+    heartDates.add(date);
+    if (heartReads == 1) return heartGate.future;
+    return Future.value(const []);
+  }
+}
+
+class _SlowHrvDevice extends _Device {
+  final hrvGate = Completer<double?>();
+
+  @override
+  Future<double?> readHrvRmssd(String date) => hrvGate.future;
+}
+
 class _EmptyGenericDevice extends _Device {
   _EmptyGenericDevice() : super(resting: null);
   @override
@@ -109,11 +130,11 @@ class _PickerHistory extends HealthHistoryQueries {
     return gate.future;
   }
 
-  HistoryUnion _union(Map<String,int> restingHr) => HistoryUnion(
-      startDate:'2026-12-14', endDate:'2026-12-21', restingHr:restingHr);
+  HistoryUnion _union(Map<String,int> restingHr, {Map<String,double> hrv = const {}}) => HistoryUnion(
+      startDate:'2026-12-14', endDate:'2026-12-21', restingHr:restingHr, hrv: hrv);
 
-  void finish({Map<String,int> restingHr=const {}, bool fresh=true}) {
-    gate.complete(_union(restingHr));
+  void finish({Map<String,int> restingHr=const {}, Map<String,double> hrv = const {}, bool fresh=true}) {
+    gate.complete(_union(restingHr, hrv: hrv));
     if (fresh && !freshGate.isCompleted) freshGate.complete(_union(restingHr));
   }
 
@@ -429,6 +450,123 @@ void main() {
     expect(find.byKey(const ValueKey('key_metrics_withings_bodyFat')),findsNothing);
     expect(find.text('24.20'),findsNothing);
     expect(calls,hasLength(5));
+  });
+
+  testWidgets('slow full-day heart read never gates the other tiles or date navigation', (tester) async {
+    final profile = _profile();
+    final hc = _SlowHeartDevice();
+    final history = _PickerHistory();
+    await _mount(tester, profile, hc, history, await _snapshot());
+    final now = DateTime.now();
+    final yesterday = DateTime(now.year, now.month, now.day - 1);
+    String key(DateTime d) => '${d.year}-${d.month.toString().padLeft(2,'0')}-${d.day.toString().padLeft(2,'0')}';
+    profile.pull.complete(null);
+    history.finish(restingHr: {key(now): 57, key(yesterday): 55});
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(hc.heartGate.isCompleted, isFalse);
+    expect(hc.heartReads, 1);
+    expect(find.text('157'), findsOneWidget);
+    expect(find.text('14.5'), findsOneWidget);
+    expect(find.text('98.0'), findsOneWidget);
+    expect(find.text('42'), findsOneWidget);
+    final day = find.text(yesterday.day.toString());
+    await tester.tap(day);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text(formatMetricDate(yesterday)), findsOneWidget);
+    expect(find.text('55'), findsOneWidget);
+    expect(hc.heartReads, 1); // no second provider batch while the first is active
+    hc.heartGate.complete([
+      HrSample(timeMs: DateTime(now.year, now.month, now.day, 8).millisecondsSinceEpoch, bpm: 177),
+    ]);
+    await tester.pumpAndSettle();
+    expect(hc.heartReads, 2);
+    expect(hc.heartDates.last, key(yesterday));
+    expect(find.text('177'), findsNothing);
+    expect(find.text(formatMetricDate(yesterday)), findsOneWidget);
+  });
+
+  testWidgets('Withings slow card stays checking while siblings resolve, at most two calls in flight', (tester) async {
+    final profile = _profile();
+    final hc = _Device(weight: 71);
+    final history = _PickerHistory();
+    const channel = MethodChannel('key_metrics_withings_slow');
+    final gate = Completer<Object?>();
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <String>[];
+    var active = 0;
+    var maxActive = 0;
+    final now = DateTime.now();
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.arguments['latestPerDay'], isTrue);
+      final metric = call.arguments['metric'] as String;
+      calls.add(metric);
+      active++;
+      if (active > maxActive) maxActive = active;
+      try {
+        if (metric == 'bodyFat') return await gate.future;
+        return {'status':'ready', 'source': WithingsHealthConnectService.sourcePackage,
+          'metric':metric, 'records': [
+            {'t':now.millisecondsSinceEpoch, 'value':metric == 'leanBodyMass' ? 50 : 2},
+          ]};
+      } finally {
+        active--;
+      }
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await _mount(tester, profile, hc, history, await _snapshot(),
+        withings: WithingsHealthConnectService(channel:channel));
+    profile.pull.complete(null);
+    history.finish();
+    await tester.pumpAndSettle();
+    final refresh = find.byKey(const ValueKey('key_metrics_withings_refresh'));
+    await tester.scrollUntilVisible(refresh, 300);
+    await tester.tap(refresh);
+    for (var i=0; i<5; i++) { await tester.pump(const Duration(milliseconds:100)); }
+    final fat = find.byKey(const ValueKey('key_metrics_withings_bodyFat'));
+    await tester.ensureVisible(fat);
+    final fatTile = tester.widget<MetricTile>(find.descendant(of: fat, matching: find.byType(MetricTile)));
+    expect(fatTile.customNote, 'Checking…');
+    expect(fatTile.value, isNull);
+    expect(maxActive, lessThanOrEqualTo(2));
+    final lean = find.byKey(const ValueKey('key_metrics_withings_leanBodyMass'));
+    await tester.ensureVisible(lean);
+    expect(tester.widget<MetricTile>(find.descendant(of: lean, matching: find.byType(MetricTile))).value, '110.23');
+    gate.complete({'status':'unavailable'});
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(fat);
+    expect(tester.widget<MetricTile>(find.descendant(of: fat, matching: find.byType(MetricTile))).customNote, 'Read unavailable');
+    expect(calls,hasLength(5));
+  });
+
+  testWidgets('saved selected-day HRV paints while its live provider read is suspended', (tester) async {
+    final profile = _profile();
+    final hc = _SlowHrvDevice();
+    final history = _PickerHistory();
+    await _mount(tester, profile, hc, history, await _snapshot());
+    final now = DateTime.now();
+    final today = '${now.year}-${now.month.toString().padLeft(2,'0')}-${now.day.toString().padLeft(2,'0')}';
+    profile.pull.complete(null);
+    history.finish(hrv: {today: 61.0});
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(hc.hrvGate.isCompleted, isFalse);
+    expect(find.text('61'), findsOneWidget);
+    hc.hrvGate.complete(63);
+    await tester.pumpAndSettle();
+    expect(find.text('63'), findsOneWidget);
+    expect(find.text('61'), findsNothing);
+  });
+
+  testWidgets('confirmed empty device day is not mislabeled as provider failure', (tester) async {
+    final profile = _profile();
+    final hc = _EmptyGenericDevice();
+    final history = _PickerHistory();
+    await _mount(tester, profile, hc, history, await _snapshot());
+    profile.pull.complete({'todayAvgHr': 70});
+    history.finish();
+    await tester.pumpAndSettle();
+    expect(find.text('70'), findsOneWidget);
+    expect(find.text('Reading unavailable'), findsNothing);
+    expect(find.text('No Data Recorded'), findsWidgets);
   });
 
 }
