@@ -839,7 +839,12 @@ class EnergyBatteryStore {
         ? await compute(_encodeSnapshotWorker, request)
         : _encodeSnapshotWorker(request);
     if (!_accepts(stamp)) return;
-    if (epoch != await _readEpoch() || !_accepts(stamp)) return;
+    final currentEpoch = await _readEpoch();
+    if (!_accepts(stamp)) return;
+    if (epoch != currentEpoch) {
+      _reset(null);
+      return;
+    }
     await _write(storageKey, encoded);
     if (epoch != await _readEpoch()) {
       await _delete(storageKey);
@@ -1203,7 +1208,9 @@ class EnergyBatteryStore {
       final feature = _features[previous];
       if (feature == null ||
           (feature.labels.nextDayScoreValue == score.scoreValue &&
-              feature.labels.nextDayLegsPresent == score.legsPresent)) return false;
+              feature.labels.nextDayLegsPresent == score.legsPresent)) {
+        return false;
+      }
       _features[previous] = feature.withLabels(
         BatteryFeatureLabels(
           nextDayScoreValue: score.scoreValue,
