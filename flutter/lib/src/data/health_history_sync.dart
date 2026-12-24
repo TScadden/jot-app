@@ -563,7 +563,7 @@ class HealthHistorySync {
   Future<bool>? get inFlightCapture => _inFlightCapture;
 
   /// Whether a capture is running right now (any entry point).
-  bool get captureInFlight => _inFlightCapture != null;
+  bool get captureInFlight => _liveInFlight() != null;
 
   // ── Post-grant capture (sync-settings package) ────────────
   //
@@ -887,9 +887,11 @@ class HealthHistorySync {
     if (!canStart()) return Future.value(false);
     // Do not wait behind unrelated historical provider reads when today's
     // owner-bound Heart cache already satisfies Battery's coverage checks.
-    unawaited(recoverTodayBatteryFromSavedHeart());
     final inFlight = _liveInFlight();
-    if (inFlight != null) return inFlight;
+    if (inFlight != null) {
+      unawaited(recoverTodayBatteryFromSavedHeart());
+      return inFlight;
+    }
     return _startCapture(
       force: false,
       batteryRetryDoor: true,
