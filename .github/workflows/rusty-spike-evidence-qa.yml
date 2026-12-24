@@ -1,0 +1,32 @@
+name: Rusty Trends evidence focused QA v2
+on:
+  push:
+    branches: [rusty/trends-spike-window-evidence-qa-v2]
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 446ede0d380a380c7c3032d577576b0345a2e7eb
+      - name: Verify candidate
+        run: test "$(git rev-parse HEAD)" = "446ede0d380a380c7c3032d577576b0345a2e7eb"
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - run: flutter pub get
+      - name: Analyze touched files
+        run: flutter analyze lib/src/data/spike_timing_trend.dart lib/src/features/tools/trends_screen.dart test/spike_timing_trend_test.dart
+      - name: Focused widget and data regressions
+        env:
+          TZ: UTC
+        run: flutter test --reporter expanded test/spike_timing_trend_test.dart test/spike_capture_timing_store_test.dart test/trends_r36_test.dart test/trends_r20b_test.dart test/trends_dateonly_hours_test.dart test/trends_category_name_fallback_test.dart test/trends_reserved_tags_test.dart
+      - name: Mountain time regression
+        if: always()
+        env:
+          TZ: America/Denver
+        run: flutter test --reporter expanded test/spike_timing_trend_test.dart test/spike_capture_timing_store_test.dart
