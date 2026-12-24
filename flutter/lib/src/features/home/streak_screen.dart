@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:tabs_lab/src/theme/micro_interactions.dart';
 import 'package:flutter/services.dart';
 
 import 'package:tabs_lab/src/data/gem_service.dart';
@@ -940,13 +941,17 @@ class _StreakScreenState extends State<StreakScreen> {
           ),
           Align(
             alignment: Alignment.centerRight,
-            child: IconButton(
+            // Confirms in the same spot: the share glyph becomes a
+            // tick for a moment (micro_interactions.dart).
+            child: ConfirmInPlaceIconButton(
               key: const Key('streakShareButton'),
               tooltip: 'Share',
-              icon: const Icon(Icons.ios_share, size: 22, color: _duoText),
-              onPressed: () => unawaited(
-                StreakShareService.shareFromBoundary(_cardKey, count: current),
-              ),
+              icon: Icons.ios_share,
+              size: 22,
+              color: _duoText,
+              onPressed: () =>
+                  StreakShareService.shareFromBoundary(_cardKey,
+                      count: current),
             ),
           ),
         ],
