@@ -140,7 +140,10 @@ void main() {
       expect(result.readings.single.value, 0);
     }
     expect(withingsDisplayValue(0.45359237, WithingsMetric.boneMass), 1);
-    expect(withingsDisplayUnit(WithingsMetric.bodyTemperature), '°C');
+    expect(withingsDisplayUnit(WithingsMetric.bodyTemperature), '°F');
+    expect(withingsDisplayValue(37, WithingsMetric.bodyTemperature), closeTo(98.6, 0.000001));
+    expect(withingsDisplayDelta(1, WithingsMetric.bodyTemperature), closeTo(1.8, 0.000001));
+    expect(withingsDisplayDelta(-1, WithingsMetric.bodyTemperature), closeTo(-1.8, 0.000001));
     expect(withingsDisplayUnit(WithingsMetric.bmr), 'kcal/day');
   });
 
