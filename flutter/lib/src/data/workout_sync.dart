@@ -46,6 +46,8 @@ import 'package:flutter/foundation.dart';
 
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
+import 'package:tabs_lab/src/data/push_up_session.dart';
+import 'package:tabs_lab/src/data/workout_merge.dart';
 import 'package:tabs_lab/src/data/patterns_cache_session.dart';
 import 'package:tabs_lab/src/data/run_store.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
@@ -197,6 +199,39 @@ class WorkoutSyncService {
       flushOutbox: () async {
         await outbox.flush(backend);
       },
+      deleteEntry: (entry) async {
+        final account = await backend.captureCoachActionSession();
+        if (account == null) return false;
+        outbox.markDeleting(entry.id);
+        try {
+          await outbox.settleInFlightPush();
+          if (await backend.captureCoachActionSession() != account) return false;
+          final record = outbox.recordFor(entry.id);
+          if (record != null && !_sameEntry(record.entry, entry)) return false;
+          LogEntryOutboxRecord? cancelled;
+          if (record != null) {
+            final current = await PatternsCacheSession.runIfCurrent(account, () async {
+              cancelled = await outbox.cancel(entry.id, ownerEmail: account.owner);
+            });
+            if (!current || cancelled == null) return false;
+            if (!record.serverKnown) return true;
+          }
+          if (await backend.captureCoachActionSession() != account) return false;
+          var deleted = false;
+          try {
+            deleted = await TabsBackend.forSession(account.generation,
+                () => backend.deleteLogEntry(entry.id));
+          } catch (_) {}
+          if (!deleted && cancelled != null) {
+            await PatternsCacheSession.runIfCurrent(account, () async {
+              await outbox.restore(cancelled!, ownerEmail: account.owner);
+            });
+          }
+          return deleted;
+        } finally {
+          outbox.unmarkDeleting(entry.id);
+        }
+      },
       // Runs tool tombstone consult (SPEC decision 3): windows
       // of imported runs whose History entry was deleted. The
       // store is warmed at bootstrap beside this one; an
@@ -222,6 +257,7 @@ class WorkoutSyncService {
     required this._allocateId,
     required this._stageEntry,
     required this._flushOutbox,
+    Future<bool> Function(QuickLogEntry entry)? deleteEntry,
     this._available,
     this._askWorkoutPermissions,
     this._readRoute,
@@ -230,7 +266,8 @@ class WorkoutSyncService {
     List<({int startMs, int endMs})> Function()? runTombstoneWindows,
     int Function()? nowMs,
     this.incrementalReads = false,
-  })  : _runTombstoneWindows = runTombstoneWindows ?? (() => const []),
+  })  : _deleteEntry = deleteEntry ?? ((_) async => false),
+        _runTombstoneWindows = runTombstoneWindows ?? (() => const []),
         _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
 
   final Future<bool> Function()? _available;
@@ -256,6 +293,7 @@ class WorkoutSyncService {
   final Future<String> Function() _allocateId;
   final Future<bool> Function(QuickLogEntry entry) _stageEntry;
   final Future<void> Function() _flushOutbox;
+  final Future<bool> Function(QuickLogEntry entry) _deleteEntry;
 
   /// Tombstoned imported-run windows (Runs tool, SPEC decision
   /// 3): a session whose window matches one was already imported
@@ -407,6 +445,7 @@ class WorkoutSyncService {
     var entriesCreated = 0;
     var entriesAdopted = 0;
     var entriesRepaired = 0;
+    var entriesMerged = 0;
     var sessionsSkipped = 0;
     var readPartial = false;
     bool? historyAccess;
@@ -427,6 +466,7 @@ class WorkoutSyncService {
           entriesCreated: entriesCreated,
           entriesAdopted: entriesAdopted,
           entriesRepaired: entriesRepaired,
+          entriesMerged: entriesMerged,
           sessionsSkipped: sessionsSkipped,
           readPartial: readPartial,
           historyAccess: historyAccess,
@@ -545,6 +585,9 @@ class WorkoutSyncService {
       }
       final merged = outbox.merge(pulled);
       final byId = {for (final entry in merged) entry.id: entry};
+      // Filter once per pull so matching never scans unrelated notes for
+      // each HC session.
+      final pushUpEntries = merged.where(isPushUpSessionEntry).toList();
       final categoryId = workoutCategoryId(categories);
       // GAP-18: no serverMaxId high-water is computed — entry ids
       // are random v4 UUIDs from the outbox allocator, so creation
@@ -606,6 +649,26 @@ class WorkoutSyncService {
                 existingLink.origin == WorkoutLinkOrigin.synced &&
                 existingLink.entryId != null) {
               final linkedEntry = byId[existingLink.entryId];
+              final pushUp = _pushUpMatch(session, pushUpEntries);
+              if (linkedEntry != null && pushUp != null &&
+                  _isUneditedSyncedWorkout(linkedEntry, session, categoryId)) {
+                if (!await isCurrent()) return false;
+                final deleted = await _deleteEntry(linkedEntry);
+                if (!await isCurrent()) return false;
+                if (!deleted) {
+                  sessionsSkipped++;
+                  abortCode ??= 'PUSH_UP_MERGE_DELETE_FAILED';
+                  continue;
+                }
+                final linked = await store.replaceSyncedWithPushUp(session,
+                    oldEntryId: linkedEntry.id, newEntryId: pushUp.id);
+                if (!await isCurrent()) return false;
+                if (linked) {
+                  entriesAdopted++;
+                  entriesMerged++;
+                }
+                continue;
+              }
               if (linkedEntry != null) {
                 final targetLine = workoutMetricsLine(session);
                 final metricsFreeLine =
@@ -638,6 +701,20 @@ class WorkoutSyncService {
           //    skip creation exactly like a tombstoned link
           //    above: not a failure, never counted as skipped.
           if (_matchesRunTombstone(session)) continue;
+
+          // A source-typed Push-Up session wins before the generic
+          // timestamp-only workout match. Compatible strict window
+          // overlap only; split HC sessions may share one adopted log.
+          final pushUp = _pushUpMatch(session, pushUpEntries);
+          if (pushUp != null) {
+            if (!await isCurrent()) return false;
+            final linked = await store.recordNewSession(session,
+              entryId: pushUp.id, state: WorkoutLinkState.adopted,
+              origin: WorkoutLinkOrigin.manual, allowAdoptedSibling: true);
+            if (!await isCurrent()) return false;
+            if (linked) entriesAdopted++;
+            continue;
+          }
 
           // 2. Manual-overlap match → link, don't create.
           final match = _overlapMatch(session, merged);
@@ -748,6 +825,47 @@ class WorkoutSyncService {
       return true;
     }
     return false;
+  }
+
+  QuickLogEntry? _pushUpMatch(WorkoutSession session, List<QuickLogEntry> entries) {
+    if (!pushUpMergeTypeCompatible(session.exerciseType) || session.endMs <= session.startMs) return null;
+    QuickLogEntry? best;
+    var bestDistance = 1 << 62;
+    var bestFree = false;
+    for (final entry in entries) {
+      final window = pushUpEntryWindow(entry);
+      if (window == null || window.endMs <= window.startMs ||
+          !pushUpWindowsOverlap(window.startMs, window.endMs, session.startMs, session.endMs)) {
+        continue;
+      }
+      final link = store.linkForEntry(entry.id);
+      final free = link == null;
+      if (!free && (link.state != WorkoutLinkState.adopted ||
+          link.origin != WorkoutLinkOrigin.manual)) {
+        continue;
+      }
+      final distance = (session.startMs - entry.timestamp).abs();
+      if (best == null || (free && !bestFree) ||
+          (free == bestFree && distance < bestDistance)) {
+        best = entry;
+        bestFree = free;
+        bestDistance = distance;
+      }
+    }
+    return best;
+  }
+
+  static bool _sameEntry(QuickLogEntry a, QuickLogEntry b) =>
+      a.id == b.id && a.categoryId == b.categoryId && a.body == b.body &&
+      a.chips == b.chips && a.manualText == b.manualText && a.timestamp == b.timestamp;
+
+  bool _isUneditedSyncedWorkout(QuickLogEntry entry, WorkoutSession session, String categoryId) {
+    final expected = buildSyncedWorkoutEntry(session: session, id: entry.id,
+        categoryId: categoryId);
+    return entry.categoryId == categoryId && entry.timestamp == expected.timestamp && entry.body == expected.body &&
+        entry.chips == expected.chips &&
+        (entry.manualText == expected.manualText ||
+         entry.manualText == workoutMetricsLine(metricsFreeSession(session)));
   }
 
   /// The §4 overlap candidate for [session] among [merged]
