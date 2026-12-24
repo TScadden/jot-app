@@ -6,7 +6,8 @@
          which health permissions this app may request. Without it, the
          permission UI opens and immediately closes with an empty grant set
          (the round-12 "flash, then No permissions were granted" bug).
-         Matches the native app's res/values/health_permissions.xml exactly. -->
+         Core entries match native. Connected Data additions below are
+         individually requested optional reads, never the required set. -->
     <array name="health_permissions">
         <item>android.permission.health.READ_HEART_RATE</item>
         <item>android.permission.health.READ_SLEEP</item>
@@ -22,5 +23,10 @@
         <item>android.permission.health.READ_RESTING_HEART_RATE</item>
         <item>android.permission.health.READ_POWER</item>
         <item>android.permission.health.READ_BLOOD_PRESSURE</item>
+        <!-- Connected Data optional read-only Health Connect grants. -->
+        <item>android.permission.health.READ_BONE_MASS</item>
+        <item>android.permission.health.READ_LEAN_BODY_MASS</item>
+        <item>android.permission.health.READ_BODY_FAT</item>
+        <item>android.permission.health.READ_BODY_TEMPERATURE</item>
     </array>
 </resources>
