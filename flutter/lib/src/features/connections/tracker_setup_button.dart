@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../theme/notel_colors.dart';
 
-enum HealthPickerSource { phone, oura, googleHealth, garmin, galaxy }
+enum HealthPickerSource { phone, oura, googleHealth, garmin, galaxy, withings }
 
 /// The verifier may return detected only from a nonempty read of this exact
 /// source, never merely from a permission grant or data from another source.
@@ -54,8 +54,8 @@ class UniversalHealthPicker extends StatelessWidget {
               const SizedBox(height: 8),
               Text(
                 'Choose where you already track your health. '
-                'Connected data helps power your trends, Daily Score, '
-                'and Bandit insights when you choose to chat.',
+                'Available features depend on the data source and permissions. '
+                'You can choose what your phone shares with Tabs.',
                 style: TextStyle(color: NotelColors.textSecondary),
               ),
               const SizedBox(height: 18),
@@ -167,6 +167,7 @@ String _name(HealthPickerSource option) => switch (option) {
       HealthPickerSource.googleHealth => 'Pixel Watch or Fitbit',
       HealthPickerSource.garmin => 'Garmin',
       HealthPickerSource.galaxy => 'Galaxy Watch',
+      HealthPickerSource.withings => 'Withings',
     };
 
 class _SourceRow extends StatelessWidget {
@@ -189,6 +190,7 @@ class _SourceRow extends StatelessWidget {
       HealthPickerSource.googleHealth => 'google_health',
       HealthPickerSource.garmin => 'garmin_connect',
       HealthPickerSource.galaxy => 'samsung_health',
+      HealthPickerSource.withings => null,
     };
     final subtitle = switch (option) {
       HealthPickerSource.phone => 'Apple Health or Health Connect',
@@ -196,6 +198,7 @@ class _SourceRow extends StatelessWidget {
       HealthPickerSource.googleHealth => 'Google Health app',
       HealthPickerSource.garmin => 'Garmin Connect app',
       HealthPickerSource.galaxy => 'Samsung Health app',
+      HealthPickerSource.withings => 'Withings app',
     };
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
@@ -208,13 +211,16 @@ class _SourceRow extends StatelessWidget {
             borderRadius: BorderRadius.circular(16),
             side: BorderSide(color: NotelColors.cardBorder),
           ),
-          leading: Image.asset(
-            'assets/health_providers/$image.png',
-            width: 36,
-            height: 36,
-            excludeFromSemantics: true,
-            errorBuilder: (_, _, _) => const Icon(Icons.monitor_heart_outlined),
-          ),
+          leading: image == null
+              ? const Icon(Icons.monitor_weight_outlined, size: 36)
+              : Image.asset(
+                  'assets/health_providers/$image.png',
+                  width: 36,
+                  height: 36,
+                  excludeFromSemantics: true,
+                  errorBuilder: (_, _, _) =>
+                      const Icon(Icons.monitor_heart_outlined),
+                ),
           title: Text(
             _name(option),
             style: TextStyle(color: NotelColors.textPrimary),
@@ -245,7 +251,9 @@ Future<void> _openGuide(
   HealthPickerVerifier? verifySource,
 }) async {
   final hub = isIOS ? 'Apple Health' : 'Health Connect';
-  final supported = !unavailable && !(isIOS && source == HealthPickerSource.galaxy);
+  final supported = !unavailable &&
+      !(isIOS && (source == HealthPickerSource.galaxy ||
+          source == HealthPickerSource.withings));
   final description = switch (source) {
     HealthPickerSource.phone => isIOS
         ? 'Apple Watch and other compatible apps can share records with Tabs through Apple Health.'
@@ -261,6 +269,9 @@ Future<void> _openGuide(
     HealthPickerSource.galaxy => isIOS
         ? 'Tabs does not have a supported Galaxy Watch import route on iPhone. Choose another source or log by hand.'
         : 'In Samsung Health, open Settings, then Health Connect. Allow Samsung Health to write data and sync your watch to your phone.',
+    HealthPickerSource.withings => isIOS
+        ? 'The dedicated Withings readings view is not available on this phone.'
+        : 'In the Withings app, open Profile → Settings → Export health data to Health Connect. Choose the categories to share. Withings may require Withings+ for accounts created on or after October 13, 2026. Actual readings depend on your device, subscription, exported categories and permissions. For source-specific readings, open Tools → Connected Data in Tabs.',
   };
   final proceed = await showModalBottomSheet<bool>(
     context: context,
