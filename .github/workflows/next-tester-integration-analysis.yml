@@ -1,11 +1,11 @@
-name: Strict integrated candidate analyzer
+name: Final integrated candidate strict QA
 on:
   push:
     branches: [rusty/phone-next-tester-integration-analysis]
 permissions:
   contents: read
 jobs:
-  analysis:
+  analysis-and-focused:
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -13,8 +13,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 730e1bc69df028aeba31ff20d01a0cff9956f119
-      - run: test "$(git rev-parse HEAD)" = 730e1bc69df028aeba31ff20d01a0cff9956f119
+          ref: d04e26de0b38288f2edb75807851b7249c374c92
+      - run: test "$(git rev-parse HEAD)" = d04e26de0b38288f2edb75807851b7249c374c92
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: "3.47.7"
@@ -22,3 +22,21 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter analyze
+      - run: flutter test --reporter expanded test/energy_battery_store_test.dart test/energy_battery_widget_test.dart test/heart_today_salvage_test.dart test/heart_day_series_store_test.dart test/chests_test.dart test/withings_readings_test.dart test/key_metrics_offline_test.dart test/recent_tracker_evidence_test.dart test/tracker_setup_button_test.dart
+  full-regression:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: d04e26de0b38288f2edb75807851b7249c374c92
+      - run: test "$(git rev-parse HEAD)" = d04e26de0b38288f2edb75807851b7249c374c92
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter test --reporter expanded
