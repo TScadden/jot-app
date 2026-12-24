@@ -348,10 +348,6 @@ abstract final class _Reel {
   /// One reel spin per chance tap.
   static const Duration spin = Duration(milliseconds: 640);
 
-  /// Words in the reel strip: enough for the start offset plus
-  /// three full loops and two upgrades.
-  static const int stripWords = 18;
-
   /// The open + reveal sequence length, in seconds.
   static const double seqSeconds = 2.4;
 
@@ -696,7 +692,10 @@ class _ChestOpenScreenState extends State<ChestOpenScreen>
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  for (var i = 0; i < _Reel.stripWords; i++)
+                  // _reelTo advances by at least one full cycle per tap.
+                  // Keep the entire active spin and one following word;
+                  // the controller admits at most three taps.
+                  for (var i = 0; i <= _reelTo + 1; i++)
                     SizedBox(
                       height: wordH,
                       child: Center(
