@@ -599,8 +599,13 @@ void main() {
       // They remain in a lazy vertical list. Scroll to the final row
       // and verify the honest unavailable label, without
       // depending on the old fixed-aspect GridView implementation.
+      final restingUnavailable = find.descendant(
+        of: find.byWidgetPredicate((widget) =>
+            widget is MetricTile && widget.title == 'Resting HR'),
+        matching: find.text('Reading unavailable'),
+      );
       await tester.scrollUntilVisible(
-        find.text('Reading unavailable'),
+        restingUnavailable,
         300,
         scrollable: find
             .descendant(
@@ -609,7 +614,7 @@ void main() {
             .first,
       );
       await tester.pumpAndSettle();
-      expect(find.text('Reading unavailable'), findsWidgets);
+      expect(restingUnavailable, findsOneWidget);
     });
 
     testWidgets('zero avg HR never charted; failed provider reads stay unknown',
