@@ -14,7 +14,6 @@ import 'package:tabs_lab/src/data/revenuecat_service.dart';
 import 'package:tabs_lab/src/data/water_strings.dart';
 import 'package:tabs_lab/src/features/tools/blood_pressure_tool_screen.dart';
 import 'package:tabs_lab/src/features/tools/body_info_screen.dart';
-import 'package:tabs_lab/src/features/connections/withings_readings_screen.dart';
 import 'package:tabs_lab/src/features/tools/food_screen.dart';
 import 'package:tabs_lab/src/features/tools/habits_screen.dart';
 import 'package:tabs_lab/src/features/tools/health_coach_screen.dart';
@@ -143,8 +142,6 @@ const List<ToolTile> defaultToolTiles = [
   ToolTile('trends', 'Trends', Icons.trending_up, 'Patterns over time'),
   ToolTile('food', 'Food', Icons.restaurant, 'Sensitivity Checker'),
   ToolTile('research', 'Research', Icons.menu_book, 'Health research library'),
-  ToolTile('connected_data', 'Connected Data', Icons.monitor_heart_outlined,
-      'Readings from connected sources'),
 ];
 
 /// Labs (DRAFT, Dec 2026) — the Labs tile (ACCEPTANCE C1: same tile
@@ -624,7 +621,6 @@ class _ToolsScreenState extends State<ToolsScreen>
       'notes' => const NotesScreen(),
       'project_focus' => const ProjectFocusScreen(),
       'body_info' => const BodyInfoScreen(),
-      'connected_data' => const WithingsReadingsScreen(),
       'tips_and_tricks' => TipsTricksScreen(
           billingService: widget.billingService,
           revenueCatService: widget.revenueCatService,
