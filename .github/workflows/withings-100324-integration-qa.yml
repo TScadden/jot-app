@@ -1,0 +1,41 @@
+name: Withings integration on released 100324 (scratch only)
+on:
+  push:
+    branches: [rusty/withings-100324-integration-qa]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - name: Resolve dependencies
+        working-directory: flutter
+        run: flutter pub get
+      - name: Analyze exact integration
+        working-directory: flutter
+        run: flutter analyze
+      - name: Withings and current Battery regressions
+        working-directory: flutter
+        run: flutter test test/withings_readings_test.dart test/recent_tracker_evidence_test.dart test/tracker_setup_button_test.dart test/key_metrics_offline_test.dart test/tools_r48fix_b_test.dart test/tools_r48b_test.dart test/tools_team_c_test.dart test/ws2_migration_r70_test.dart test/energy_battery_backfill_calibration_test.dart test/energy_battery_store_test.dart test/energy_battery_widget_test.dart test/heart_today_salvage_test.dart
+      - name: Full suite (original fail-closed baseline gate)
+        working-directory: flutter
+        run: |
+          set -u
+          rm -f test-machine.json test-stderr.log test-exit.txt
+          set +e
+          flutter test --machine > test-machine.json 2> test-stderr.log
+          echo $? > test-exit.txt
+          set -e
+          tail -n 30 test-stderr.log || true
+          TEST_EXIT_CODE="$(cat test-exit.txt)" python3 ../.github/scripts/baseline_gate.py test-machine.json
