@@ -64,6 +64,22 @@ extension _HomeDailyScore on _HomeScreenState {
       return;
     }
 
+    // Background capture commits Battery independently of Health History.
+    // Reload that committed state rather than trusting a warmed in-memory blob.
+    try {
+      await batteryStore.adoptCommitted(boundStamp)
+          .timeout(const Duration(seconds: 2));
+    } catch (_) {}
+    if (!mounted || !batteryStore.stampIsCurrent(boundStamp)) return;
+    if (widget.healthHistoryStore == null && widget.energyBatteryStore == null) {
+      final sync = HealthHistorySync.withDeps(
+        store: historyStore, batteryStore: batteryStore,
+      );
+      await sync.recoverTodayBatteryFromSavedHeart()
+          .timeout(const Duration(seconds: 2), onTimeout: () {});
+      if (!mounted || !batteryStore.stampIsCurrent(boundStamp)) return;
+    }
+
     BatteryScoreInputs? scoreInputs;
     if (rows != null) {
       if (historyStore.ownerEmail != null &&
@@ -112,6 +128,7 @@ extension _HomeDailyScore on _HomeScreenState {
     );
     if (mounted && batteryStore.stampIsCurrent(boundStamp)) {
       _update(() => _batteryToday = resolved);
+      _refreshOpenBatteryDetail?.call();
       _scheduleBatteryHistoryRetry();
     }
   }
@@ -318,7 +335,13 @@ extension _HomeDailyScore on _HomeScreenState {
       SlidePageRoute(
         reducedMotion: animationsDisabled(context),
         builder: (_) => StatefulBuilder(
-          builder: (routeContext, updateRoute) => EnergyBatteryScreen(
+          builder: (routeContext, updateRoute) {
+            _refreshOpenBatteryDetail = () {
+              if (!routeContext.mounted || !mounted || widget.email != owner) return;
+              final current = _batteryToday?.breakdownData;
+              if (current != null) updateRoute(() => data = current);
+            };
+            return EnergyBatteryScreen(
             data: data,
             retryingHistory: retrying,
             onRetryHistory: () async {
@@ -350,10 +373,12 @@ extension _HomeDailyScore on _HomeScreenState {
                 );
               }
             },
-          ),
+          );
+          },
         ),
       ),
     );
+    _refreshOpenBatteryDetail = null;
     if (mounted) unawaited(_refreshEnergyBattery());
   }
 

@@ -47,7 +47,7 @@ class BatteryStackState {
 
   const BatteryStackState.preStart() : this._(mode: BatteryStackMode.preStart);
 
-  const BatteryStackState.noData() : this._(mode: BatteryStackMode.noData);
+  const BatteryStackState.noData({String? historyStatus}) : this._(mode: BatteryStackMode.noData, historyStatus: historyStatus);
 
   final BatteryStackMode mode;
   final double? remainingPercent;
@@ -193,7 +193,8 @@ BatteryResolvedToday resolveTodayBattery({
 
   if (!hasWatchData) {
     return BatteryResolvedToday(
-      stackState: const BatteryStackState.noData(),
+      stackState: BatteryStackState.noData(historyStatus:
+          scoreInputs?.rhrBaseline == null ? 'Waiting for resting HR' : 'Waiting for heart rate'),
       breakdownData: BatteryBreakdownData(
         mode: BatteryStackMode.noData,
         zoneMinutesRest: 0,
@@ -201,14 +202,9 @@ BatteryResolvedToday resolveTodayBattery({
         zoneMinutesHigh: 0,
         zoneMinutesPeak: 0,
         canRetryHistory: true,
-        sentence: BatteryBreakdownData.resolveSentence(
-          hold: hold,
-          startPercent: startPercent,
-          scoreValue: scoreValue,
-          euSpent: 0,
-          remainingPercent: startPercent.toDouble(),
-          hasWatchData: false,
-        ),
+        sentence: scoreInputs?.rhrBaseline == null
+            ? 'Battery needs a resting heart-rate baseline from recent history.'
+            : 'Battery has your starting score, but needs usable heart-rate readings from today. Heart may already show readings while Battery is catching up.',
       ),
     );
   }
