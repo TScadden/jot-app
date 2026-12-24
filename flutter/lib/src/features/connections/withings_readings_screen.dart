@@ -457,7 +457,7 @@ class _WithingsReadingsScreenState extends State<WithingsReadingsScreen>
         key: const ValueKey('read_all_withings_measurements'),
         onPressed: _busy ? null : _readAll,
         icon: const Icon(Icons.refresh),
-        label: Text(_busy ? 'Checking…' : 'Read available measurements'),
+        label: Text(_busy ? 'Checking…' : 'Refresh readings'),
       ),
       if (_notice != null) Text(_notice!),
       _metricGroup('Body measurements · Withings', const [
@@ -488,6 +488,9 @@ class _WithingsReadingsScreenState extends State<WithingsReadingsScreen>
   Widget _detailHeader() {
     final result = _result;
     final text = Theme.of(context).textTheme;
+    final observed = result?.readings.expand((r) => [r.value, if (r.second != null) r.second!]).toList() ?? <double>[];
+    final chartMin = observed.isEmpty ? null : observed.reduce((a,b) => a < b ? a : b);
+    final chartMax = observed.isEmpty ? null : observed.reduce((a,b) => a > b ? a : b);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -554,12 +557,23 @@ class _WithingsReadingsScreenState extends State<WithingsReadingsScreen>
                       label: 'Chart of ${result.readings.length} recorded observations, see reading history for exact values.',
                       child: SizedBox(
                         width: double.infinity, height: 130,
-                        child: CustomPaint(painter: _ObservedPoints(
-                          result.readings,
-                          Theme.of(context).colorScheme.primary,
-                          Theme.of(context).colorScheme.tertiary,
-                          Theme.of(context).colorScheme.outlineVariant,
-                        )),
+                        child: Row(children: [
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: Column(mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                Text(chartMax?.toStringAsFixed(2) ?? '', style: text.bodySmall),
+                                Text(chartMin?.toStringAsFixed(2) ?? '', style: text.bodySmall),
+                              ]),
+                          ),
+                          Expanded(child: CustomPaint(painter: _ObservedPoints(
+                            result.readings,
+                            Theme.of(context).colorScheme.primary,
+                            Theme.of(context).colorScheme.tertiary,
+                            Theme.of(context).colorScheme.outlineVariant,
+                          ))),
+                        ]),
                       ),
                     ),
                     Text('${_readingDate(result.readings.last)} – ${_readingDate(result.readings.first)}',
