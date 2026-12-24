@@ -161,6 +161,7 @@ class PushUpViewScreen extends StatefulWidget {
   final PushUpSessionGateway? gateway;
   final PushUpSignalSource Function()? signalSourceFactory;
   final Future<bool> Function(bool on)? keepAwake;
+  final int Function()? clockMs;
 
   const PushUpViewScreen({
     super.key,
@@ -168,6 +169,7 @@ class PushUpViewScreen extends StatefulWidget {
     this.gateway,
     this.signalSourceFactory,
     this.keepAwake,
+    this.clockMs,
   });
 
   @override
@@ -197,6 +199,7 @@ class _PushUpViewScreenState extends State<PushUpViewScreen>
   bool _ownerCheckBusy = false;
   int _ownerCheckTicks = 0;
   int _lastSignalReceivedMs = 0;
+  int get _nowMs => widget.clockMs?.call() ?? DateTime.now().millisecondsSinceEpoch;
   bool _finishing = false;
   bool _allowPop = false;
   String? _saveEntryId;
@@ -373,7 +376,7 @@ class _PushUpViewScreenState extends State<PushUpViewScreen>
         _autoPauseForFace();
         unawaited(_stopSource());
       });
-      _setupEnteredMs = DateTime.now().millisecondsSinceEpoch;
+      _setupEnteredMs = _nowMs;
       _lastSignalReceivedMs = _setupEnteredMs;
       _startTicker();
       if (!mounted) return;
@@ -419,8 +422,11 @@ class _PushUpViewScreenState extends State<PushUpViewScreen>
           unawaited(_verifyOwner().whenComplete(() => _ownerCheckBusy = false));
         }
         if (_phase == _Phase.counting && _mode == PushUpSessionMode.camera &&
-            !_paused && DateTime.now().millisecondsSinceEpoch - _lastSignalReceivedMs >= 1500) {
+            !_paused && _nowMs - _lastSignalReceivedMs >= 1500) {
           _autoPauseForFace();
+          // A silent provider has no frames to establish recovery.
+          // Release it so the explicit Resume path can reconnect.
+          unawaited(_stopSource());
         }
         setState(() {});
       }
@@ -442,20 +448,20 @@ class _PushUpViewScreenState extends State<PushUpViewScreen>
 
   void _onFrame(PushUpFrame frame) {
     if (!mounted || !_cameraActive) return;
-    _lastSignalReceivedMs = DateTime.now().millisecondsSinceEpoch;
+    _lastSignalReceivedMs = _nowMs;
     final scale = frame.faceScale;
     final found = scale != null && scale.isFinite && scale > 0;
     switch (_phase) {
       case _Phase.setup:
         if (found) {
           _counter.observeResting(scale);
-          _lastFaceMs = frame.timestampMs;
+          _lastFaceMs = _nowMs;
         }
         if (found != _faceFoundNow) setState(() => _faceFoundNow = found);
       case _Phase.counting:
         if (_mode != PushUpSessionMode.camera) return;
         if (found != _faceFoundNow) setState(() => _faceFoundNow = found);
-        if (found) _lastFaceMs = frame.timestampMs;
+        if (found) _lastFaceMs = _nowMs;
         if (_paused) return;
         final event = _counter.addSample(found ? scale : null, frame.timestampMs);
         if (event == PushUpEvent.repCounted) {
@@ -483,7 +489,7 @@ class _PushUpViewScreenState extends State<PushUpViewScreen>
   bool get _showCantSee {
     if (_phase != _Phase.setup || _faceFoundNow) return false;
     final since = _lastFaceMs ?? _setupEnteredMs;
-    return DateTime.now().millisecondsSinceEpoch - since > 4000;
+    return _nowMs - since > 4000;
   }
 
   Future<void> _beginSession(PushUpSessionMode mode) async {
@@ -491,7 +497,7 @@ class _PushUpViewScreenState extends State<PushUpViewScreen>
     _mode = mode;
     _paused = false;
     _faceAutoPaused = false;
-    _sessionStartMs = DateTime.now().millisecondsSinceEpoch;
+    _sessionStartMs = _nowMs;
     _lastSignalReceivedMs = _sessionStartMs;
     _stopwatch..reset()..start();
     _startTicker();
@@ -565,7 +571,7 @@ class _PushUpViewScreenState extends State<PushUpViewScreen>
       // Re-acquire a clean arms-extended position before the next rep.
       _counter.requireReleaseBeforeRep();
     }
-    _lastSignalReceivedMs = DateTime.now().millisecondsSinceEpoch;
+    _lastSignalReceivedMs = _nowMs;
     _stopwatch.start();
     setState(() {
       _paused = false;
@@ -655,6 +661,11 @@ class _PushUpViewScreenState extends State<PushUpViewScreen>
 
   Future<void> _discard() async {
     if (_saving) return;
+    if (_phase == _Phase.counting && !_paused) {
+      _stopwatch.stop();
+      _counter.pause();
+      setState(() => _paused = true);
+    }
     if (_adjustedTotal >= 1 || _totalReps >= 1) {
       final confirmed = await showDialog<bool>(
         context: context,
