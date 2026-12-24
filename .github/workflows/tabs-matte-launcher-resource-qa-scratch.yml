@@ -34,6 +34,9 @@ jobs:
           flutter-version: '3.47.7'
           channel: stable
           cache: true
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
       - name: Resolve Flutter SDK and dependencies
         working-directory: flutter
         run: |
@@ -42,7 +45,7 @@ jobs:
           printf 'sdk.dir=%s\nflutter.sdk=%s\n' "$ANDROID_HOME" "$flutter_root" > android/local.properties
       - name: Link actual Lab debug and Prod release resources (no assemble, bundle or signing)
         working-directory: flutter/android
-        run: ./gradlew :app:processLabDebugResources :app:processProdReleaseResources --no-daemon --stacktrace
+        run: gradle :app:processLabDebugResources :app:processProdReleaseResources --no-daemon --stacktrace
       - name: Verify linked manifest and adaptive/legacy resources through AAPT2
         run: |
           set -euo pipefail
