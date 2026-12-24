@@ -949,7 +949,7 @@ class EnergyBatteryStore {
 
   Future<void> _mutate(
     EnergyBatteryStoreStamp stamp,
-    bool Function() change,
+    FutureOr<bool> Function() change,
   ) => _enqueue(
     () => _withLock(_writerLock, () async {
       if (!_accepts(stamp)) return;
@@ -971,7 +971,7 @@ class EnergyBatteryStore {
       final committed = blob?.snapshot;
       _adopt(committed);
       try {
-        if (change()) await _persist(stamp, epoch);
+        if (await change() && _accepts(stamp)) await _persist(stamp, epoch);
       } catch (_) {
         if (_accepts(stamp)) _adopt(committed);
         rethrow;
@@ -1012,7 +1012,7 @@ class EnergyBatteryStore {
     BatteryDaySummary summary, {
     required EnergyBatteryStoreStamp stamp,
     int? spikeCount,
-  }) => _mutate(stamp, () {
+  }) => _mutate(stamp, () async {
     final existing = _days[summary.date];
     if (summary.version != BatteryDaySummary.currentVersion ||
         (existing != null &&
@@ -1025,11 +1025,13 @@ class EnergyBatteryStore {
     final finalized =
         live == null || samples == null || summary.aggregateDerived
         ? summary
-        : summary._withSamples(
-            samples,
+        : await _summarizeSamples(
+            summary, samples,
             math.max(summary.computedAtMs, live.computedAtMs),
           );
-    final feature = _buildFeature(finalized, samples ?? const [], spikeCount);
+    if (!_accepts(stamp)) return false;
+    final feature = await _buildFeature(finalized, samples ?? const [], spikeCount);
+    if (!_accepts(stamp)) return false;
     _live.remove(date);
     _days[date] = finalized;
     _features[date] = feature;
@@ -1065,13 +1067,17 @@ class EnergyBatteryStore {
     required EnergyBatteryStoreStamp stamp,
     bool samplesAreComplete = false,
     int? spikeCount,
-  }) => _mutate(stamp, () {
+  }) => _mutate(stamp, () async {
     if (daySeed.version != BatteryDaySummary.currentVersion) return false;
     final date = daySeed.date;
     final closed = _days[date];
     final previous = closed ?? _live[date];
     final retained = _samples[date];
-    final batch = _mergeSamples(date, samples);
+    final mergeRequest = (date: date, retained: const <HrSample>[], incoming: samples);
+    final batch = _useWorkerIsolates && samples.length >= 4096
+        ? await compute(_mergeSamplesWorker, mergeRequest)
+        : _mergeSamplesWorker(mergeRequest);
+    if (!_accepts(stamp)) return false;
     if (closed != null && batch.isEmpty && !samplesAreComplete) return false;
     if (closed != null && closed.aggregateDerived && batch.isEmpty) {
       return false;
@@ -1083,26 +1089,48 @@ class EnergyBatteryStore {
         !samplesAreComplete) {
       throw StateError('A complete HR series is required to revise $date.');
     }
+    final mergedRequest = (date: date, retained: retained ?? const <HrSample>[], incoming: batch);
     final merged = retained == null || samplesAreComplete
         ? batch
-        : _mergeSamples(date, [...retained, ...batch]);
+        : _useWorkerIsolates && retained.length + batch.length >= 4096
+            ? await compute(_mergeSamplesWorker, mergedRequest)
+            : _mergeSamplesWorker(mergedRequest);
+    if (!_accepts(stamp)) return false;
     final atMs = math.max(previous?.computedAtMs ?? computedAtMs, computedAtMs);
     final base = closed == null || closed.aggregateDerived ? daySeed : closed;
-    final summary = base._withSamples(merged, atMs);
+    final summary = await _summarizeSamples(base, merged, atMs);
+    if (!_accepts(stamp)) return false;
     if (closed == null) {
       _live[date] = summary;
     } else {
-      final feature = _buildFeature(
+      final feature = await _buildFeature(
         summary,
         merged,
         spikeCount ?? _features[date]?.labels.spikeCount,
       );
+      if (!_accepts(stamp)) return false;
       _days[date] = summary;
       _features[date] = feature;
     }
     _samples[date] = merged;
     return true;
   });
+
+  static List<HrSample> _mergeSamplesWorker(({
+    String date, List<HrSample> retained, List<HrSample> incoming,
+  }) input) => _mergeSamples(input.date, [...input.retained, ...input.incoming]);
+
+  Future<BatteryDaySummary> _summarizeSamples(
+      BatteryDaySummary base, List<HrSample> samples, int atMs) async {
+    final request = (base: base, samples: samples, atMs: atMs);
+    return _useWorkerIsolates && samples.length >= 4096
+        ? compute(_summarizeWorker, request)
+        : _summarizeWorker(request);
+  }
+
+  static BatteryDaySummary _summarizeWorker(({
+    BatteryDaySummary base, List<HrSample> samples, int atMs,
+  }) input) => input.base._withSamples(input.samples, input.atMs);
 
   static List<HrSample> _mergeSamples(String date, Iterable<HrSample> samples) {
     final start = DateTime.parse(date);
@@ -1121,23 +1149,23 @@ class EnergyBatteryStore {
     ];
   }
 
-  BatteryFeatureDay _buildFeature(
+  Future<BatteryFeatureDay> _buildFeature(
     BatteryDaySummary summary,
     List<HrSample> samples,
     int? spikeCount,
-  ) {
+  ) async {
     final oldLabels = _features[summary.date]?.labels;
     final next = batteryDateKey(
       batteryCalendarDate(summary.date).add(const Duration(days: 1)),
     );
     final nextDay = _days[next] ?? _live[next];
-    return buildBatteryFeatureDay(
+    final request = (
       summary: summary,
       samples: samples,
       previousRowsByDate: _features.map(
         (date, day) => MapEntry(date, day.rows),
       ),
-      scoresByDate: {
+      scoresByDate: <String, BatteryScore>{
         if (oldLabels?.nextDayLegsPresent case final legs?)
           next: (scoreValue: oldLabels?.nextDayScoreValue, legsPresent: legs)
         else if (nextDay != null)
@@ -1148,7 +1176,20 @@ class EnergyBatteryStore {
       },
       spikeCount: spikeCount,
     );
+    return _useWorkerIsolates && (samples.length >= 4096 || _features.length >= 7)
+        ? compute(_buildFeatureWorker, request)
+        : _buildFeatureWorker(request);
   }
+
+  static BatteryFeatureDay _buildFeatureWorker(({
+    BatteryDaySummary summary, List<HrSample> samples,
+    Map<String, List<BatteryMinuteRow>> previousRowsByDate,
+    Map<String, BatteryScore> scoresByDate, int? spikeCount,
+  }) request) => buildBatteryFeatureDay(
+    summary: request.summary, samples: request.samples,
+    previousRowsByDate: request.previousRowsByDate,
+    scoresByDate: request.scoresByDate, spikeCount: request.spikeCount,
+  );
 
   Future<void> recordMorningScore(
     String date,
