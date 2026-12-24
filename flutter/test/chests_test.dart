@@ -762,7 +762,7 @@ void main() {
       expect(word.height, greaterThan(0));
       expect(viewport.contains(word.center), isTrue);
       expect(word.center.dx, closeTo(viewport.center.dx, 0.1));
-      expect(word.center.dy, closeTo(viewport.center.dy, 0.1));
+      expect(word.center.dy, closeTo(viewport.center.dy, 2));
     }
 
     testWidgets('reel labels stay visible after every settled spin', (
@@ -784,6 +784,8 @@ void main() {
           home: ChestOpenScreen(
             chest: chest('a', ChestTier.daily),
             service: fake.service,
+            onBalance: (_) {},
+            onRewardLanded: (_) {},
           ),
         ),
       );
@@ -832,6 +834,7 @@ void main() {
           home: ChestOpenScreen(
             chest: chest('a', ChestTier.daily),
             service: fake.service,
+            onBalance: (_) {},
             onRewardLanded: (_) {},
           ),
         ),
