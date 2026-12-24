@@ -132,6 +132,12 @@ void main() {
   final readButton = find.byKey(const ValueKey('read_withings_measurement'));
 
   Future<void> read(WidgetTester tester) async {
+    final weight = find.byKey(const ValueKey('withings_card_weight'));
+    if (weight.evaluate().isNotEmpty) {
+      await tester.ensureVisible(weight);
+      await tester.tap(weight);
+      await tester.pumpAndSettle();
+    }
     await tester.ensureVisible(readButton);
     await tester.tap(readButton);
     await tester.pumpAndSettle();
@@ -145,13 +151,18 @@ void main() {
         ]));
     await open(tester, FakeSessions());
     expect(calls, isEmpty);
-    expect(find.textContaining('Skeletal muscle mass'), findsWidgets);
+    await tester.scrollUntilVisible(find.text('Skeletal muscle mass'), 250);
     expect(find.textContaining('Not available through Health Connect'), findsOneWidget);
+    await tester.scrollUntilVisible(find.byKey(const ValueKey('withings_card_weight')), -250);
     await read(tester);
     expect(find.text('2 readings from Withings'), findsOneWidget);
     expect(find.text('61.50 kg'), findsWidgets);
     await tester.scrollUntilVisible(find.text('60.25 kg'), 250);
     expect(find.text('60.25 kg'), findsOneWidget);
+    expect(find.text('Observed readings'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('withings_card_weight')), findsOneWidget);
   });
 
   testWidgets('grouped latest readings only use confirmed selected source',
@@ -188,6 +199,10 @@ void main() {
     handler((_) => completer.future);
     final sessions = FakeSessions();
     await open(tester, sessions);
+    final weight = find.byKey(const ValueKey('withings_card_weight'));
+    await tester.ensureVisible(weight);
+    await tester.tap(weight);
+    await tester.pumpAndSettle();
     await tester.ensureVisible(readButton);
     await tester.tap(readButton);
     await tester.pumpAndSettle();
@@ -207,10 +222,9 @@ void main() {
         ? {'status': 'permission'}
         : <String>[]);
     await open(tester, FakeSessions());
-    await tester.ensureVisible(find.byKey(const ValueKey('withings_metric')));
-    await tester.tap(find.byKey(const ValueKey('withings_metric')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Bone mass').last);
+    final bone = find.byKey(const ValueKey('withings_card_boneMass'));
+    await tester.scrollUntilVisible(bone, 200);
+    await tester.tap(bone);
     await tester.pumpAndSettle();
     await read(tester);
     final grant = find.byKey(const ValueKey('withings_optional_permission'));
