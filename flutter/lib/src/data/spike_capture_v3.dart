@@ -32,7 +32,7 @@ class SpikeCaptureZoneDay {
 
   static SpikeCaptureZoneDay? forDate(DateTime civilDay, String zoneId) {
     if (zoneId.isEmpty || zoneId.length > 80 ||
-        zoneId.runes.any((c) => c <= 31)) return null;
+        zoneId.runes.any((c) => c <= 31)) { return null; }
     try {
       if (!_zonesReady) {
         tzdata.initializeTimeZones();
@@ -44,7 +44,7 @@ class SpikeCaptureZoneDay {
       if (start.year != civilDay.year || start.month != civilDay.month ||
           start.day != civilDay.day || end.millisecondsSinceEpoch <= start.millisecondsSinceEpoch ||
           start.millisecondsSinceEpoch % _minuteMs != 0 ||
-          end.millisecondsSinceEpoch % _minuteMs != 0) return null;
+          end.millisecondsSinceEpoch % _minuteMs != 0) { return null; }
       final offset = start.timeZoneOffset.inMinutes;
       if (offset < -720 || offset > 840) return null;
       return SpikeCaptureZoneDay._(
@@ -155,11 +155,11 @@ class SpikeCaptureV3 {
     if (vid is! int || vid < 1 || vid > _maxSafeInt ||
         count is! int || count < 0 || count > 1000 ||
         cutoff is! int || cov is! int || cov <= 0 ||
-        zone is! String || offset is! int) return null;
+        zone is! String || offset is! int) { return null; }
     final day=SpikeCaptureZoneDay.parse(date,zone);
     if (day==null || offset!=day.offsetMinutes ||
         cutoff < day.startMs || cutoff >= day.endMs ||
-        cov > (cutoff-day.startMs)~/_minuteMs) return null;
+        cov > (cutoff-day.startMs)~/_minuteMs) { return null; }
     List<int>? bins(Object? v) => v is List && v.length == 24 &&
         v.every((e)=>e is int && e>=0)
         ? List<int>.unmodifiable(v.cast<int>()) : null;
@@ -189,7 +189,7 @@ class SpikeCaptureV3 {
     final over100=raw['minutesOver100'],over120=raw['minutesOver120'];
     bool goodMinutes(Object? n)=>n==null || (n is int && n>=0 && n<=cov);
     if (!goodMinutes(over100) || !goodMinutes(over120) ||
-        (over100 is int && over120 is int && over120>over100)) return null;
+        (over100 is int && over120 is int && over120>over100)) { return null; }
     final top=raw['topEvents'];
     if (top is! List || top.length!=(count<5?count:5)) return null;
     final events=<Map<String,int>>[];
@@ -197,14 +197,14 @@ class SpikeCaptureV3 {
       if(e is! Map) return null;
       final t=e['start_ms'], p=e['peak_bpm'], d=e['duration_minutes'];
       if(t is! int || !inDay(t) || p is! int || p<100 || p>dailyPeak ||
-          d is! int || d<1 || d>1440) return null;
+          d is! int || d<1 || d>1440) { return null; }
       events.add(Map.unmodifiable({'start_ms':t,'peak_bpm':p,'duration_minutes':d}));
     }
     if (count>0 && events.first['peak_bpm']!=dailyPeak) return null;
     for(var i=1;i<events.length;i++) {
       final prev=events[i-1], cur=events[i];
       if(cur['peak_bpm']!>prev['peak_bpm']! ||
-          (cur['peak_bpm']==prev['peak_bpm'] && cur['start_ms']!<=prev['start_ms']!)) return null;
+          (cur['peak_bpm']==prev['peak_bpm'] && cur['start_ms']!<=prev['start_ms']!)) { return null; }
     }
     return SpikeCaptureV3._(date,Map.unmodifiable({
       'version':vid,'spikeCount':count,'peakBpm':peak,'peakAtMs':peakAt,
@@ -233,7 +233,7 @@ SpikeCaptureV3? deriveSpikeCaptureV3({
   final usable=samples.where((s)=>s.bpm>0).toList()
     ..sort((a,b)=>a.timeMs.compareTo(b.timeMs));
   if (usable.isEmpty || usable.any((s)=>s.timeMs<day.startMs ||
-      s.timeMs>=day.endMs || s.timeMs>finishedAtMs || s.bpm>250)) return null;
+      s.timeMs>=day.endMs || s.timeMs>finishedAtMs || s.bpm>250)) { return null; }
   final cutoff=usable.last.timeMs;
   final minutes = <int>{};
   for(final sample in usable) {
@@ -301,7 +301,7 @@ class SpikeCaptureFloor {
     final v=raw['version'],c=raw['cutoffMs'],m=raw['coverageMinutes'];
     if(v is! int || v<1 || v>_maxSafeInt ||
         c is! int || c<946684800000 || c>4102444800000 ||
-        m is! int || m<0 || m>1500) return null;
+        m is! int || m<0 || m>1500) { return null; }
     return SpikeCaptureFloor(v,c,m);
   }
   bool dominates(SpikeCaptureFloor other) => cutoffMs>=other.cutoffMs &&
@@ -326,7 +326,7 @@ class SpikeCaptureAck {
 Map<String,SpikeCaptureAck>? parseSpikeCaptureAcknowledgements(
     Object? raw, List<SpikeCaptureV3> sent, Set<String> legacyDays) {
   if(raw is! Map || raw['spikeCaptures'] is! List ||
-      raw['synced'] is! int || sent.isEmpty) return null;
+      raw['synced'] is! int || sent.isEmpty) { return null; }
   final expected={for(final capture in sent) capture.date:capture};
   if(expected.length!=sent.length || !expected.keys.toSet().containsAll(legacyDays)) return null;
   final receipts=raw['spikeCaptures'] as List;
