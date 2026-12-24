@@ -377,8 +377,9 @@ void main() {
     Future<EnergyBatteryStore> makeBatteryStore({
       required String today,
       int calibrationDays = CALIBRATION_VALID_DAYS,
+      Map<String, String>? sharedDisk,
     }) async {
-      final disk = <String, String>{};
+      final disk = sharedDisk ?? <String, String>{};
       final store = EnergyBatteryStore.testInstance();
       store.debugSetStore(
         read: (key) async => disk[key],
@@ -870,6 +871,69 @@ void main() {
 
         await openBreakdownFromHome(tester);
         expectNoPreStartFigures();
+      },
+    );
+
+    testWidgets(
+      'Home and open Battery detail adopt a same-owner background HR commit on resume',
+      (tester) async {
+        final today = historyDateStr(DateTime.now());
+        final disk = <String, String>{};
+        final battery = await makeBatteryStore(today: today, sharedDisk: disk);
+        final history = await makeHistoryStore(
+          today: today,
+          todayRow: DailyBiometrics(date: today, sleepMinutes: 480,
+            hrvRmssdMs: 50, restingHrBpm: 62),
+          landedScore: 85, landedSleep: 100, landedHrv: 70, landedRhr: 70,
+        );
+        await pumpHome(tester, historyStore: history, batteryStore: battery);
+        expect(find.text('Waiting for heart rate'), findsOneWidget);
+        expect(_homeBatteryPercent(), findsNothing);
+        await openBreakdownFromHome(tester);
+        expect(tester.widget<EnergyBatteryScreen>(_screen).data.mode,
+            BatteryStackMode.noData);
+
+        // A separate warmed store instance simulates the WorkManager isolate.
+        final background = EnergyBatteryStore.testInstance();
+        background.debugSetStore(
+          read: (key) async => disk[key],
+          write: (key, value) async => disk[key] = value,
+          delete: (key) async => disk.remove(key),
+        );
+        await background.warmFromDisk(currentEmail: owner);
+        final day = DateTime.parse(today);
+        final from = day.add(const Duration(hours: 8)).millisecondsSinceEpoch;
+        await background.writeSamples(
+          daySeed: BatteryDaySummary(
+            date: today, rhrBaselineUsed: 62, tHigh: 92, tPeak: 112,
+            b0InForce: 50, startPercent: 85, hold: BatteryHold.none,
+            scoreValue: 85, legsPresent: 3, startTimestampMs: from,
+            euSpent: 0, zoneMinutesRest: 0, zoneMinutesSteady: 0,
+            zoneMinutesHigh: 0, zoneMinutesPeak: 0, endRemainingPercent: null,
+            crashFlag: false, calibrationValidFlag: false, computedAtMs: from,
+          ),
+          samples: [
+            for (var m = 0; m <= 20; m++)
+              HrSample(timeMs: from + m * 60000, bpm: 80),
+          ],
+          computedAtMs: from + 20 * 60000, stamp: background.ownerStamp,
+        );
+        expect(battery.peekDay(today), isNull,
+            reason: 'Warm foreground store has not adopted the background commit.');
+        final home = tester.state(find.byType(HomeScreen, skipOffstage: false))
+            as WidgetsBindingObserver;
+        home.didChangeAppLifecycleState(AppLifecycleState.resumed);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(tester.widget<EnergyBatteryScreen>(_screen).data.mode,
+            BatteryStackMode.active);
+        expect(tester.widget<EnergyBatteryScreen>(_screen).data.remainingPercent,
+            isNotNull);
+        await tester.pageBack();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(_homeBatteryPercent(), findsOneWidget);
+        expect(tester.takeException(), isNull);
       },
     );
 
