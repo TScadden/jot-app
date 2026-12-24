@@ -70,6 +70,12 @@ class OnboardingStore {
   static const flow3NotifPromptShownKey =
       'onboarding_flow3_notif_prompt_shown';
 
+  /// First-run walkthrough (Dec 24, 2026) — set once the spotlight
+  /// tour over Home has been shown, whether it was finished or
+  /// skipped. Like the notification card, it rides the flow3 flag,
+  /// so users from older flows never see the tour.
+  static const walkthroughShownKey = 'onboarding_walkthrough_shown';
+
   /// Onboarding reorder (Nov 27, 2026) — pre-account phase keys.
   /// Device-scoped (never owner-stamped until registration carries
   /// the answers forward): the user walks consent → profile →
@@ -252,6 +258,11 @@ class OnboardingStore {
     } catch (_) {}
   }
 
+  Future<bool> getWalkthroughShown() =>
+      _readBool(walkthroughShownKey, false);
+  Future<void> setWalkthroughShown(bool v) =>
+      _writeBool(walkthroughShownKey, v);
+
   Future<bool> getFlow3NotifPromptShown() =>
       _readBool(flow3NotifPromptShownKey, false);
   Future<void> setFlow3NotifPromptShown(bool v) =>
@@ -270,6 +281,7 @@ class OnboardingStore {
       stepMarkerKey,
       flow3CompletedKey,
       flow3NotifPromptShownKey,
+      walkthroughShownKey,
       preAccountInProgressKey,
       preAccountLastActivityKey,
     ]) {
@@ -359,6 +371,7 @@ class OnboardingStore {
       stepMarkerKey,
       flow3CompletedKey,
       flow3NotifPromptShownKey,
+      walkthroughShownKey,
       preAccountInProgressKey,
       preAccountLastActivityKey,
     ]) {

@@ -47,7 +47,9 @@ extension _HomeLayout on _HomeScreenState {
               // is due, the 1–5 strip takes the bar's place until
               // it is answered (founder ruling). The vitals moved
               // to the rings in the body.
-              Padding(
+              WalkthroughAnchor(
+                spot: WalkthroughSpot.feeling,
+                child: Padding(
                 key: const ValueKey('home_header_center'),
                 padding: const EdgeInsets.symmetric(horizontal: 62),
                 // Answering drops the chips out of the header,
@@ -59,6 +61,7 @@ extension _HomeLayout on _HomeScreenState {
                     onTap: () => unawaited(_openCoach()),
                   ),
                 ),
+                ),
               ),
               Row(
                 children: [
@@ -69,7 +72,9 @@ extension _HomeLayout on _HomeScreenState {
                         // Vera F3: the keyed InkWell covers the
                         // full 48x48 hit slot, with the 40dp
                         // circle centered in it.
-                        builder: (drawerContext) => SizedBox(
+                        builder: (drawerContext) => WalkthroughAnchor(
+                          spot: WalkthroughSpot.menu,
+                          child: SizedBox(
                           width: 48,
                           height: 48,
                           child: Semantics(
@@ -140,6 +145,7 @@ extension _HomeLayout on _HomeScreenState {
                               ),
                             ),
                           ),
+                        ),
                         ),
                       ),
                     ),
@@ -219,7 +225,9 @@ extension _HomeLayout on _HomeScreenState {
           const SizedBox(height: 18),
           StaggeredEntrance(
             index: 0,
-            child: HomeVitalsRings(
+            child: WalkthroughAnchor(
+              spot: WalkthroughSpot.rings,
+              child: HomeVitalsRings(
               key: ValueKey(widget.email?.trim().toLowerCase()),
               readTodayHealth: exactHealth
                   ? (metric, date) => _healthRepo.hc.readHomeHealthValue(
@@ -243,6 +251,7 @@ extension _HomeLayout on _HomeScreenState {
               loadData: (metric) => _healthRepo.loadSnapshot(metric),
               localData: (metric) =>
                   _healthRepo.peekLocalSnapshot(metric, owner: widget.email),
+            ),
             ),
           ),
           // Health Connect banner directly UNDER the band.
@@ -361,7 +370,9 @@ extension _HomeLayout on _HomeScreenState {
                         child: ConstrainedBox(
                           constraints:
                               const BoxConstraints(minHeight: 142),
-                          child: TodaySummaryCard(
+                          child: WalkthroughAnchor(
+                            spot: WalkthroughSpot.dailyScore,
+                            child: TodaySummaryCard(
                           margin: EdgeInsets.zero,
                           headerTrailingReserve: 44,
                           headerTrailingTop: 44,
@@ -378,6 +389,7 @@ extension _HomeLayout on _HomeScreenState {
                           checkInAnnouncement: _checkInAnnouncement,
                         ),
                         ),
+                        ),
                       ),
                       Positioned(
                         top: 0,
@@ -388,7 +400,9 @@ extension _HomeLayout on _HomeScreenState {
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
                             Expanded(
-                              child: HomeMiniTile(
+                              child: WalkthroughAnchor(
+                                spot: WalkthroughSpot.logs,
+                                child: HomeMiniTile(
                                 key: const ValueKey('home_logs_tile'),
                                 icon: Icon(Icons.assignment_rounded,
                                     size: 22,
@@ -402,6 +416,7 @@ extension _HomeLayout on _HomeScreenState {
                                     ? 'Logs, ${_vitals!.logCountToday} entries today. Open log history'
                                     : 'Log count unavailable. Open log history',
                                 onTap: () => unawaited(_openLogHistory()),
+                              ),
                               ),
                             ),
                             const SizedBox(height: 10),
