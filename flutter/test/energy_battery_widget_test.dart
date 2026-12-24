@@ -650,6 +650,44 @@ void main() {
     );
 
     testWidgets(
+      'Battery with a landed starting score still retries missing activity',
+      (tester) async {
+        final today = historyDateStr(DateTime.now());
+        final batteryStore = await makeBatteryStore(today: today);
+        final historyStore = await makeHistoryStore(
+          today: today,
+          todayRow: DailyBiometrics(date: today, sleepMinutes: 480,
+            hrvRmssdMs: 50, restingHrBpm: 62),
+          landedScore: 58, landedSleep: 90, landedHrv: 50, landedRhr: 40,
+        );
+        var retries = 0;
+        await pumpHome(
+          tester,
+          historyStore: historyStore,
+          batteryStore: batteryStore,
+          healthConnectService: _BatteryRetryHealthConnect(),
+          snapshotCapture: ({bool force = false}) async {
+            if (!force) return false;
+            retries++;
+            return true;
+          },
+        );
+        expect(_homeBatteryPercent(), findsOneWidget);
+        await openBreakdownFromHome(tester);
+        final data = tester.widget<EnergyBatteryScreen>(_screen).data;
+        expect(data.startPercent, isNotNull);
+        expect(data.activityPending, isTrue);
+        expect(data.canRetryHistory, isTrue);
+        expect(retries, 0);
+        await tester.pump(const Duration(seconds: 76));
+        await tester.pump();
+        expect(retries, 1);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
       'Battery retries pending history in Home and stops on a completed check',
       (tester) async {
         final today = historyDateStr(DateTime.now());
@@ -930,7 +968,8 @@ void main() {
         await openBreakdownFromHome(tester);
         expect(tester.widget<EnergyBatteryScreen>(_screen).data.mode,
             BatteryStackMode.active);
-        expect(tester.widget<EnergyBatteryScreen>(_screen).data.spentPercent, 0.0);
+        expect(tester.widget<EnergyBatteryScreen>(_screen).data.spentPercent, isNull);
+        expect(tester.widget<EnergyBatteryScreen>(_screen).data.canRetryHistory, isTrue);
 
         // A separate warmed store instance simulates the WorkManager isolate.
         final background = EnergyBatteryStore.testInstance();
@@ -1068,7 +1107,13 @@ void main() {
         expect(data.mode, BatteryStackMode.active);
         expect(data.startPercent, isNotNull);
         expect(data.remainingPercent, data.startPercent!.toDouble());
-        expect(data.spentPercent, 0.0);
+        expect(data.spentPercent, isNull);
+        expect(data.pace, isNull);
+        expect(data.activityPending, isTrue);
+        expect(data.canRetryHistory, isTrue);
+        expect(_inside(_screen, find.text('Retry history sync')), findsOneWidget);
+        expect(_inside(_screen, find.text('Behind')), findsNothing);
+        expect(_inside(_screen, find.text('0m')), findsNothing);
         expect(
           _inside(_screen, find.text('Over', findRichText: true)),
           findsNothing,
