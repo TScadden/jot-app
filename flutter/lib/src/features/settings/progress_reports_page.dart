@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:tabs_lab/src/theme/micro_interactions.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:printing/printing.dart';
 
@@ -1378,20 +1379,15 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
             Expanded(
               child: SizedBox(
                 height: 44,
-                child: OutlinedButton(
+                // Progress and the tick land inside the button the
+                // user pressed (micro_interactions.dart).
+                child: ProgressInPlaceButton(
                   key: const Key('progress_featured_export'),
+                  label: 'Export PDF',
+                  doneLabel: 'Exported',
+                  color: NotelColors.primary,
                   onPressed:
                       _latestPdfPath == null ? null : _exportLatestPdf,
-                  style: OutlinedButton.styleFrom(
-                    side: const BorderSide(color: NotelColors.primary),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12)),
-                  ),
-                  child: const Text('Export PDF',
-                      style: TextStyle(
-                          color: NotelColors.primary,
-                          fontSize: 13,
-                          fontWeight: FontWeight.bold)),
                 ),
               ),
             ),
@@ -1499,6 +1495,9 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
             duration: kAppSnackBarDuration,
             content: Text('Could not open this report.')));
       }
+      // Rethrown so the Export button stays on its resting label: a
+      // failed export must not show the "Exported" tick.
+      rethrow;
     }
   }
 

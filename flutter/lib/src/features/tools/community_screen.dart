@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:tabs_lab/src/theme/micro_interactions.dart';
 import 'package:tabs_lab/src/data/friend_notification_surfacer.dart';
 import 'package:tabs_lab/src/data/gem_service.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
@@ -422,29 +423,13 @@ class _CommunityToolScreenState extends State<CommunityToolScreen> {
               color: NotelColors.textPrimary),
         ),
         actions: [
-          Stack(
-            alignment: Alignment.center,
-            children: [
-              IconButton(
-                icon: const Icon(Icons.notifications,
-                    color: NotelColors.primary,
-                    semanticLabel: 'Notifications'),
-                onPressed: _loading ? null : _openNotifications,
-              ),
-              if (_hasUnread)
-                const Positioned(
-                  top: 10,
-                  right: 10,
-                  child: SizedBox(
-                    width: 8,
-                    height: 8,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                          color: Colors.red, shape: BoxShape.circle),
-                    ),
-                  ),
-                ),
-            ],
+          // The bell rocks once when unread arrives and drops its dot
+          // in after (micro_interactions.dart).
+          AttentionBell(
+            hasUnread: _hasUnread,
+            color: NotelColors.primary,
+            dotColor: Colors.red,
+            onPressed: _loading ? null : _openNotifications,
           ),
         ],
         bottom: PreferredSize(

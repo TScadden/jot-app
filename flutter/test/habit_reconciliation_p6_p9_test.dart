@@ -365,7 +365,7 @@ Map<String, bool> _cards(WidgetTester t) {
                 v.onLongPress != null &&
                 v.onTap != null))
         .first;
-    final done = find.descendant(of: card, matching: find.text('\u2713 Done'));
+    final done = find.descendant(of: card, matching: find.text('Done'));
     final open = find.descendant(of: card, matching: find.text('Check in'));
     expect(done.evaluate().length + open.evaluate().length, 1);
     expect(result.containsKey(id), isFalse);

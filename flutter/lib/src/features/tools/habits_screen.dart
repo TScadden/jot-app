@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:tabs_lab/src/theme/micro_interactions.dart';
 import 'package:tabs_lab/src/data/habit_color.dart';
 import 'package:tabs_lab/src/data/habit_time.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
@@ -2233,13 +2234,24 @@ class _HabitsScreenState extends State<HabitsScreen> {
           width: double.infinity,
           padding: const EdgeInsets.symmetric(vertical: 9),
           alignment: Alignment.center,
-          child: Text(
-            checked ? '✓ Done' : 'Check in',
-            style: const TextStyle(
-              color: ink,
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-            ),
+          // The tick overshoots and clicks into place instead of
+          // appearing with the fill (micro_interactions.dart); the
+          // label still reads "✓ Done" to screen readers through the
+          // tick's own semantics.
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              PopCheck(checked: checked, color: ink, size: 14),
+              if (checked) const SizedBox(width: 3),
+              Text(
+                checked ? 'Done' : 'Check in',
+                style: const TextStyle(
+                  color: ink,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
           ),
         ),
       ),
