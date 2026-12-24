@@ -1,0 +1,41 @@
+name: HR spike parity on released 100325 (scratch)
+on:
+  push:
+    branches: [rusty/spike-parity-100325-qa]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - name: Resolve dependencies
+        working-directory: flutter
+        run: flutter pub get
+      - name: Analyze
+        working-directory: flutter
+        run: flutter analyze
+      - name: Focused real UI and local sync/watch regressions
+        working-directory: flutter
+        run: flutter test test/heart_r25_test.dart test/spike_pdf_r67_test.dart test/heart_store_first_test.dart test/heart_fix_f1_f5_test.dart test/heart_history_cache_test.dart test/health_data_test.dart test/hr_spike_summary_test.dart test/wear_companion_sync_test.dart test/watch_sync_post_test.dart test/watch_spikes_fast_test.dart test/spike_input_send_test.dart test/watch_refresh_test.dart
+      - name: Full suite (unchanged baseline gate)
+        working-directory: flutter
+        run: |
+          set -u
+          rm -f test-machine.json test-stderr.log test-exit.txt
+          set +e
+          flutter test --machine > test-machine.json 2> test-stderr.log
+          echo $? > test-exit.txt
+          set -e
+          tail -n 30 test-stderr.log || true
+          TEST_EXIT_CODE="$(cat test-exit.txt)" python3 ../.github/scripts/baseline_gate.py test-machine.json
