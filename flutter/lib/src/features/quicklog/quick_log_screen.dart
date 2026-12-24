@@ -13,6 +13,7 @@ import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/uuid_v4.dart';
 import 'package:tabs_lab/src/data/voice_input.dart';
+import 'package:tabs_lab/src/features/quicklog/voice_speak_screen.dart';
 import 'package:tabs_lab/src/data/weather_api.dart';
 import 'package:tabs_lab/src/features/quicklog/history_screen.dart';
 import 'package:tabs_lab/src/features/tools/body_workout.dart'
@@ -140,7 +141,9 @@ class QuickLogTabDraft extends ChangeNotifier {
 class QuickLogScreen extends StatefulWidget {
   final TabsBackend? backend;
   final WeatherApiClient? weatherApi;
-  final VoiceInput? voiceInput;
+  /// Dec 2026: the mic opens the speak screen, so what a test injects
+  /// is the listening session, not the one-shot recognizer.
+  final VoiceSession? voiceSession;
   final LogEntryOutbox? outbox;
   final QuickLogTabDraft? tabDraft;
 
@@ -153,7 +156,7 @@ class QuickLogScreen extends StatefulWidget {
     super.key,
     this.backend,
     this.weatherApi,
-    this.voiceInput,
+    this.voiceSession,
     this.outbox,
     this.tabDraft,
     this.reentry,
@@ -165,7 +168,6 @@ class QuickLogScreen extends StatefulWidget {
 
 class _QuickLogScreenState extends State<QuickLogScreen> {
   TabsBackend get _backend => widget.backend ?? TabsBackend();
-  VoiceInput get _voice => widget.voiceInput ?? VoiceInput();
   LogEntryOutbox get _outbox => widget.outbox ?? LogEntryOutbox.instance;
 
   /// Round 19c: no blocking `_loading` flag exists anymore. The first
@@ -1143,20 +1145,34 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
   /// as typed text). Errors surface their `[CODE]` visibly (team rule:
   /// no silent channel failures).
   Future<void> _mic() async {
-    try {
-      final text = await _voice.startVoiceInput();
-      if (!mounted) return;
-      // Analytics (Nov 28, 2026): dictation delivered text — this
-      // log session's method is voice.
-      _usedVoice = true;
-      _trackQuickLogStarted(AnalyticsQuickLogMethod.voice);
-      final current = _manualController.text.trim();
-      _manualController.text = current.isEmpty ? text : '$current $text';
-    } on VoiceInputException catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(duration: kAppSnackBarDuration, content: Text(e.message)));
+    // Dec 2026: the mic opens the Tabs speak screen, which listens with
+    // the recognizer headless and sorts what was said. It saves nothing
+    // — it hands back the entry, and the user still taps Log, so the
+    // data path is the typed one.
+    final parse = await Navigator.of(context).push<VoiceLogParse>(
+      MaterialPageRoute(
+        builder: (_) => VoiceSpeakScreen(
+          categories: {for (final c in _categories) c.id: c.name},
+          backend: widget.backend,
+          session: widget.voiceSession,
+        ),
+        fullscreenDialog: true,
+      ),
+    );
+    if (!mounted || parse == null) return;
+    // Analytics (Nov 28, 2026): dictation delivered text — this
+    // log session's method is voice.
+    _usedVoice = true;
+    _trackQuickLogStarted(AnalyticsQuickLogMethod.voice);
+    final matched = parse.categoryId == null
+        ? null
+        : _categories.where((c) => c.id == parse.categoryId).firstOrNull;
+    if (matched != null && matched.id != _selectedCategory?.id) {
+      _selectCategory(matched);
     }
+    final current = _manualController.text.trim();
+    _manualController.text =
+        current.isEmpty ? parse.text : '$current ${parse.text}';
   }
 
   // ── Categories: add / delete ──────────────────────────────────────
