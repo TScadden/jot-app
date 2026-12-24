@@ -1,0 +1,30 @@
+name: Connected Data native QA (scratch only)
+on:
+  push:
+    branches: [rusty/connected-data-native-qa]
+permissions:
+  contents: read
+jobs:
+  compile-lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - name: Resolve dependencies
+        working-directory: flutter
+        run: flutter pub get
+      - name: Focused synthetic Flutter tests
+        working-directory: flutter
+        run: flutter test test/withings_readings_test.dart test/recent_tracker_evidence_test.dart test/tracker_setup_button_test.dart
+      - name: Compile Lab debug APK (no upload or release)
+        working-directory: flutter
+        run: flutter build apk --debug --flavor lab
