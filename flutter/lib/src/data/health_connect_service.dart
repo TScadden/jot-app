@@ -917,7 +917,7 @@ class HealthConnectService {
   Future<RecentTrackerEvidence> readRecentTrackerEvidence(
     String sourceKey,
   ) async {
-    if (!const {'phone', 'oura', 'googleHealth', 'garmin', 'galaxy'}
+    if (!const {'phone', 'oura', 'googleHealth', 'garmin', 'galaxy', 'withings'}
         .contains(sourceKey)) {
       return RecentTrackerEvidence.unverified;
     }
