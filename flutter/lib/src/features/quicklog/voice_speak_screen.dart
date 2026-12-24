@@ -20,10 +20,25 @@ import 'package:tabs_lab/src/theme/notel_colors.dart';
 ///  * [VoiceSpeakPhase.sorted] — the server has turned the transcript into
 ///    a log entry, shown for the user to confirm or edit.
 ///
-/// Pops a [VoiceLogParse] when the user confirms, or null if they back
-/// out. Nothing is saved here: the caller owns the save, so the speak
-/// screen can never write an entry the user did not confirm.
+/// Pops a [VoiceSpeakOutcome] when the user is done with it, or null if
+/// they back out with nothing said. Nothing is saved here: the caller
+/// owns the save, so the speak screen can never write an entry the user
+/// did not confirm.
 enum VoiceSpeakPhase { listening, paused, sorting, sorted }
+
+/// What the speak screen hands back, and what the user meant by it.
+///
+/// [confirmed] is the difference between "Add to log", which is the
+/// user saying save this, and "Edit" or the keyboard button, which is
+/// them asking to go on working on the words by hand. Quick Log saves
+/// only the first (Dec 24, 2026 — Tyson: Add to log should log it).
+@immutable
+class VoiceSpeakOutcome {
+  const VoiceSpeakOutcome({required this.parse, required this.confirmed});
+
+  final VoiceLogParse parse;
+  final bool confirmed;
+}
 
 class VoiceSpeakScreen extends StatefulWidget {
   const VoiceSpeakScreen({
@@ -212,7 +227,8 @@ class _VoiceSpeakScreenState extends State<VoiceSpeakScreen>
   void _confirm() {
     final parse = _parse;
     if (parse == null) return;
-    Navigator.of(context).pop(parse);
+    Navigator.of(context)
+        .pop(VoiceSpeakOutcome(parse: parse, confirmed: true));
   }
 
   /// "Type it instead" and the × both leave with nothing saved — but the
@@ -221,7 +237,14 @@ class _VoiceSpeakScreenState extends State<VoiceSpeakScreen>
   void _handOverToKeyboard() {
     final transcript = _transcript.trim();
     Navigator.of(context).pop(
-      transcript.isEmpty ? null : VoiceLogParse(text: transcript),
+      transcript.isEmpty
+          ? null
+          : VoiceSpeakOutcome(
+              // Hand over what was sorted if there is any, so a tap on
+              // Edit does not throw away the tidied text.
+              parse: _parse ?? VoiceLogParse(text: transcript),
+              confirmed: false,
+            ),
     );
   }
 

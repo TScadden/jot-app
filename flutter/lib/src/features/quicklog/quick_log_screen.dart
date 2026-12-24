@@ -1146,10 +1146,8 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
   /// no silent channel failures).
   Future<void> _mic() async {
     // Dec 2026: the mic opens the Tabs speak screen, which listens with
-    // the recognizer headless and sorts what was said. It saves nothing
-    // — it hands back the entry, and the user still taps Log, so the
-    // data path is the typed one.
-    final parse = await Navigator.of(context).push<VoiceLogParse>(
+    // the recognizer headless and sorts what was said.
+    final outcome = await Navigator.of(context).push<VoiceSpeakOutcome>(
       MaterialPageRoute(
         builder: (_) => VoiceSpeakScreen(
           categories: {for (final c in _categories) c.id: c.name},
@@ -1159,7 +1157,8 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
         fullscreenDialog: true,
       ),
     );
-    if (!mounted || parse == null) return;
+    if (!mounted || outcome == null) return;
+    final parse = outcome.parse;
     // Analytics (Nov 28, 2026): dictation delivered text — this
     // log session's method is voice.
     _usedVoice = true;
@@ -1167,12 +1166,105 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
     final matched = parse.categoryId == null
         ? null
         : _categories.where((c) => c.id == parse.categoryId).firstOrNull;
+
+    // Dec 24, 2026 (Tyson, on the first build): "Add to log" means log
+    // it. It saves the entry under the category the sorter chose rather
+    // than parking the words in the details field. Two things still
+    // send it to the field instead: Edit, which is the user asking to
+    // work on the words by hand, and a parse with no category we know,
+    // which nobody can file for them.
+    if (outcome.confirmed && matched != null) {
+      await _saveVoiceEntry(parse, matched);
+      return;
+    }
     if (matched != null && matched.id != _selectedCategory?.id) {
       _selectCategory(matched);
     }
     final current = _manualController.text.trim();
     _manualController.text =
         current.isEmpty ? parse.text : '$current ${parse.text}';
+    if (outcome.confirmed && matched == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        duration: kAppSnackBarDuration,
+        content: Text('Pick a category and tap Log.'),
+      ));
+    }
+  }
+
+  /// Saves a confirmed voice entry straight away, leaving whatever is
+  /// in the details field alone — a spoken entry is its own entry, not
+  /// an edit of the draft.
+  ///
+  /// The durable path is `_logFromRecent`'s, not `_saveEntry`'s: the
+  /// same allocate → stage → apply → haptic → snackbar, but without
+  /// `_saveEntry`'s chipless-note rule, which files a manual note under
+  /// "general" and would throw away the category the sorter chose.
+  Future<void> _saveVoiceEntry(
+      VoiceLogParse parse, QuickLogCategory category) async {
+    final body = parse.text.trim();
+    if (body.isEmpty) return;
+    final draft = widget.tabDraft;
+    if (draft != null &&
+        (!draft._active ||
+            draft.owner == null ||
+            (await _backend.readEmail())?.trim().toLowerCase() !=
+                draft.owner)) {
+      return;
+    }
+    final QuickLogEntry entry;
+    try {
+      // C-01: the outbox allocator fails loudly when its disk load
+      // never succeeded — surface that as the try-again snackbar
+      // below instead of an uncaught throw.
+      entry = QuickLogEntry(
+        id: await _nextEntryId(),
+        categoryId: category.id,
+        body: body,
+        chips: '',
+        manualText: body,
+        timestamp: DateTime.now().millisecondsSinceEpoch,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+            duration: kAppSnackBarDuration,
+            content: Text("Couldn't log that entry — try again.")),
+      );
+      return;
+    }
+    if (draft != null &&
+        (!draft._active ||
+            (await _backend.readEmail())?.trim().toLowerCase() !=
+                draft.owner)) {
+      return;
+    }
+    final staged = await _stageLocalEntry(entry);
+    if (!mounted || !(draft?._active ?? true)) return;
+    if (!staged) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+            duration: kAppSnackBarDuration,
+            content: Text("Couldn't log that entry — try again.")),
+      );
+      return;
+    }
+    _applyLocalEntry(entry);
+    if (_selectedCategory?.id != category.id) _selectCategory(category);
+    // Wave D (D2b): the same bounded haptic as the other two submits.
+    HapticFeedback.lightImpact();
+    Analytics.capture(AnalyticsEvent.quickLogCompleted, properties: {
+      'method': AnalyticsQuickLogMethod.voice.wireName,
+    });
+    _usedVoice = false;
+    _quickLogStarted = false;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+          duration: kAppSnackBarDuration,
+          content: Text(_offline || !_entriesKnown
+              ? 'Logged to ${category.name} on device · Pending sync'
+              : 'Logged to ${category.name} · $_todayCount today')),
+    );
   }
 
   // ── Categories: add / delete ──────────────────────────────────────

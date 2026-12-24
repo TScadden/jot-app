@@ -36,7 +36,7 @@ const _cat = QuickLogCategory(
   sortOrder: 0,
 );
 
-TabsBackend _backend({FakeSessionStore? session}) {
+TabsBackend _backend({FakeSessionStore? session, Map<String, dynamic>? voiceParse}) {
   final store = session ?? (FakeSessionStore()..token = 'test-token');
   final client = MockClient((request) async {
     if (request.url.path == '/api/sync/pull') {
@@ -50,6 +50,9 @@ TabsBackend _backend({FakeSessionStore? session}) {
         }),
         200,
       );
+    }
+    if (request.url.path == '/api/ai/parse-voice-log' && voiceParse != null) {
+      return http.Response(jsonEncode({'result': voiceParse}), 200);
     }
     return http.Response('not found', 404);
   });
@@ -73,6 +76,11 @@ String? _cardText(WidgetTester tester) {
 /// [VoiceSession]. This one never touches a platform channel — it just
 /// holds the microphone "open" until the test says otherwise.
 class _FakeVoiceSession extends VoiceSession {
+  _FakeVoiceSession({this.heard});
+
+  /// What the recognizer "hears" once listening starts.
+  final String? heard;
+
   final started = Completer<void>();
 
   @override
@@ -84,6 +92,7 @@ class _FakeVoiceSession extends VoiceSession {
   @override
   Future<void> start() async {
     if (!started.isCompleted) started.complete();
+    if (heard != null) onTranscript?.call(heard!);
   }
 
   @override
@@ -230,6 +239,45 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: SizedBox()));
     await tester.pump();
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Add to log saves the entry under the sorted category',
+      (tester) async {
+    // Dec 24, 2026 (Tyson, on the first build): "Shouldn't it go to
+    // symptoms and auto log it?" — Add to log used to park the words in
+    // the details field, leaving him to tap Log a second time.
+    final backend = _backend(voiceParse: const {
+      'categoryId': '3',
+      'text': 'Feeling some lower back pain.',
+      'symptom': 'Lower back pain',
+      'severity': null,
+      'alsoNoted': <String>[],
+    });
+    await pumpScreen(
+      tester,
+      backend: backend,
+      voiceSession: _FakeVoiceSession(heard: 'feeling some lower back pain'),
+    );
+    await tester.tap(find.byTooltip('Voice Input'));
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    await tester.tap(find.byKey(const Key('voiceSpeakDone')));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    await tester.tap(find.byKey(const Key('voiceSortedConfirm')));
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+
+    final saved = LogEntryOutbox.instance.entries.single;
+    expect(saved.body, 'Feeling some lower back pain.');
+    expect(saved.categoryId, '3',
+        reason: 'the sorted category, not the chipless-note "general" rule');
+    // The draft is untouched: a spoken entry is its own entry.
+    expect(tester.widget<TextField>(find.byType(TextField)).controller?.text,
+        isEmpty);
   });
 
   testWidgets('tap Log saves that draft and preserves edits made while saving',
