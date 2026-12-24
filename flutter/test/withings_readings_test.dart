@@ -156,9 +156,9 @@ void main() {
     await tester.scrollUntilVisible(find.byKey(const ValueKey('withings_card_weight')), -250);
     await read(tester);
     expect(find.text('2 readings from Withings'), findsOneWidget);
-    expect(find.text('61.50 kg'), findsWidgets);
-    await tester.scrollUntilVisible(find.text('60.25 kg'), 250);
-    expect(find.text('60.25 kg'), findsOneWidget);
+    expect(find.text('135.58 lb'), findsWidgets);
+    await tester.scrollUntilVisible(find.text('132.83 lb'), 250);
+    expect(find.text('132.83 lb'), findsOneWidget);
     expect(find.text('Observed readings'), findsOneWidget);
     await tester.pageBack();
     await tester.pumpAndSettle();
@@ -167,9 +167,12 @@ void main() {
 
   testWidgets('grouped latest readings only use confirmed selected source',
       (tester) async {
-    handler((call) => call.arguments['metric'] == 'weight'
-        ? payload('weight', [point(time, 61.5)])
-        : {'status': 'permission'});
+    handler((call) => switch (call.arguments['metric']) {
+      'weight' => payload('weight', [point(time, 61.5)]),
+      'height' => payload('height', [point(time, 182.88)]),
+      'boneMass' => payload('boneMass', [point(time, 2.25)]),
+      _ => {'status': 'permission'},
+    });
     await open(tester, FakeSessions());
     final button = find.byKey(const ValueKey('read_all_withings_measurements'));
     await tester.ensureVisible(button);
@@ -181,7 +184,9 @@ void main() {
     expect(find.text('Body measurements · Withings'), findsOneWidget);
     expect(find.text('Vitals · Withings'), findsOneWidget);
     expect(find.text('Access not granted'), findsWidgets);
-    expect(find.text('61.50 kg'), findsWidgets);
+    expect(find.text('135.58 lb'), findsWidgets);
+    expect(find.text('6 ft 0 in'), findsOneWidget);
+    expect(find.text('4.96 lb'), findsOneWidget);
   });
 
   testWidgets('setup help is conditional and never requests permission when source data exists',
@@ -235,7 +240,7 @@ void main() {
       ..owner = 'another-synthetic-owner';
     completer.complete(payload('weight', [point(time, 70.5)]));
     await tester.pumpAndSettle();
-    expect(find.text('70.50 kg'), findsNothing);
+    expect(find.text('155.43 lb'), findsNothing);
     expect(find.textContaining('The account changed'), findsOneWidget);
   });
 
