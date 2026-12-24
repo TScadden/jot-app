@@ -322,7 +322,7 @@ class _RoutePlot extends StatelessWidget {
         borderRadius: BorderRadius.circular(10),
         child: RepaintBoundary(
           child: CustomPaint(
-            painter: _OfflineRoutePainter(base, bounds, segments),
+            painter: RunOfflineRoutePainter(base, bounds, segments),
             child: const SizedBox.expand(),
           ),
         ),
@@ -331,8 +331,8 @@ class _RoutePlot extends StatelessWidget {
   }
 }
 
-class _OfflineRoutePainter extends CustomPainter {
-  _OfflineRoutePainter(this.map, this.bounds, this.segments);
+class RunOfflineRoutePainter extends CustomPainter {
+  RunOfflineRoutePainter(this.map, this.bounds, this.segments);
   final RunVectorBasemap map;
   final RunMapViewport bounds;
   final List<List<RunRoutePoint>> segments;
@@ -436,7 +436,7 @@ class _OfflineRoutePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _OfflineRoutePainter old) =>
+  bool shouldRepaint(covariant RunOfflineRoutePainter old) =>
       old.map != map || old.bounds != bounds || old.segments != segments;
 }
 

@@ -154,7 +154,7 @@ Future<void> _deleteRun(WidgetTester tester, _Harness h) async {
   await h.pumpScreen(tester);
   await tester.tap(find.text('5.00 mi'));
   await tester.pumpAndSettle();
-  await tester.tap(find.byIcon(Icons.delete));
+  await tester.tap(find.byIcon(Icons.delete_outline));
   await tester.pumpAndSettle();
   expect(find.text('Delete this run?'), findsOneWidget);
   expect(
@@ -237,10 +237,13 @@ void main() {
     await tester.tap(find.text('5.00 mi'));
     await tester.pumpAndSettle();
     expect(find.byType(RunDetailScreen), findsOneWidget);
-    expect(find.text('Run details'), findsOneWidget);
+    // The header now names the run, not the screen, and Distance, Time and
+    // Avg pace are the pills over the map rather than table rows.
+    expect(find.text('Run details'), findsNothing);
+    expect(find.text('Nov 20, 2026'), findsOneWidget);
     for (final label in [
       'Distance',
-      'Duration',
+      'Time',
       'Moving time',
       'Avg pace',
       'Avg HR',
