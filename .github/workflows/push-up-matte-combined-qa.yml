@@ -1,0 +1,42 @@
+name: Push-Up and matte tester combined QA
+on:
+  push:
+    branches: [rusty/phone-next-tester-pushup-7cb4f11-qa]
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+      - working-directory: flutter
+        run: flutter pub get
+      - name: Lockfile check
+        working-directory: flutter
+        run: git diff --exit-code pubspec.lock
+      - name: Strict analyzer
+        if: always()
+        working-directory: flutter
+        run: flutter analyze
+      - name: Focused and adjacent tests
+        if: always()
+        working-directory: flutter
+        run: flutter test --reporter expanded test/push_up_counter_test.dart test/push_up_session_test.dart test/push_up_view_screen_test.dart test/tools_screen_test.dart test/workout_sync_push_up_flip_test.dart test/workout_sync_push_up_merge_test.dart test/workout_dedup_history_test.dart test/workout_sync_service_test.dart test/workout_sync_history_test.dart test/workout_sync_store_test.dart test/wave_a_remainder_test.dart test/lean_test_pull_session1_test.dart test/voice_speak_screen_test.dart test/voice_speak_capture_test.dart test/quick_log_dictation_test.dart test/bp_indicators_capture_test.dart test/bp_range_indicators_test.dart test/crash_breadcrumb_test.dart test/habits_consistency_screen_test.dart test/habits_consistency_capture_test.dart test/habits_consistency_test.dart test/run_detail_capture_test.dart test/run_splits_test.dart test/tools_r47_test.dart test/tools_r48d_test.dart test/user_journey_walkthrough_test.dart test/micro_interactions_test.dart test/walkthrough_capture_test.dart test/walkthrough_test.dart test/habit_reconciliation_p1_p5_test.dart test/habit_reconciliation_p6_p9_test.dart
+  full:
+    needs: focused
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+      - working-directory: flutter
+        run: flutter pub get
+      - name: Full regression
+        working-directory: flutter
+        run: flutter test
