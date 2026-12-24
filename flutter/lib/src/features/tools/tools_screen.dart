@@ -149,7 +149,10 @@ const List<ToolTile> defaultToolTiles = [
 /// The restored camera tool stays off unless a deliberate test build
 /// opts in. Existing production/tester builds and order files do not
 /// resurrect it automatically.
-const bool pushUpViewEnabled = bool.fromEnvironment('TABS_PUSH_UP_VIEW');
+// Tester-only release candidate. Keep the standalone feature branch default-off.
+// Do not merge this release-specific default into main or production.
+const bool pushUpViewEnabled =
+    bool.fromEnvironment('TABS_PUSH_UP_VIEW', defaultValue: true);
 const ToolTile pushUpToolTile = ToolTile(
   'push_up_view', 'Push-Up View', Icons.fitness_center,
   PushUpViewStrings.tileDescription,
