@@ -374,6 +374,7 @@ Future<HealthHistorySync> _buildCaptureSync({
     deleteDay: (d) async => seriesFiles.remove(d),
     readIndex: () async => seriesIndex,
     writeIndex: (json) async => seriesIndex = json,
+    decodeOnWorker: nativeGate != null,
   );
 
   await seriesStore.warmFromDisk(currentEmail: _owner);
@@ -456,6 +457,19 @@ void main() {
     expect(_fields(worker.peekDay(_date)!), _fields(reference.peekDay(_date)!));
     expect((_blob(workerDisk)['samples'] as Map)[_date], hasLength(21600));
     expect(_blob(workerDisk)['samples'], _blob(referenceDisk)['samples']);
+
+    // A real worker decode/accrual can yield to account revocation. A queued
+    // late write carrying the old stamp must never resurrect the sample blob.
+    final staleStamp = worker.ownerStamp;
+    final late = worker.writeSamples(daySeed: seed, samples: samples,
+      computedAtMs: atMs + 1, stamp: staleStamp);
+    await Future<void>.delayed(Duration.zero);
+    await worker.clear();
+    await late;
+    expect(workerDisk, isNot(contains(EnergyBatteryStore.storageKey)));
+    expect(worker.stampIsCurrent(staleStamp), isFalse);
+    await worker.warmFromDisk(currentEmail: _otherOwner);
+    expect(worker.peekDay(_date), isNull);
   });
 
   TestWidgetsFlutterBinding.ensureInitialized();
