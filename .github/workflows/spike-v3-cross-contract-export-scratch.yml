@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 4
+          fetch-depth: 10
       - name: Verify only scratch harness differs from approved exact client
         run: git diff --name-only 9960e555fb4ce38f9d8e5a7b7f5a1b44872fdda4..HEAD
       - uses: subosito/flutter-action@v2
@@ -22,4 +22,4 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
-      - run: TZ=America/Chicago flutter test --reporter expanded test/spike_v3_cross_contract_export_scratch_test.dart
+      - run: TZ=America/Chicago flutter test --reporter expanded test/spike_v3_cross_contract_receipt_scratch_test.dart
