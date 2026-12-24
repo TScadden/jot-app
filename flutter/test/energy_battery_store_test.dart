@@ -444,6 +444,15 @@ void main() {
       expect(ticks, greaterThan(0),
         reason: 'foreground event loop should run during dense processing');
       await worker.adoptCommitted(worker.ownerStamp);
+      final cold = EnergyBatteryStore.testInstance();
+      cold.debugSetStore(
+        read: (key) async => workerDisk[key],
+        write: (key, value) async => workerDisk[key] = value,
+        delete: (key) async => workerDisk.remove(key),
+        useWorkerIsolates: true,
+      );
+      await cold.warmFromDisk(currentEmail: _owner);
+      expect(_fields(cold.peekDay(_date)!), _fields(worker.peekDay(_date)!));
     } finally {
       ticker.cancel();
       watch.stop();
