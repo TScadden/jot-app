@@ -6,7 +6,6 @@ import 'package:tabs_lab/src/data/health_history_sync.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/features/connections/health_connect_disclosure.dart';
 import 'package:tabs_lab/src/features/connections/tracker_setup_button.dart';
-import 'package:tabs_lab/src/features/connections/withings_readings_screen.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
@@ -880,19 +879,6 @@ class _ConnectionsScreenState extends State<ConnectionsScreen>
                     effectiveStatus != HealthConnectStatus.connected,
                 onContinue: _onConnectTap,
               ),
-            const SizedBox(height: 8),
-            _ConnectionItem(
-              logo: const Icon(Icons.monitor_weight_outlined),
-              name: 'Withings readings',
-              statusText: 'Via Health Connect · read only',
-              statusColor: NotelColors.textSecondary,
-              onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
-                builder: (_) => WithingsReadingsScreen(
-                  sessions: _sessions,
-                  healthConnectService: _service,
-                ),
-              )),
-            ),
             const SizedBox(height: 24),
             _SectionLabel('Unavailable'),
             const SizedBox(height: 8),
