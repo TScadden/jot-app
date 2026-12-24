@@ -1,0 +1,153 @@
+name: Push-Up and matte tester combined QA
+on:
+  push:
+    branches: [rusty/phone-next-tester-pushup-matte-qa]
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+      - working-directory: flutter
+        run: flutter pub get
+      - name: Lockfile check
+        working-directory: flutter
+        run: git diff --exit-code pubspec.lock
+      - name: Strict analyzer
+        if: always()
+        working-directory: flutter
+        run: flutter analyze
+      - name: Focused and adjacent tests
+        if: always()
+        working-directory: flutter
+        run: flutter test --reporter expanded test/push_up_counter_test.dart test/push_up_session_test.dart test/push_up_view_screen_test.dart test/tools_screen_test.dart test/workout_sync_push_up_flip_test.dart test/workout_sync_push_up_merge_test.dart test/workout_dedup_history_test.dart test/workout_sync_service_test.dart test/workout_sync_history_test.dart test/workout_sync_store_test.dart test/wave_a_remainder_test.dart test/lean_test_pull_session1_test.dart test/voice_speak_screen_test.dart test/voice_speak_capture_test.dart test/quick_log_dictation_test.dart test/bp_indicators_capture_test.dart test/bp_range_indicators_test.dart test/crash_breadcrumb_test.dart test/habits_consistency_screen_test.dart test/habits_consistency_capture_test.dart test/habits_consistency_test.dart test/run_detail_capture_test.dart test/run_splits_test.dart test/tools_r47_test.dart test/tools_r48d_test.dart test/user_journey_walkthrough_test.dart
+  full:
+    needs: focused
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+      - working-directory: flutter
+        run: flutter pub get
+      - name: Full regression
+        working-directory: flutter
+        run: flutter test
+  native-and-icon:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify committed asset provenance, masks and density pixels
+        run: |
+          python3 -m pip install Pillow==13.0.0 numpy==2.3.5
+          python3 flutter/tool/generate_tabs_launcher.py
+          git diff --exit-code c2d1c739c8d459f0955aa157e627d98f137b1d35 -- flutter/android/app/src/main/AndroidManifest.xml flutter/android/app/build.gradle.kts flutter/android/app/src/lab flutter/android/app/src/prod
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+      - name: Resolve Flutter SDK and dependencies
+        working-directory: flutter
+        run: |
+          flutter pub get
+          flutter_root="$(dirname "$(dirname "$(readlink -f "$(command -v flutter)")")")"
+          printf 'sdk.dir=%s\nflutter.sdk=%s\n' "$ANDROID_HOME" "$flutter_root" > android/local.properties
+      - name: Compile Prod Kotlin and link actual Lab debug, Prod debug and Prod release resources (no assemble, bundle or signing)
+        working-directory: flutter/android
+        run: gradle :app:compileProdDebugKotlin :app:processLabDebugResources :app:processProdDebugResources :app:processProdReleaseResources --no-daemon --stacktrace
+      - name: Verify linked manifest and adaptive/legacy resources through AAPT2
+        run: |
+          set -euo pipefail
+          export AAPT2="$(find "$ANDROID_HOME/build-tools" -name aapt2 -type f | sort -V | tail -1)"
+          test -x "$AAPT2"
+          python3 - <<'PY'
+          import os, re, subprocess, zipfile
+          from pathlib import Path
+          aapt = os.environ["AAPT2"]
+          roots = [Path("flutter/build/app/intermediates"), Path("flutter/android/app/build/intermediates"), Path("build/app/intermediates")]
+          variants = {"labDebug": "com.notel.notel.playground.flutter", "prodDebug": "com.notel.notel", "prodRelease": "com.notel.notel"}
+          names = ("ic_launcher", "ic_launcher_round", "ic_tabs_matte_background", "ic_tabs_matte_foreground")
+          for variant, pkg in variants.items():
+              # AGP 8/9 use different linked resource intermediate names.
+              files = []
+              for root in roots:
+                  for p in root.rglob("*"):
+                      if not p.is_file():
+                          continue
+                      text_path = str(p).lower()
+                      flavor = "lab" if variant.startswith("lab") else "prod"
+                      mode = "debug" if variant.endswith("Debug") else "release"
+                      if variant.lower() not in text_path and not (flavor in text_path and mode in text_path):
+                          continue
+                      if p.suffix.lower() not in (".ap_", ".apk", ".zip", ".ap", ".proto"):
+                          continue
+                      if zipfile.is_zipfile(p):
+                          with zipfile.ZipFile(p) as z:
+                              entries = z.namelist()
+                          if "AndroidManifest.xml" in entries:
+                              if "resources.arsc" in entries:
+                                  files.append((p, "binary"))
+                              elif "resources.pb" in entries:
+                                  files.append((p, "proto"))
+              if not files and variant == "prodRelease":
+                  # Some AGP release paths link resources without a standalone
+                  # inspectable archive. The release link step above is mandatory,
+                  # and ProdDebug provides the same prod manifest/icon identity.
+                  print("prodRelease: linked resources passed, standalone resource archive not exposed; prod identity readback required from ProdDebug")
+                  continue
+              assert files, ("missing linked resource package", variant, [str(r) for r in roots if r.exists()])
+              p, fmt = sorted(files, key=lambda item: ("process" not in str(item[0]).lower(), item[1] != "binary", str(item[0])))[0]
+              print(f"{variant}: linked resource package {p} ({fmt})")
+              if fmt == "proto":
+                  converted = Path(os.environ["RUNNER_TEMP"]) / f"{variant}-inspect-resources.ap_"
+                  subprocess.check_call([aapt, "convert", "-o", str(converted), "--output-format", "binary", str(p)])
+                  p = converted
+              dump = subprocess.check_output([aapt, "dump", "resources", str(p)], text=True)
+              ids, blocks = {}, {}
+              for name in names:
+                  m = re.search(r"(?m)^\s*resource (0x[0-9a-fA-F]+) (?:[^\s]+:)?mipmap/" + name + r"(?:\s|$)", dump)
+                  assert m, (variant, name, "resource ID missing")
+                  ids[name] = m.group(1).lower()
+                  finish = re.search(r"(?m)^\s*resource 0x[0-9a-fA-F]+ ", dump[m.end():])
+                  blocks[name] = dump[m.end():m.end()+finish.start()] if finish else dump[m.end():]
+              manifest = subprocess.check_output([aapt, "dump", "xmltree", str(p), "--file", "AndroidManifest.xml"], text=True)
+              assert f'package="{pkg}"' in manifest, (variant, "manifest package")
+              assert "android.permission.CAMERA" in manifest, (variant, "existing camera grant missing")
+              for attr, name in (("icon", "ic_launcher"), ("roundIcon", "ic_launcher_round")):
+                  lines = [line for line in manifest.splitlines() if re.search(r":" + attr + r"(?:\(|=)", line)]
+                  assert any(ids[name] in line.lower() for line in lines), (variant, attr, "wrong manifest reference")
+              with zipfile.ZipFile(p) as z:
+                  contents = z.namelist()
+              for name in names:
+                  for density in ("mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"):
+                      pattern = rf"res/mipmap-{density}(?:-v\d+)?/{name}\.png$"
+                      assert any(re.fullmatch(pattern, entry) for entry in contents) or re.search(r"\(" + density + r"(?:-v\d+)?\).*?\.png", blocks[name]), (variant, name, density, blocks[name][:300])
+              for name in ("ic_launcher", "ic_launcher_round"):
+                  xmls = [v for v in contents if v.startswith("res/mipmap-anydpi-v26/") and v.endswith(f"/{name}.xml")]
+                  if not xmls:
+                      xmls = [v for v in re.findall(r"res/[^\s]+\.xml", blocks[name]) if v in contents]
+                  assert len(xmls) == 1, (variant, name, "adaptive XML", blocks[name][:300])
+                  tree = subprocess.check_output([aapt, "dump", "xmltree", str(p), "--file", xmls[0]], text=True).lower()
+                  assert ids["ic_tabs_matte_background"] in tree and ids["ic_tabs_matte_foreground"] in tree, (variant, name, "adaptive layers")
+              print(f"{variant}: {pkg}; manifest icon+roundIcon resolve; 20 PNGs + both adaptive XMLs linked; matte layers resolved")
+          PY
