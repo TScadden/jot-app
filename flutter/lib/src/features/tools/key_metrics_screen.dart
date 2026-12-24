@@ -1061,6 +1061,20 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
     );
   }
 
+  Widget? _buildWithingsSection() {
+    final scope = _scope;
+    final ticket = _loadTicket;
+    if (_hc.isIOS || scope == null) return null;
+    return _WithingsKeyMetricsSection(
+      key: ValueKey('withings_$ticket'),
+      selectedDate: _selectedDate,
+      sessions: widget.withingsSessions,
+      service: widget.withingsReadingsService,
+      healthConnect: _hc,
+      scopeCurrent: () => _current(scope, ticket),
+    );
+  }
+
   Widget _buildBody() {
     // No full-screen skeleton gate: the day selector and the six
     // tiles are laid out straight away and each tile fills in as its
@@ -1070,11 +1084,12 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
     final d = _data.withProfile(_profile, _isTodaySelected);
     if (_error != null && !d.hasValue && _pending.isEmpty &&
         !_restingFallbackLoading) {
-      return Center(
+      final errorCard = Center(
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 32),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
             children: [
               Icon(Icons.cloud_off_outlined,
                   size: 56, color: NotelColors.textSecondary),
@@ -1102,6 +1117,15 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
             ],
           ),
         ),
+      );
+      final withings = _buildWithingsSection();
+      // Generic profile/metrics may all be unavailable while owner-scoped
+      // local Withings records remain readable. Preserve the original retry
+      // and allow explicit read only under the validated current scope.
+      if (withings == null) return errorCard;
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(16, 24, 16, 110),
+        children: [errorCard, const SizedBox(height: 24), withings],
       );
     }
 
@@ -1202,17 +1226,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
                 customNote: nightNote('HRV', d.hrv, _mHrv),
               ),
             ],
-            footer: !_hc.isIOS && _scope != null ? _WithingsKeyMetricsSection(
-              key: ValueKey('withings_$_loadTicket'),
-              selectedDate: _selectedDate,
-              sessions: widget.withingsSessions,
-              service: widget.withingsReadingsService,
-              healthConnect: _hc,
-              scopeCurrent: () async {
-                final scope = _scope;
-                return scope != null && await _current(scope, _loadTicket);
-              },
-            ) : null,
+            footer: _buildWithingsSection(),
           ),
         ),
       ],
