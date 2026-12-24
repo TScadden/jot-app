@@ -95,6 +95,7 @@ import 'package:tabs_lab/src/theme/slide_page_route.dart';
 import 'package:tabs_lab/src/data/onboarding_resume_gate.dart';
 import 'package:tabs_lab/src/features/onboarding/onboarding_flow.dart';
 import 'package:tabs_lab/src/features/onboarding/post_onboarding_notification_card.dart';
+import 'package:tabs_lab/src/features/onboarding/walkthrough/walkthrough_overlay.dart';
 import 'package:tabs_lab/src/features/onboarding/welcome_screen.dart';
 import 'package:tabs_lab/src/features/splash/splash_screen.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
@@ -2686,7 +2687,17 @@ class _AppFlowState extends State<AppFlow>
     unawaited(_triggerAppOpenCapture());
     // Flow3: the notification ask moved from a flow step to a
     // one-time card over this first post-onboarding Home landing.
-    unawaited(_maybeShowPostOnboardingNotificationCard());
+    unawaited(_runFirstRunHomeIntros());
+  }
+
+  /// The first post-onboarding Home landing shows two one-time
+  /// things, in this order and never at the same time: the
+  /// notification permission card, then the walkthrough. Each
+  /// gates itself, so a user who has already seen one still gets
+  /// the other.
+  Future<void> _runFirstRunHomeIntros() async {
+    await _maybeShowPostOnboardingNotificationCard();
+    await _maybeShowFirstRunWalkthrough();
   }
 
   /// Flow3 — shows the notification card exactly once, only for a
@@ -2722,6 +2733,27 @@ class _AppFlowState extends State<AppFlow>
       }()),
       onDontAllow: () {},
     );
+  }
+
+  /// First-run walkthrough — the one-time spotlight tour over
+  /// Home. Gated exactly like the notification card: only a user
+  /// who completed the NEW flow sees it, and the shown flag is
+  /// stamped BEFORE the tour opens, so no path can run it twice
+  /// (a tour that is skipped counts as shown).
+  ///
+  /// It runs AFTER the notification card and never beside it:
+  /// two dimmed layers over the same Home would fight, and the OS
+  /// permission sheet would land on top of a spotlight.
+  Future<void> _maybeShowFirstRunWalkthrough() async {
+    try {
+      if (!await _onboardingStore.getFlow3Completed()) return;
+      if (await _onboardingStore.getWalkthroughShown()) return;
+      await _onboardingStore.setWalkthroughShown(true);
+    } catch (_) {
+      return;
+    }
+    if (!mounted || _stage != _FlowStage.home) return;
+    await showFirstRunWalkthrough(context);
   }
 
   // Round 32 — consent declined (the decline dialog's "Log Out").

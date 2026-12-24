@@ -16,6 +16,7 @@ import 'package:tabs_lab/src/features/heart/heart_screen.dart';
 import 'package:tabs_lab/src/features/home/home_screen.dart';
 import 'package:tabs_lab/src/features/quicklog/quick_log_screen.dart';
 import 'package:tabs_lab/src/features/shell/heart_sleep_mode.dart';
+import 'package:tabs_lab/src/features/onboarding/walkthrough/walkthrough_anchors.dart';
 import 'package:tabs_lab/src/features/shell/nav_dock.dart';
 import 'package:tabs_lab/src/features/shell/nav_dock_glass_light.dart';
 import 'package:tabs_lab/src/features/shell/nav_dock_solid.dart';
@@ -813,7 +814,9 @@ class _MainShellState extends State<MainShell>
               // (liquidGlass: false) path — the pre-#170 milky
               // glass by construction. The onSelect reseed is
               // shared by all three docks.
-              child: switch (_navBarStyle) {
+              child: WalkthroughAnchor(
+                spot: WalkthroughSpot.dock,
+                child: switch (_navBarStyle) {
                 NavBarStyle.liquidGlass => NavDock(
                     selected: _tab,
                     showLabels: _showNavLabels,
@@ -845,7 +848,8 @@ class _MainShellState extends State<MainShell>
                       _refreshNavBarStyle();
                     },
                   ),
-              },
+                },
+              ),
             ),
           ),
         ),
