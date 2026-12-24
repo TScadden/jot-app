@@ -1,0 +1,44 @@
+name: Chest reel label red-green QA (scratch)
+on:
+  push:
+    branches: [rusty/chest-reel-red-green-qa]
+permissions:
+  contents: read
+jobs:
+  chest-reel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - name: Resolve dependencies
+        working-directory: flutter
+        run: flutter pub get
+      - name: Run new widget pins on original 18-word reel (expected red)
+        working-directory: flutter
+        run: |
+          set -euo pipefail
+          path=lib/src/features/home/chest_open_flow.dart
+          git show f6d81ac797ef1063df754aa29fc8f107340bde2d:flutter/$path > "$path"
+          set +e
+          flutter test --reporter expanded --name 'reel label(s)? stay(s)? visible' test/chests_test.dart 2>&1 | tee "$RUNNER_TEMP/chest-red.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          git checkout -- "$path"
+          [ "$status" -ne 0 ]
+          grep -F 'reel labels stay visible after every settled spin [E]' "$RUNNER_TEMP/chest-red.log"
+          grep -F 'reel label stays visible on final legendary rapid spin [E]' "$RUNNER_TEMP/chest-red.log"
+          grep -F "chestTierLabel" "$RUNNER_TEMP/chest-red.log"
+          echo 'Both new widget pins are red with the original reel and missing key evidence.'
+      - name: Run complete chest test suite with fixed reel (expected green)
+        working-directory: flutter
+        run: flutter test --reporter expanded test/chests_test.dart
