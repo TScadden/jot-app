@@ -618,7 +618,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
   /// above the detail line; with a stored count of 0 or no stored
   /// summary, the detail line renders alone. No header card, no
   /// zero-spike claim, no all-clear — see the gate in [build].
-  Widget _detailUnavailableState() {
+  Widget _detailUnavailableState({required bool incompatible}) {
     final stored = widget.effectiveStoredSpikeCount;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 40),
