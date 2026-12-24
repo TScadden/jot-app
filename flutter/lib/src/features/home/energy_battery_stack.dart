@@ -108,9 +108,7 @@ BatteryResolvedToday resolveTodayBattery({
   final zoneSteady = summary?.zoneMinutesSteady ?? 0.0;
   final zoneHigh = summary?.zoneMinutesHigh ?? 0.0;
   final zonePeak = summary?.zoneMinutesPeak ?? 0.0;
-  final totalZoneMinutes = zoneRest + zoneSteady + zoneHigh + zonePeak;
   final euSpent = summary?.euSpent ?? 0.0;
-  final hasWatchData = totalZoneMinutes > 0 || euSpent > 0;
 
   if (calibration == null) {
     final clampedValidDays = validDays.clamp(0, CALIBRATION_VALID_DAYS - 1);
@@ -191,24 +189,6 @@ BatteryResolvedToday resolveTodayBattery({
     wakingEndMs: wakingEndMs,
   );
 
-  if (!hasWatchData) {
-    return BatteryResolvedToday(
-      stackState: BatteryStackState.noData(historyStatus:
-          scoreInputs?.rhrBaseline == null ? 'Waiting for resting HR' : 'Waiting for heart rate'),
-      breakdownData: BatteryBreakdownData(
-        mode: BatteryStackMode.noData,
-        zoneMinutesRest: 0,
-        zoneMinutesSteady: 0,
-        zoneMinutesHigh: 0,
-        zoneMinutesPeak: 0,
-        canRetryHistory: true,
-        sentence: scoreInputs?.rhrBaseline == null
-            ? 'Battery needs a resting heart-rate baseline from recent history.'
-            : 'Battery has your starting score, but needs usable heart-rate readings from today. Heart may already show readings while Battery is catching up.',
-      ),
-    );
-  }
-
   final b0 = summary?.b0InForce ?? calibration.b0;
   final double remaining;
   if (summary != null &&
@@ -247,7 +227,6 @@ BatteryResolvedToday resolveTodayBattery({
         scoreValue: scoreValue,
         euSpent: euSpent,
         remainingPercent: remaining,
-        hasWatchData: true,
       ),
     ),
   );

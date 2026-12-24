@@ -923,11 +923,14 @@ void main() {
           landedScore: 85, landedSleep: 100, landedHrv: 70, landedRhr: 70,
         );
         await pumpHome(tester, historyStore: history, batteryStore: battery);
-        expect(find.text('Waiting for heart rate'), findsOneWidget);
-        expect(_homeBatteryPercent(), findsNothing);
+        // The score has landed, so the battery shows its starting percent
+        // immediately, before today's HR walk has produced any zone minutes.
+        expect(find.text('Waiting for heart rate'), findsNothing);
+        expect(_homeBatteryPercent(), findsOneWidget);
         await openBreakdownFromHome(tester);
         expect(tester.widget<EnergyBatteryScreen>(_screen).data.mode,
-            BatteryStackMode.noData);
+            BatteryStackMode.active);
+        expect(tester.widget<EnergyBatteryScreen>(_screen).data.spentPercent, 0.0);
 
         // A separate warmed store instance simulates the WorkManager isolate.
         final background = EnergyBatteryStore.testInstance();
@@ -974,7 +977,7 @@ void main() {
     );
 
     testWidgets(
-      'g1-8 landed score present with empty HR walk renders defined no-data state with no invented percent and no exception',
+      'g1-8 landed score present with empty HR walk shows the starting battery with nothing spent and no exception',
       (tester) async {
         final now = DateTime.now();
         final today = historyDateStr(now);
@@ -1049,7 +1052,7 @@ void main() {
           },
         );
         expect(tester.takeException(), isNull);
-        expect(_homeBatteryPercent(), findsNothing);
+        expect(_homeBatteryPercent(), findsOneWidget);
         expect(
           tester
               .getSize(_inside(_homeBattery, find.byType(HomeBatteryGlyph)))
@@ -1059,22 +1062,13 @@ void main() {
 
         await openBreakdownFromHome(tester);
         expect(tester.takeException(), isNull);
-        // No invented remaining percent in the hero/body text and no invented
-        // Spent percent when the HR walk returned no samples.
-        expect(
-          _inside(
-            _screen,
-            find.textContaining('%', findRichText: false, skipOffstage: false),
-          ),
-          findsNothing,
-        );
-        expect(
-          _inside(
-            _keyInside(_screen, EnergyBatteryScreen.spentKey),
-            find.textContaining('%', findRichText: true, skipOffstage: false),
-          ),
-          findsNothing,
-        );
+        final data = tester.widget<EnergyBatteryScreen>(_screen).data;
+        // The start comes from the landed score, not from HR, so it shows.
+        // Nothing is spent until the walk returns samples.
+        expect(data.mode, BatteryStackMode.active);
+        expect(data.startPercent, isNotNull);
+        expect(data.remainingPercent, data.startPercent!.toDouble());
+        expect(data.spentPercent, 0.0);
         expect(
           _inside(_screen, find.text('Over', findRichText: true)),
           findsNothing,
