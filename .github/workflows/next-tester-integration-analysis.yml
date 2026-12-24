@@ -1,0 +1,24 @@
+name: Strict integrated candidate analyzer
+on:
+  push:
+    branches: [rusty/phone-next-tester-integration-analysis]
+permissions:
+  contents: read
+jobs:
+  analysis:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 730e1bc69df028aeba31ff20d01a0cff9956f119
+      - run: test "$(git rev-parse HEAD)" = 730e1bc69df028aeba31ff20d01a0cff9956f119
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
