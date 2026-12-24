@@ -107,7 +107,7 @@ class _WithingsReadingsScreenState extends State<WithingsMetricDetailScreen>
   }
 
   Future<void> _read() async {
-    if (_busy || !withingsAdditionalMetrics.contains(_metric)) return;
+    if (_busy || _healthConnect.isIOS || !withingsAdditionalMetrics.contains(_metric)) return;
     final request = ++_request;
     final metric = _metric;
     final days = _days;
@@ -281,7 +281,7 @@ class _WithingsReadingsScreenState extends State<WithingsMetricDetailScreen>
                   if (result.readings.length > 1 && _metric != WithingsMetric.bloodPressure &&
                       result.readings.first.timeMs != result.readings.last.timeMs)
                     Text('Change, oldest to latest: '
-                        '${withingsDisplayValue(result.readings.first.value - result.readings.last.value, _metric).toStringAsFixed(2)} '
+                        '${withingsDisplayDelta(result.readings.first.value - result.readings.last.value, _metric).toStringAsFixed(2)} '
                         '${withingsDisplayUnit(_metric)}'),
                 ]),
               ),
