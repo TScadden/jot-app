@@ -9,6 +9,7 @@ import 'package:tabs_lab/src/data/analytics.dart';
 import 'package:tabs_lab/src/data/auth_api.dart';
 import 'package:tabs_lab/src/data/daily_score_sync.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
+import 'package:tabs_lab/src/data/voice_input.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/medication_change_events.dart';
@@ -1985,6 +1986,23 @@ class TabsBackend {
       if (raw is String && raw.isNotEmpty) return raw;
     }
     return null;
+  }
+
+  /// Dec 2026 speak screen — `POST api/ai/parse-voice-log`.
+  ///
+  /// Sends the finished transcript and the user's own category list, and
+  /// gets back the fields the confirm sheet shows. Returns null on any
+  /// failure; the screen then shows the raw transcript with the fields
+  /// blank, so a failed parse never costs the user what they said.
+  Future<VoiceLogParse?> parseVoiceLog(
+      String transcript, Map<String, String> categories) async {
+    final res = await postAi('/api/ai/parse-voice-log', {
+      'transcript': transcript,
+      'categories': categories,
+    });
+    final result = res?['result'];
+    if (result is! Map<String, dynamic>) return null;
+    return VoiceLogParse.fromJson(result, fallbackText: transcript);
   }
 
   /// Round 48 — push knowledge documents, mirroring native
