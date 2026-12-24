@@ -444,7 +444,8 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
             "probeReadAccess" -> probeReadAccess(result)
             "readRecentTrackerEvidence" -> readRecentTrackerEvidence(call.argument<String>("source"), result)
             "readWithingsMeasurements" -> readWithingsMeasurements(
-                call.argument<String>("metric"), call.argument<Int>("days"), result
+                call.argument<String>("metric"), call.argument<Int>("days"),
+                call.argument<Boolean>("latestPerDay") == true, result
             )
             "requestWithingsMeasurementPermission" -> {
                 // Optional body-only grants do NOT alter the generic required
@@ -1177,7 +1178,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     // The new read-only owner-facing display uses a bounded, selected-type
     // foreground read only. It never goes through HistorySync/Bandit/upload.
     // No partial or capped query can be mistaken for an empty/complete set.
-    private fun readWithingsMeasurements(metric: String?, days: Int?, result: MethodChannel.Result) {
+    private fun readWithingsMeasurements(metric: String?, days: Int?, latestPerDay: Boolean, result: MethodChannel.Result) {
         val act = activity
         if (act == null || !act.hasWindowFocus() || (days != 7 && days != 30)) {
             result.success(mapOf("status" to "unavailable"))
@@ -1186,7 +1187,8 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         val n = days ?: return result.success(mapOf("status" to "unavailable"))
         val client = hcClientOrError(result) ?: return
         engineScope.launch {
-            val payload = try {
+            val payload = withContext(Dispatchers.Default) {
+                try {
                 withTimeoutOrNull(12_000L) {
                     val end = Instant.now()
                     val start = end.minus(n.toLong(), ChronoUnit.DAYS)
@@ -1236,11 +1238,25 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                         if (permission !in client.permissionController.getGrantedPermissions()) {
                             return mapOf("status" to "permission")
                         }
+                        val sorted = rows.sortedWith(
+                            compareByDescending<Map<String, Any?>> { it["t"] as Long }
+                                .thenByDescending { it["value"] as Double }
+                                .thenByDescending { it["second"] as? Double ?: 0.0 }
+                        )
+                        // Key Metrics only renders the newest point per local
+                        // calendar day. Do not send thousands of unused rows
+                        // across the channel; the detail route still has all.
+                        val records = if (latestPerDay) {
+                            val zone = ZoneId.systemDefault()
+                            sorted.distinctBy {
+                                Instant.ofEpochMilli(it["t"] as Long).atZone(zone).toLocalDate()
+                            }
+                        } else sorted
                         return mapOf(
                             "status" to "ready",
                             "source" to withingsPackage,
                             "metric" to metric,
-                            "records" to rows.sortedByDescending { it["t"] as Long }
+                            "records" to records
                         )
                     }
                     when (metric) {
@@ -1266,7 +1282,11 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                 // Never log, upload or expose the provider's exception details.
                 mapOf("status" to "unavailable")
             }
-            result.success(if (activity === act && act.hasWindowFocus()) payload else mapOf("status" to "unavailable"))
+            }
+            val visible = activity === act && act.hasWindowFocus()
+            withContext(Dispatchers.Default) {
+                result.success(if (visible) payload else mapOf("status" to "unavailable"))
+            }
         }
     }
 
@@ -1510,7 +1530,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     /// time. Null when none.
     private fun readRestingHeartRate(dateStr: String?, result: MethodChannel.Result) {
         val client = hcClientOrError(result) ?: return
-        engineScope.launch {
+        engineScope.launch(Dispatchers.Default) {
             try {
                 val (start, end) = dayRange(dateStr)
                 val response = client.readRecords(
@@ -2397,7 +2417,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     /// the Flutter profile is metric end-to-end). Null when none.
     private fun readLatestWeightKg(result: MethodChannel.Result) {
         val client = hcClientOrError(result) ?: return
-        engineScope.launch {
+        engineScope.launch(Dispatchers.Default) {
             try {
                 val (startOfDay, endOfDay) = dayRange("today")
                 val response = client.readRecords(
@@ -2474,7 +2494,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     /// reading"). Null when none.
     private fun readRespiratoryRate(dateStr: String?, result: MethodChannel.Result) {
         val client = hcClientOrError(result) ?: return
-        engineScope.launch {
+        engineScope.launch(Dispatchers.Default) {
             try {
                 val (startOfDay, endOfDay) = dayRange(dateStr)
                 val response = client.readRecords(
@@ -2498,7 +2518,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     /// rule). Null when none.
     private fun readOxygenSaturation(dateStr: String?, result: MethodChannel.Result) {
         val client = hcClientOrError(result) ?: return
-        engineScope.launch {
+        engineScope.launch(Dispatchers.Default) {
             try {
                 val (startOfDay, endOfDay) = dayRange(dateStr)
                 val response = client.readRecords(
@@ -2525,12 +2545,19 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     /// daily-average rule. Null when no record.
     private fun readHrvRmssd(dateStr: String?, result: MethodChannel.Result) {
         val client = hcClientOrError(result) ?: return
-        engineScope.launch {
+        engineScope.launch(Dispatchers.Default) {
             try {
                 val (start, end) = dayRange(dateStr)
                 val records = mutableListOf<HeartRateVariabilityRmssdRecord>()
                 var pageToken: String? = null
+                var pages = 0
+                val seenTokens = mutableSetOf<String>()
+                val deadline = SystemClock.elapsedRealtime() + 9_000L
                 do {
+                    if (!currentCoroutineContext().isActive || pages >= 200 ||
+                        SystemClock.elapsedRealtime() >= deadline) {
+                        throw IllegalStateException("HRV pagination bound exceeded")
+                    }
                     val response = client.readRecords(
                         ReadRecordsRequest(
                             recordType = HeartRateVariabilityRmssdRecord::class,
@@ -2539,7 +2566,11 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                         )
                     )
                     records.addAll(response.records)
+                    pages++
                     pageToken = response.pageToken
+                    if (pageToken != null && !seenTokens.add(pageToken!!)) {
+                        throw IllegalStateException("HRV repeated page token")
+                    }
                 } while (pageToken != null)
                 val candidates = nonMock(records)
                 if (candidates.isEmpty()) {
