@@ -1,6 +1,10 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:tabs_lab/src/theme/notel_theme.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
@@ -375,6 +379,86 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('49.99'),findsNothing);
     expect(find.byKey(const ValueKey('key_metrics_withings_bodyFat')),findsNothing);
+  });
+
+  testWidgets('synthetic actual Key Metrics preview', (tester) async {
+    await tester.runAsync(() async {
+      final root = Platform.environment['FLUTTER_ROOT'];
+      final roboto = File('$root/bin/cache/artifacts/material_fonts/Roboto-Regular.ttf');
+      final font = await roboto.exists() ? roboto : File('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf');
+      await (FontLoader('PreviewSans')..addFont(Future.value(ByteData.sublistView(await font.readAsBytes())))).load();
+      final material = File('$root/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf');
+      final icons = FontLoader('MaterialIcons');
+      if (await material.exists()) {
+        icons.addFont(Future.value(ByteData.sublistView(await material.readAsBytes())));
+      } else {
+        icons.addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'));
+      }
+      await icons.load();
+    });
+    tester.view.physicalSize = const Size(430, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final profile = _profile();
+    final hc = _Device(weight:70);
+    final history = _PickerHistory();
+    const channel = MethodChannel('key_metrics_withings_preview');
+    const renderKey = ValueKey('synthetic_preview');
+    final values = <String,num>{'bodyFat':22.1,'leanBodyMass':50,'boneMass':2.25,
+      'bodyTemperature':36.6,'bmr':1550};
+    final now = DateTime.now();
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      final metric = call.arguments['metric'] as String;
+      return {'status':'ready','source':WithingsHealthConnectService.sourcePackage,
+        'metric':metric,'records':[
+          {'t':now.millisecondsSinceEpoch,'value':values[metric]},
+          {'t':now.subtract(const Duration(days:1)).millisecondsSinceEpoch,'value':values[metric]! - 0.1},
+        ]};
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel,null));
+    final snapshot = await _snapshot();
+    final theme = notelDarkTheme();
+    await tester.pumpWidget(RepaintBoundary(key:renderKey, child: MaterialApp(
+      theme:theme.copyWith(textTheme:theme.textTheme.apply(fontFamily:'PreviewSans')),
+      builder:(context, child)=>Directionality(textDirection:TextDirection.ltr,child:Column(children:[
+        Container(width:double.infinity,color:const Color(0xff40307e),padding:const EdgeInsets.all(6),
+          child:const Text('SYNTHETIC PREVIEW • FICTIONAL DATA',textAlign:TextAlign.center,
+            style:TextStyle(fontFamily:'PreviewSans',color:Colors.white,fontSize:11))),
+        Expanded(child:child!),
+      ])),
+      home:KeyMetricsScreen(backend:profile,healthConnect:hc,historyQueries:history,snapshot:snapshot,
+        withingsSessions:profile.credentials,withingsReadingsService:WithingsHealthConnectService(channel:channel)),
+    )));
+    for(var i=0;i<10;i++) await tester.pump(const Duration(milliseconds:100));
+    profile.pull.complete({'weightKg':70});
+    history.finish();
+    await tester.pumpAndSettle();
+    Future<void> save(String name) async {
+      final boundary = tester.renderObject<RenderRepaintBoundary>(find.byKey(renderKey));
+      await tester.runAsync(() async {
+        final image=await boundary.toImage(pixelRatio:2);
+        final bytes=await image.toByteData(format:ui.ImageByteFormat.png);
+        await Directory('preview').create(recursive:true);
+        await File('preview/$name.png').writeAsBytes(bytes!.buffer.asUint8List());
+        image.dispose();
+      });
+    }
+    await save('01-existing-key-metrics');
+    final refresh=find.byKey(const ValueKey('key_metrics_withings_refresh'));
+    await tester.scrollUntilVisible(refresh,300);
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    await Scrollable.ensureVisible(tester.element(refresh),alignment:0.0);
+    await tester.pumpAndSettle();
+    expect(find.text('22.10'),findsOneWidget);
+    await save('02-withings-additional-key-metrics');
+    final bone = find.byKey(const ValueKey('key_metrics_withings_boneMass'));
+    await tester.ensureVisible(bone);
+    await tester.tap(bone);
+    await tester.pumpAndSettle();
+    expect(find.text('Observed readings'),findsOneWidget);
+    await save('03-withings-bone-mass-detail');
   });
 
 }
