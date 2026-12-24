@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/spike_capture_timing_store.dart';
 import 'package:tabs_lab/src/data/spike_timing_trend.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/tools/trends_screen.dart';
@@ -56,6 +57,44 @@ void main() {
     expect(result.repeatedWindowStartHour, 3);
     expect(result.repeatedWindowHours, 2);
     expect(result.repeatedWindowDates, 3);
+  });
+
+  test('window evidence uses only the same accepted positive dates and starts',
+      () {
+    final saved = SpikeCaptureTimingDay.fromStarts(
+      day: _at(18, 0),
+      throughMs: _at(18, 6).millisecondsSinceEpoch,
+      capturedAtMs: _at(18, 7).millisecondsSinceEpoch,
+      starts: [
+        _at(18, 3, 14).millisecondsSinceEpoch,
+        _at(18, 4, 1).millisecondsSinceEpoch,
+      ],
+    )!;
+    final retained = _event(19, 3, 55, 147);
+    final trend = computeSpikeTimingTrend([
+      // The clean capture supersedes the retained subset on this date.
+      _row(18, [_event(18, 3, 14)], count: 2),
+      _row(19, [retained, retained, _event(19, 13, 1)], count: 8),
+      _row(20, [_event(20, 4, 23, 121)]),
+      _row(21, []),
+      _row(17, null, count: 5),
+    ], now: _at(21, 6), cleanReads: {saved.date: saved});
+
+    final window = trend.repeatedWindows.first;
+    expect((window.startHour, window.hours, window.dates), (3, 2, 3));
+    expect(window.evidence.map((e) => e.date),
+        ['2026-12-20', '2026-12-19', '2026-12-18']);
+    expect(window.evidence.map((e) => e.starts), [1, 1, 2]);
+    final legacy = window.evidence[1];
+    expect(legacy.fromCleanRead, isFalse);
+    expect(legacy.retainedEvents.single.startMs, retained.startMs);
+    expect(legacy.retainedEvents.single.peakBpm, 147);
+    final clean = window.evidence.last;
+    expect(clean.fromCleanRead, isTrue);
+    expect(clean.readThroughMs, saved.throughMs);
+    expect(clean.capturedAtMs, saved.capturedAtMs);
+    expect(clean.retainedEvents, isEmpty);
+    expect(() => window.evidence.clear(), throwsUnsupportedError);
   });
 
   test('narrower hour is preferred rather than widening a tied window', () {
@@ -184,6 +223,52 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('3 AM–5 AM'), findsOneWidget);
     expect(find.text('3 dates'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('supporting dates disclose original starts only and can collapse',
+      (tester) async {
+    final backend = _DelayedLogs()
+      ..result.complete({'entries': [], 'categories': []});
+    final saved = SpikeCaptureTimingDay.fromStarts(
+      day: _at(18, 0),
+      throughMs: _at(18, 6).millisecondsSinceEpoch,
+      capturedAtMs: _at(18, 7).millisecondsSinceEpoch,
+      starts: [_at(18, 3, 14).millisecondsSinceEpoch],
+    )!;
+    final trend = computeSpikeTimingTrend([
+      _row(18, [_event(18, 3, 14, 190)], count: 1),
+      _row(19, [_event(19, 3, 55, 147)]),
+      _row(20, [_event(20, 3, 23, 121)]),
+      _row(21, []),
+    ], now: _at(21, 6), cleanReads: {saved.date: saved});
+    await tester.pumpWidget(MaterialApp(home: TrendsScreen(
+      backend: backend,
+      spikeTimingLoader: () async => trend,
+    )));
+    await tester.pumpAndSettle();
+    expect(find.text('2026-12-18'), findsNothing);
+    await tester.tap(find.text('Supporting dates'));
+    await tester.pumpAndSettle();
+    expect(find.text('Recorded dates · 3 AM–4 AM'), findsOneWidget);
+    expect(find.textContaining('reference for a healthcare conversation'),
+        findsOneWidget);
+    // Scroll the screen to inspect the evidence rows on small test surfaces.
+    await tester.ensureVisible(find.text('2026-12-18'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 detected start in this window'), findsOneWidget);
+    expect(find.textContaining('Saved local read · through'), findsOneWidget);
+    expect(find.text('Hour buckets only; exact starts and peaks unavailable.'),
+        findsOneWidget);
+    expect(find.textContaining('190 bpm'), findsNothing);
+    expect(find.text('2026-12-21'), findsNothing);
+    await tester.ensureVisible(find.text('2026-12-19'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('event peak 147 bpm'), findsOneWidget);
+    await tester.ensureVisible(find.text('Hide supporting dates'));
+    await tester.tap(find.text('Hide supporting dates'));
+    await tester.pumpAndSettle();
+    expect(find.text('2026-12-18'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
