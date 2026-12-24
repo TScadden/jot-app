@@ -859,15 +859,23 @@ class HealthHistorySync {
           biometrics.spikeInputs.isForOwner(todayStr, stamp)) {
         return false;
       }
+      final day = DateTime(now.year, now.month, now.day);
+      final v3Observation = biometrics.supportsSpikeCaptureV3
+          ? await biometrics.beginSpikeCaptureV3(day, stamp) : null;
       final outcome = await _hc.readHrDayChunked(
-        day: DateTime(now.year, now.month, now.day),
+        day: day,
         budget: spikeSummaryDayBudget,
         clock: _now,
         windowTimeout: _readTimeout < HealthConnectService.chunkedWindowTimeout
             ? _readTimeout
             : HealthConnectService.chunkedWindowTimeout,
       );
+      final v3FinishedAtMs = v3Observation == null ? null : _now().millisecondsSinceEpoch;
       if (!hrDayReadClean(outcome)) return false;
+      if (v3Observation != null && v3FinishedAtMs != null) {
+        await biometrics.recordSpikeCaptureV3(observation:v3Observation,
+          outcome:outcome,stamp:stamp,finishedAtMs:v3FinishedAtMs);
+      }
       final highMs = extractSpikeHighMs(outcome.value);
       if (highMs == null) return false;
       return await biometrics.sendSpikeInputFor(
@@ -2126,6 +2134,8 @@ class HealthHistorySync {
           final parts = dateStr.split('-');
           final day = DateTime(int.parse(parts[0]),
               int.parse(parts[1]), int.parse(parts[2]));
+          final v3Observation = _biometricsSync?.supportsSpikeCaptureV3 == true
+              ? await _biometricsSync!.beginSpikeCaptureV3(day,stamp) : null;
           HcReadOutcome<List<HrSample>> dayOutcome;
           try {
             dayOutcome = await _hc.readHrDayChunked(
@@ -2148,6 +2158,7 @@ class HealthHistorySync {
                 value: const [],
                 errorCode: 'HR_SAMPLES_READ_FAILED');
           }
+          final v3FinishedAtMs = v3Observation == null ? null : _now().millisecondsSinceEpoch;
           // Clean gate, per day: every window landed (no error,
           // no partial, ledger shows zero missing).
           if (!_store.stampIsCurrent(stamp)) return false;
@@ -2287,6 +2298,13 @@ class HealthHistorySync {
             obtainedAtMs: nowMs,
           )) {
             spikeSummaryDurableDates.add(dateStr);
+            // v3 derives only here, on the original full clean examined
+            // query outcome. Never from the salvage branch, cached merged
+            // series, top-event sample or elapsed coverage marks.
+            if (v3Observation != null && v3FinishedAtMs != null) {
+              await _biometricsSync!.recordSpikeCaptureV3(observation:v3Observation,
+                outcome:dayOutcome,stamp:stamp,finishedAtMs:v3FinishedAtMs);
+            }
             await markSpikeCoverage({dateStr}, receivedData: summary != null);
             // No extra Health Connect call: the same clean detection already
             // segmented every event before ranking its top five. Only recent
