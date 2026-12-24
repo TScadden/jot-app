@@ -328,7 +328,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(calls, ['bodyFat','leanBodyMass','boneMass','bodyTemperature','bmr']);
     final expected = {'bodyFat':'0','leanBodyMass':'110.23','boneMass':'4.96',
-      'bodyTemperature':'36.50','bmr':'1500'};
+      'bodyTemperature':'97.70','bmr':'1500'};
     for(final entry in expected.entries) {
       final card=find.byKey(ValueKey('key_metrics_withings_${entry.key}'));
       await tester.ensureVisible(card);
