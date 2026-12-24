@@ -39,17 +39,48 @@ class SpikeCaptureZoneDay {
         _zonesReady = true;
       }
       final loc = tz.getLocation(zoneId);
-      final start = tz.TZDateTime(loc,civilDay.year,civilDay.month,civilDay.day);
-      final end = tz.TZDateTime(loc,civilDay.year,civilDay.month,civilDay.day+1);
-      if (start.year != civilDay.year || start.month != civilDay.month ||
-          start.day != civilDay.day || end.millisecondsSinceEpoch <= start.millisecondsSinceEpoch ||
-          start.millisecondsSinceEpoch % _minuteMs != 0 ||
-          end.millisecondsSinceEpoch % _minuteMs != 0) { return null; }
-      final offset = start.timeZoneOffset.inMinutes;
-      if (offset < -720 || offset > 840) return null;
-      return SpikeCaptureZoneDay._(
-        _date(civilDay.year,civilDay.month,civilDay.day),zoneId,loc,
-        start.millisecondsSinceEpoch,end.millisecondsSinceEpoch,offset);
+      final label=_date(civilDay.year,civilDay.month,civilDay.day);
+      bool belongs(int ms) {
+        final local=tz.TZDateTime.fromMillisecondsSinceEpoch(loc,ms);
+        return local.year==civilDay.year && local.month==civilDay.month &&
+            local.day==civilDay.day;
+      }
+      var startMs=tz.TZDateTime(loc,civilDay.year,civilDay.month,civilDay.day)
+          .millisecondsSinceEpoch;
+      var endMs=tz.TZDateTime(loc,civilDay.year,civilDay.month,civilDay.day+1)
+          .millisecondsSinceEpoch;
+      // The timezone constructor can resolve a missing local midnight to
+      // the previous date or a repeated midnight to the second occurrence.
+      // Verify both sides of both boundaries, not just their hour fields.
+      // Normal dates take the fast path. Resolve exceptional dates using
+      // actual minute instants; UTC search includes every supported offset.
+      if(startMs%_minuteMs!=0 || endMs%_minuteMs!=0 ||
+          endMs<=startMs || !belongs(startMs) ||
+          belongs(startMs-_minuteMs) || !belongs(endMs-_minuteMs) ||
+          belongs(endMs)) {
+        final nominal=DateTime.utc(civilDay.year,civilDay.month,civilDay.day)
+            .millisecondsSinceEpoch;
+        int? first,last;
+        for(var ms=nominal-15*60*_minuteMs;
+            ms<=nominal+40*60*_minuteMs;ms+=_minuteMs) {
+          if(belongs(ms)) {
+            // A discontiguous civil date cannot be represented as a single
+            // clean native day range. Refuse instead of inventing coverage.
+            if(last!=null) return null;
+            first??=ms;
+          } else if(first!=null && last==null) {
+            last=ms;
+          }
+        }
+        if(first==null || last==null) return null; // fully skipped civil date
+        startMs=first;
+        endMs=last;
+      }
+      final offset=tz.TZDateTime.fromMillisecondsSinceEpoch(loc,startMs)
+          .timeZoneOffset.inMinutes;
+      if (offset < -720 || offset > 840 ||
+          endMs-startMs > 1500*_minuteMs) { return null; }
+      return SpikeCaptureZoneDay._(label,zoneId,loc,startMs,endMs,offset);
     } catch (_) {
       return null;
     }
