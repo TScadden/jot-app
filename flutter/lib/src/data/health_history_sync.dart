@@ -2858,7 +2858,9 @@ class HealthHistorySync {
     final battery = _batteryStore;
     final owner = historyStamp.email;
     if (battery == null || owner == null ||
-        !_store.stampIsCurrent(historyStamp)) return;
+        !_store.stampIsCurrent(historyStamp)) {
+      return;
+    }
     try {
       final stamp = await battery.admitCapture(owner: owner, admission: admission);
       if (stamp == null) return;
@@ -2868,7 +2870,9 @@ class HealthHistorySync {
       final date = _historyDateStr(now);
       final inputs = await battery.readScoreInputs(date, history: _store);
       if (!current() || inputs == null || inputs.rhrBaseline == null ||
-          inputs.scoreValue == null || inputs.legsPresent < 2) return;
+          inputs.scoreValue == null || inputs.legsPresent < 2) {
+        return;
+      }
       final start = DateTime(now.year, now.month, now.day).millisecondsSinceEpoch;
       final cutoff = now.millisecondsSinceEpoch;
       final saved = await _seriesStore.readSavedDayForSync(date, owner)
@@ -2884,7 +2888,9 @@ class HealthHistorySync {
       if (catchUp && through < cutoff - const Duration(minutes: 5).inMilliseconds) {
         // Do not write into an in-memory Heart store bound to another owner.
         if (_seriesStore.ownerEmail != null &&
-            _seriesStore.ownerEmail != owner) return;
+            _seriesStore.ownerEmail != owner) {
+          return;
+        }
         final end = math.min(cutoff, through + const Duration(hours: 1).inMilliseconds);
         final outcome = await _hc.readHrDayChunked(
           day: DateTime(now.year, now.month, now.day),
@@ -2901,7 +2907,9 @@ class HealthHistorySync {
               s.timeMs >= through && s.timeMs < cleanThrough)];
           through = cleanThrough;
           if (!current() || (_seriesStore.ownerEmail != null &&
-              _seriesStore.ownerEmail != owner)) return;
+              _seriesStore.ownerEmail != owner)) {
+            return;
+          }
           await _seriesStore.mergeDay(
             dateStr: date, samples: samples, coveredThroughMs: through,
             ownerEmail: owner,
@@ -2910,12 +2918,16 @@ class HealthHistorySync {
       }
       if (!current() ||
           through < cutoff - const Duration(minutes: 5).inMilliseconds ||
-          samples.isEmpty) return;
+          samples.isEmpty) {
+        return;
+      }
       final previous = battery.peekDay(date);
       if (previous != null && previous.computedAtMs >= through &&
           previous.rhrBaselineUsed != null &&
           previous.zoneMinutesRest + previous.zoneMinutesSteady +
-              previous.zoneMinutesHigh + previous.zoneMinutesPeak > 0) return;
+              previous.zoneMinutesHigh + previous.zoneMinutesPeak > 0) {
+        return;
+      }
       await _updateBatteryForDay(
         dateStr: date, todayStr: date, samples: samples, nowMs: through,
         historyStamp: historyStamp, admission: admission,
