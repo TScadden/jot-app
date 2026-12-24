@@ -556,4 +556,17 @@ void main() {
     expect(find.text('61'), findsNothing);
   });
 
+  testWidgets('confirmed empty device day is not mislabeled as provider failure', (tester) async {
+    final profile = _profile();
+    final hc = _EmptyGenericDevice();
+    final history = _PickerHistory();
+    await _mount(tester, profile, hc, history, await _snapshot());
+    profile.pull.complete({'todayAvgHr': 70});
+    history.finish();
+    await tester.pumpAndSettle();
+    expect(find.text('70'), findsOneWidget);
+    expect(find.text('Reading unavailable'), findsNothing);
+    expect(find.text('No Data Recorded'), findsWidgets);
+  });
+
 }

@@ -590,17 +590,17 @@ void main() {
         token: 't',
       );
       // Health Connect is unavailable in tests → hcConnected=false,
-      // resting HR + calories show honest empty states.
+      // other failed device reads show unavailable, never fake empty data.
       await pumpScreen(tester, KeyMetricsScreen(backend: backend, healthConnect: _FakeHc(), historyQueries: _EmptyKeyMetricsHistory()));
       expect(find.text('78'), findsOneWidget);
       expect(find.text('bpm'), findsWidgets); // R53 B12: unit typeset lowercase per Mira rulings §8
       expect(find.text('154'), findsOneWidget); // 70kg → lbs
       // Metric cards are now content-sized equal-height row pairs.
       // They remain in a lazy vertical list. Scroll to the final row
-      // and verify the same honest missing-data label, without
+      // and verify the honest unavailable label, without
       // depending on the old fixed-aspect GridView implementation.
       await tester.scrollUntilVisible(
-        find.text('No Data Recorded'),
+        find.text('Reading unavailable'),
         300,
         scrollable: find
             .descendant(
@@ -609,10 +609,10 @@ void main() {
             .first,
       );
       await tester.pumpAndSettle();
-      expect(find.text('No Data Recorded'), findsWidgets);
+      expect(find.text('Reading unavailable'), findsWidgets);
     });
 
-    testWidgets('zero avg HR → No Data Recorded (never charted)',
+    testWidgets('zero avg HR never charted; failed provider reads stay unknown',
         (tester) async {
       final backend = backendWith(
         MockClient((_) async => http.Response(
@@ -624,7 +624,7 @@ void main() {
       );
       await pumpScreen(tester, KeyMetricsScreen(backend: backend, healthConnect: _FakeHc(), historyQueries: _EmptyKeyMetricsHistory()));
       expect(find.text('0'), findsNothing);
-      expect(find.text('No Data Recorded'), findsWidgets);
+      expect(find.text('Reading unavailable'), findsWidgets);
     });
 
     testWidgets('auth failure → honest error, no crash', (tester) async {

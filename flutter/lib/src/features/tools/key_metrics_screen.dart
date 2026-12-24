@@ -138,6 +138,8 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
   // protocol; default construction must not replace it between reads.
   late final HealthConnectService _hc = widget.healthConnect ?? HealthConnectService();
 
+
+
   /// R70 WS2 — one union reader instance for the screen, so its
   /// per-metric failure tracking (the service's error code) always
   /// refers to the same HealthConnectService the union reads from.
@@ -253,17 +255,21 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
   /// replies are delivered one message at a time and Dart
   /// microtasks (these continuations) flush between messages, so
   /// the first continuation to run after a code is set belongs to
-  /// the read that set it: failure attribution stays per-read,
-  /// exactly as the sequential [_readGuarded] (the same protocol
-  /// the union reader uses — see health_history_queries.dart).
+  /// the read that set it in the original injected service seam.
+  /// Production requests now each own their diagnostic slots, so a
+  /// late reply or a sibling cannot overwrite the failure signal.
   /// A throwing / timed-out read still reports failed via the
   /// catch, and only for itself.
   Future<({T? value, bool failed})> _readGuardedClaim<T>(
-      Future<T> Function() call) async {
+      HealthConnectService reader, Future<T> Function() call) async {
+    if (widget.healthConnect == null) {
+      reader.lastReadErrorCode = null;
+      reader.lastPartialErrorCode = null;
+    }
     try {
       final value = await call().timeout(const Duration(seconds: 10));
-      final failed = _hc.lastReadErrorCode != null;
-      if (failed) _hc.lastReadErrorCode = null;
+      final failed = reader.lastReadErrorCode != null;
+      if (failed) reader.lastReadErrorCode = null;
       // B-01: a PARTIAL signal is claimed the same way and counts
       // as failed FOR CACHE ADMISSION — a partial HR read (some
       // chunks missing) must not let the assembled result enter
@@ -272,8 +278,8 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
       // BOTH codes null). The value itself is still returned and
       // displayed exactly as before; only the session caching of
       // the result changes.
-      final partial = _hc.lastPartialErrorCode != null;
-      if (partial) _hc.lastPartialErrorCode = null;
+      final partial = reader.lastPartialErrorCode != null;
+      if (partial) reader.lastPartialErrorCode = null;
       return (value: value, failed: failed || partial);
     } catch (_) {
       return (value: null, failed: true);
@@ -286,13 +292,18 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
   /// its honest empty value as a clean (non-failed) result; an
   /// unknown grant layer attempts, exactly like the claim read.
   Future<({T? value, bool failed})> _attempted<T>(Set<String> permissions,
-      Future<T> Function() call, T emptyValue,
+      Future<T> Function(HealthConnectService) call, T emptyValue,
       {bool anySufficient = false}) {
     if (!hcShouldAttemptRead(permissions, _grantSnapshot?.missingIfKnown,
         anySufficient: anySufficient)) {
       return Future.value((value: emptyValue, failed: false));
     }
-    return _readGuardedClaim(call);
+    // Scalar bridge errors use instance-wide slots. A private reader per
+    // production request prevents both parallel and timed-out predecessor
+    // calls from misattributing errors. All readers use the same channel;
+    // constructing one doesn't issue a provider request.
+    final reader = widget.healthConnect ?? HealthConnectService();
+    return _readGuardedClaim(reader, () => call(reader));
   }
 
   /// Soft budget for the screen's fresh history refresh, with the
@@ -612,18 +623,18 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
       // ITS OWN permission gate (against the snapshot stored by
       // [_load]); a gated-off read reports its honest empty value
       // and never touches the bridge.
-      final hrFuture = _attempted(heartPermissions,
-          () => _hc.readHeartRateSamples(key), const <HrSample>[]);
-      final restingFuture = _attempted(restingHeartRatePermissions,
-          () => _hc.readRestingHeartRate(key), null);
+      final hrFuture = _attempted( heartPermissions,
+          (reader) => reader.readHeartRateSamples(key), const <HrSample>[]);
+      final restingFuture = _attempted( restingHeartRatePermissions,
+          (reader) => reader.readRestingHeartRate(key), null);
       final weightFuture = _attempted(
-          weightPermissions, () => _hc.readLatestWeightKg(), null);
-      final respFuture = _attempted(respiratoryRatePermissions,
-          () => _hc.readRespiratoryRate(key), null);
-      final oxyFuture = _attempted(oxygenSaturationPermissions,
-          () => _hc.readOxygenSaturation(key), null);
+          weightPermissions, (reader) => reader.readLatestWeightKg(), null);
+      final respFuture = _attempted( respiratoryRatePermissions,
+          (reader) => reader.readRespiratoryRate(key), null);
+      final oxyFuture = _attempted( oxygenSaturationPermissions,
+          (reader) => reader.readOxygenSaturation(key), null);
       final hrvFuture =
-          _attempted(hrvPermissions, () => _hc.readHrvRmssd(key), null);
+          _attempted( hrvPermissions, (reader) => reader.readHrvRmssd(key), null);
 
       _MetricsData snapshot() => _MetricsData(
         avgHr: avgHr,
@@ -639,6 +650,10 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
       // Handlers run as each independent result lands, not in the
       // order in which the requests were issued. A slow HR request
       // cannot keep a fast oxygen/HRV/weight tile on a skeleton.
+      // Production readers can resolve a clean null independently.
+      // An injected legacy service sharing diagnostic slots leaves
+      // nulls pending until failure status for the batch is known.
+      // Real values always paint immediately.
       final results = <Future<void>>[
         hrFuture.then((hr) async {
           anyReadFailed = anyReadFailed || hr.failed;
@@ -648,7 +663,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
               ? await compute(daytimeHeartRateAvg, samples)
               : daytimeHeartRateAvg(samples);
           if (daytime != null) avgHr = daytime;
-          await onPartial(snapshot(), {_mHr});
+          await onPartial(snapshot(), avgHr != null || hr.failed || widget.healthConnect == null ? {_mHr} : const {});
         }),
         restingFuture.then((resting) async {
           anyReadFailed = anyReadFailed || resting.failed;
@@ -668,35 +683,45 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
             if (hist.failed) unavailable.add(_mResting);
             restingHr = hist.value?.restingHr[key];
           }
-          await onPartial(snapshot(), {_mResting});
+          await onPartial(snapshot(), restingHr != null || resting.failed || widget.healthConnect == null ? {_mResting} : const {});
         }),
         weightFuture.then((weight) async {
           anyReadFailed = anyReadFailed || weight.failed;
           if (weight.failed) unavailable.add(_mWeight);
           final weightKg = weight.value;
           if (weightKg != null && weightKg > 0) weightLbs = weightKg * 2.20462;
-          await onPartial(snapshot(), {_mWeight});
+          await onPartial(snapshot(), weightLbs != null || weight.failed || widget.healthConnect == null ? {_mWeight} : const {});
         }),
         respFuture.then((resp) async {
           anyReadFailed = anyReadFailed || resp.failed;
           if (resp.failed) unavailable.add(_mBreathing);
           breathing = nonZeroDouble(resp.value);
-          await onPartial(snapshot(), {_mBreathing});
+          await onPartial(snapshot(), breathing != null || resp.failed || widget.healthConnect == null ? {_mBreathing} : const {});
         }),
         oxyFuture.then((oxy) async {
           anyReadFailed = anyReadFailed || oxy.failed;
           if (oxy.failed) unavailable.add(_mOxygen);
           oxygen = nonZeroDouble(oxy.value);
-          await onPartial(snapshot(), {_mOxygen});
+          await onPartial(snapshot(), oxygen != null || oxy.failed || widget.healthConnect == null ? {_mOxygen} : const {});
         }),
         hrvFuture.then((hrvRes) async {
           anyReadFailed = anyReadFailed || hrvRes.failed;
           if (hrvRes.failed) unavailable.add(_mHrv);
           hrv = nonZeroDouble(hrvRes.value);
-          await onPartial(snapshot(), {_mHrv});
+          await onPartial(snapshot(), hrv != null || hrvRes.failed || widget.healthConnect == null ? {_mHrv} : const {});
         }),
       ];
       await Future.wait(results);
+      if (anyReadFailed && widget.healthConnect != null) {
+        // Fail closed for missing readings only; no cached real
+        // value is discarded just because another metric failed.
+        if (avgHr == null) unavailable.add(_mHr);
+        if (weightLbs == null) unavailable.add(_mWeight);
+        if (breathing == null) unavailable.add(_mBreathing);
+        if (oxygen == null) unavailable.add(_mOxygen);
+        if (restingHr == null) unavailable.add(_mResting);
+        if (hrv == null) unavailable.add(_mHrv);
+      }
 
     }
 
