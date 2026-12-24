@@ -64,7 +64,6 @@ import 'package:tabs_lab/src/data/health_data.dart'
     show HrSample, computeDailyHrSpikeSummary;
 import 'package:tabs_lab/src/data/health_connect_service.dart' show HcReadOutcome;
 import 'package:tabs_lab/src/data/spike_capture_v3.dart';
-import 'package:tabs_lab/src/data/spike_capture_v3_outbox.dart';
 import 'package:tabs_lab/src/data/spike_capture_v3_sync.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/heart_day_series_store.dart';
@@ -99,9 +98,10 @@ class DailyBiometricsSync {
     this._outcomePoster,
     this._watchHint,
     SpikeCaptureV3Sync? v3,
+    TabsBackend? backend,
     required Future<List<DailyBiometrics>> Function() this._fetcher,
     required Future<String?> Function() this._ownerProvider,
-  }) : _backend = null, _v3Override = v3;
+  }) : _backend = backend, _v3Override = v3;
 
   final HealthHistoryStore store;
   final TabsBackend? _backend;
@@ -223,40 +223,32 @@ class DailyBiometricsSync {
       final ok = await poster(rows);
       return (ok: ok, code: ok ? 'sent' : 'failed', reason: null);
     }
-    // The enabled v3 lane must not send independently merged legacy
-    // spike fields for days with a verified observed atomic server floor.
-    // Pin the existing auth generation across the extra local lookup.
-    var outbound=rows;
+    // Legacy transport must keep working even if a previously verified
+    // atomic day is followed by a backend rollback. Never suppress these
+    // fields based on a client floor or a capability GET that can race a
+    // rollback. On v3 servers the shared reader always prefers the atomic
+    // capture; ordinary legacy writes cannot downgrade that evidence.
     final backend=_backend!;
     final v3=_v3;
     DailyBiometricsPostOutcome outcome;
     if(v3!=null && v3.enabled) {
       final stamp=store.ownerStamp;
       final session=await backend.captureCoachActionSession();
-      if(session==null || session.owner!=stamp.email || !store.stampIsCurrent(stamp)) {
+      if(session==null || session.owner!=stamp.email ||
+          !store.stampIsCurrent(stamp)) {
         return (ok:false,code:'no_session',reason:null);
-      }
-      final verified=await v3.verifiedDates(session.owner);
-      outbound=stripAcknowledgedLegacySpikes(rows,verified);
-      if(!store.stampIsCurrent(stamp) || await backend.captureCoachActionSession()!=session) {
-        return (ok:false,code:'no_session',reason:null);
-      }
-      if(outbound.isEmpty) {
-        // Existing verified receipt, no new legacy network write or false
-        // transport/stamp claim. The v3 flush owns any newer observation.
-        return (ok:true,code:'verified_capture_present',reason:null);
       }
       outcome=await TabsBackend.forSession(session.generation,
-        ()=>backend.postDailyBiometricsRowsWithOutcome(outbound));
+        ()=>backend.postDailyBiometricsRowsWithOutcome(rows));
     } else {
-      outcome=await backend.postDailyBiometricsRowsWithOutcome(outbound);
+      outcome=await backend.postDailyBiometricsRowsWithOutcome(rows);
     }
     // Watch freeze diagnosis (Dec 19, 2026): every production send
     // leaves its outcome on the Heart read diagnostics card.
     await store.recordBiometricsPostOutcome(
       code: outcome.code,
       reason: outcome.reason,
-      rows: outbound.length,
+      rows: rows.length,
       atMs: DateTime.now().millisecondsSinceEpoch,
     );
     unawaited(DeviceDiagnosticsUpload.instance.send('biometrics-${outcome.code}'));
