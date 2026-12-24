@@ -149,6 +149,18 @@ Future<void> _openTool(WidgetTester t,String name,Type expected)async{
   expect(find.byType(ToolPlaceholderScreen),findsNothing);
 }
 
+/// Consistency package: the consistency card now sits between the
+/// habit grid and the add button, so the button can start below
+/// the fold on the test viewport. Scroll it in before tapping.
+Future<void> _tapHabitAddButton(WidgetTester t) async {
+  final finder = find.text('+ Add new routine habit...');
+  if (finder.evaluate().isEmpty) {
+    await t.scrollUntilVisible(finder, 200,
+        scrollable: find.byType(Scrollable).first);
+  }
+  await _tap(t, finder);
+}
+
 void main(){
   late _Server server;
   late Map<String,String> disk;
@@ -284,7 +296,7 @@ void main(){
     await http.runWithClient(()async{
       await tools(t);
       await _openTool(t,'Habits',HabitsScreen);
-      await _tap(t,find.text('+ Add new routine habit...'));
+      await _tapHabitAddButton(t);
       await t.enterText(find.byType(TextField).last,'Read for ten minutes');
       await _tap(t,find.text('Add habit'));
       await _frames(t);
