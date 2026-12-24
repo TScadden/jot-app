@@ -25,7 +25,7 @@ class SpikeCaptureObservation {
 /// sampling remain unchanged when the server has no verified capability.
 class SpikeCaptureV3Sync {
   final SpikeCaptureV3Outbox outbox;
-  final SpikeCaptureV3Post _post;
+  final SpikeCaptureV3Post post;
   final Future<String?> Function() _zoneReader;
   final DateTime Function() _clock;
   final bool enabled;
@@ -44,11 +44,10 @@ class SpikeCaptureV3Sync {
   );
 
   SpikeCaptureV3Sync.withDeps({
-    required this.outbox,required SpikeCaptureV3Post post,
+    required this.outbox,required this.post,
     required this.enabled,Future<String?> Function()? zoneReader,
     DateTime Function()? clock,
-  }): // ignore: prefer_initializing_formals
-      _post=post,_zoneReader=zoneReader??_deviceZone,_clock=clock??DateTime.now;
+  }): _zoneReader=zoneReader??_deviceZone,_clock=clock??DateTime.now;
 
   static Future<String?> _deviceZone() async {
     try {
@@ -142,7 +141,7 @@ class SpikeCaptureV3Sync {
     try {
       final batch=await outbox.pending(epoch,nowMs:_clock().millisecondsSinceEpoch);
       if(batch==null || await PatternsCacheSession.capture()!=epoch) return <String>{};
-      final result=await _post(batch,epoch);
+      final result=await post(batch,epoch);
       if(await PatternsCacheSession.capture()!=epoch) return <String>{};
       final acks=result.acks;
       if(acks==null) {
