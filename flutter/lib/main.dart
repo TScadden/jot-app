@@ -16,6 +16,7 @@ import 'package:tabs_lab/src/data/revenuecat_service.dart';
 import 'package:tabs_lab/src/data/bandit_preference_store.dart';
 import 'package:tabs_lab/src/data/coach_memory_store.dart';
 import 'package:tabs_lab/src/data/cosmetics_service.dart';
+import 'package:tabs_lab/src/data/crash_breadcrumb_store.dart';
 import 'package:tabs_lab/src/data/crash_reporting.dart';
 import 'package:tabs_lab/src/data/first_run_sync.dart';
 import 'package:tabs_lab/src/data/reminder_alarm_sync.dart';
@@ -394,6 +395,18 @@ Future<void> _bootstrap() async {
   // opening with no slack. Warm it here instead, bounded so a slow or
   // broken asset read can never hold app start; the opening draws it
   // at the same size, so this decode is the one it will use.
+  // Crash breadcrumb (Dec 24, 2026): mark this run as in progress and
+  // read what the previous one left behind, so the next diagnostics
+  // upload can say what the last crash was — and, for a process the
+  // system killed, that there was no Dart error at all. Bounded and
+  // silent: a slow or failed disk read must not hold the opening.
+  unawaited(() async {
+    try {
+      await CrashBreadcrumbStore.instance
+          .markRunning(build: null)
+          .timeout(const Duration(seconds: 2));
+    } catch (_) {}
+  }());
   await _precacheOpeningLogo();
   runApp(
     TabsLabApp(
@@ -3236,6 +3249,15 @@ class _AppFlowState extends State<AppFlow>
     // wrapper capture.)
     if (state == AppLifecycleState.paused) {
       Analytics.capture(AnalyticsEvent.appBackgrounded);
+    }
+    // Crash breadcrumb: the app left the foreground under its own
+    // steam, so the next launch must not read this run as killed.
+    // Detached is the clean shutdown proper; paused is recorded too
+    // because Android kills a backgrounded app without ever
+    // delivering detached.
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      unawaited(CrashBreadcrumbStore.instance.markCleanExit());
     }
     // Forward resumes to the billing sync (native ON_RESUME →
     // checkSubscriptionStatus).

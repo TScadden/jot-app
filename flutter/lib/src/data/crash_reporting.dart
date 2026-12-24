@@ -5,6 +5,7 @@ import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show appFlavor;
 import 'package:sentry_flutter/sentry_flutter.dart';
+import 'crash_breadcrumb_store.dart';
 
 /// Crash and non-fatal error reporting — Juno Ruling
 /// 2026-10-27-crash-tracking (Ruling 4, C1–C14) is the constraints
@@ -519,6 +520,7 @@ abstract final class CrashReporting {
   static void _reportInertFanOut(Object error, StackTrace stackTrace) {
     _reportLocally(error, stackTrace);
     _reportToCrashlytics(error, stackTrace, fatal: true);
+    _recordBreadcrumb(error, stackTrace);
   }
 
   /// Enabled-mode fan-out: Sentry first (unchanged), then
@@ -527,6 +529,24 @@ abstract final class CrashReporting {
   static void _reportEnabledFanOut(Object error, StackTrace stackTrace) {
     _reportToSentry(error, stackTrace);
     _reportToCrashlytics(error, stackTrace, fatal: true);
+    _recordBreadcrumb(error, stackTrace);
+  }
+
+  /// The on-device breadcrumb sink (Dec 24, 2026). Sentry and
+  /// Crashlytics both collect these errors, but neither can be read
+  /// from a Claude session, so a session asked why the app keeps
+  /// closing has had to ask the person what they were doing. This
+  /// writes the error's TYPE and our own stack frames — never its
+  /// message, which can carry health values — where the device
+  /// diagnostics upload can carry them out. Never throws and never
+  /// awaits: a breadcrumb must not delay or alter the crash path it
+  /// describes.
+  static void _recordBreadcrumb(Object error, StackTrace stackTrace) {
+    try {
+      unawaited(CrashBreadcrumbStore.instance
+          .recordFatal(error, stackTrace)
+          .catchError((_) {}));
+    } catch (_) {}
   }
 
   /// The Crashlytics sink. Every C6 path is an UNCAUGHT error, so
