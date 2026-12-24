@@ -914,6 +914,12 @@ class _SpikeTimingCard extends StatelessWidget {
           const SizedBox(height: 6),
           Text(detail, style: TextStyle(fontSize: 13,
               color: NotelColors.textPrimary)),
+          if (trend.repeatedWindows.isNotEmpty &&
+              trend.repeatedWindows.first.evidence.isNotEmpty)
+            _SpikeEvidenceDisclosure(
+              window: trend.repeatedWindows.first,
+              primary: true,
+            ),
           if (trend.repeatedWindows.length > 1)
             Material(
               color: Colors.transparent,
@@ -926,17 +932,7 @@ class _SpikeTimingCard extends StatelessWidget {
                 for (final window in trend.repeatedWindows.skip(1))
                   Padding(
                     padding: const EdgeInsets.only(bottom: 10),
-                    child: Row(
-                      children: [
-                        Expanded(child: Text(
-                          '${_formatHour(window.startHour)}–'
-                          '${_formatHour((window.startHour + window.hours) % 24)}',
-                          style: TextStyle(color: NotelColors.textPrimary),
-                        )),
-                        Text('${window.dates} dates',
-                            style: TextStyle(color: NotelColors.textSecondary)),
-                      ],
-                    ),
+                    child: _SpikeEvidenceDisclosure(window: window),
                   ),
               ],
               ),
@@ -964,6 +960,156 @@ class _SpikeTimingCard extends StatelessWidget {
                 'This describes recorded timing, not a medical finding.',
               style: TextStyle(fontSize: 12, height: 1.4,
                   color: NotelColors.textSecondary)),
+        ],
+      ),
+    );
+  }
+}
+
+
+/// Positive observations only. Build evidence rows on demand, inline in the
+/// owner-scoped Trends card rather than keeping a separate modal route alive.
+class _SpikeEvidenceDisclosure extends StatefulWidget {
+  final RepeatedSpikeWindow window;
+  final bool primary;
+
+  const _SpikeEvidenceDisclosure({
+    required this.window,
+    this.primary = false,
+  });
+
+  @override
+  State<_SpikeEvidenceDisclosure> createState() =>
+      _SpikeEvidenceDisclosureState();
+}
+
+class _SpikeEvidenceDisclosureState extends State<_SpikeEvidenceDisclosure> {
+  bool _open = false;
+
+  @override
+  void didUpdateWidget(covariant _SpikeEvidenceDisclosure oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.window != widget.window) {
+      _open = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final window = widget.window;
+    final label = '${_formatHour(window.startHour)}–'
+        '${_formatHour((window.startHour + window.hours) % 24)}';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (widget.primary)
+          TextButton.icon(
+            onPressed: () => setState(() => _open = !_open),
+            icon: Icon(_open ? Icons.expand_less : Icons.expand_more, size: 16),
+            label: Text(_open ? 'Hide supporting dates' : 'Supporting dates'),
+            style: TextButton.styleFrom(
+              foregroundColor: NotelColors.primaryText,
+              padding: EdgeInsets.zero,
+              visualDensity: VisualDensity.compact,
+            ),
+          )
+        else
+          InkWell(
+            onTap: window.evidence.isEmpty
+                ? null
+                : () => setState(() => _open = !_open),
+            child: Row(
+              children: [
+                Expanded(child: Text(label,
+                    style: TextStyle(color: NotelColors.textPrimary))),
+                Text('${window.dates} dates',
+                    style: TextStyle(color: NotelColors.textSecondary)),
+                if (window.evidence.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 8),
+                    child: Icon(_open ? Icons.expand_less : Icons.expand_more,
+                        size: 16, color: NotelColors.primaryText),
+                  ),
+              ],
+            ),
+          ),
+        if (_open && window.evidence.isNotEmpty) ...[
+          Text(
+            'Recorded dates · $label',
+            style: TextStyle(fontWeight: FontWeight.w700,
+                color: NotelColors.textPrimary),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Last 30 days, device-local time. These recorded observations '
+            '(≥100 bpm) can be a reference for a healthcare conversation. '
+            'Missing events do not establish absence, and saved reads '
+            'do not establish continuous tracking.',
+            style: TextStyle(fontSize: 12, height: 1.4,
+                color: NotelColors.textSecondary),
+          ),
+          for (final evidence in window.evidence)
+            _SpikeEvidenceDateRow(evidence: evidence),
+        ],
+      ],
+    );
+  }
+}
+
+class _SpikeEvidenceDateRow extends StatelessWidget {
+  final SpikeTimingDateEvidence evidence;
+
+  const _SpikeEvidenceDateRow({required this.evidence});
+
+  String _time(BuildContext context, int ms) =>
+      MaterialLocalizations.of(context).formatTimeOfDay(
+        TimeOfDay.fromDateTime(DateTime.fromMillisecondsSinceEpoch(ms)),
+        alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
+      );
+
+  String _dateTime(BuildContext context, int ms) {
+    final date = DateTime.fromMillisecondsSinceEpoch(ms);
+    return '${MaterialLocalizations.of(context).formatShortDate(date)} '
+        '${_time(context, ms)}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final kind = evidence.fromCleanRead ? 'detected' : 'retained';
+    final count = evidence.starts;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(evidence.date,
+              style: TextStyle(fontWeight: FontWeight.w700,
+                  color: NotelColors.textPrimary)),
+          const SizedBox(height: 3),
+          Text('$count $kind ${count == 1 ? 'start' : 'starts'} in this window',
+              style: TextStyle(color: NotelColors.textPrimary)),
+          if (evidence.fromCleanRead) ...[
+            Text(
+              'Saved local read · through '
+              '${_dateTime(context, evidence.readThroughMs!)}',
+              style: TextStyle(fontSize: 12,
+                  color: NotelColors.textSecondary),
+            ),
+            Text('Hour buckets only; exact starts and peaks unavailable.',
+                style: TextStyle(fontSize: 12,
+                    color: NotelColors.textSecondary)),
+          ] else ...[
+            Text('Retained peak-event summary (subset)',
+                style: TextStyle(fontSize: 12,
+                    color: NotelColors.textSecondary)),
+            for (final event in evidence.retainedEvents)
+              Text(
+                'Start ${_time(context, event.startMs)} · event peak '
+                '${event.peakBpm} bpm',
+                style: TextStyle(fontSize: 12,
+                    color: NotelColors.textSecondary),
+              ),
+          ],
         ],
       ),
     );

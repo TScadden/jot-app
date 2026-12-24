@@ -6,10 +6,9 @@ import 'package:tabs_lab/src/features/heart/heart_spike_review_screen.dart';
 
 /// Round 67 — Spike Review PDF export tests.
 ///
-/// The pure-logic tests pin native `PdfExporter.exportSpikesToPdf`'s
-/// OWN detection (5-minute event window — deliberately different
-/// from the review screen's 3-minute gap rule and the Heart card's
-/// window count), its duration rule, and the summary's p10 rule.
+/// The pure-logic tests pin the canonical five-minute event window shared
+/// by the Heart card, review and PDF, its duration rule and the summary's
+/// p10 rule.
 /// Widget tests run the real screen against save/share seams.
 
 int _ms(int hour, [int minute = 0, int second = 0]) =>

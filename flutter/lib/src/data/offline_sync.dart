@@ -115,8 +115,28 @@ abstract class _OwnedBlobStore {
   String? _owner;
   String? _lastWritten;
 
+  // Cold consumers (Home, Summary and Tools) share the same secure-storage
+  // disk read per owner. A binding lease is invalidated synchronously by
+  // clear, reset or a request for another owner, before any I/O completes.
+  int _bindingGeneration = 0;
+  String? _loadingOwner;
+  Future<int?>? _loading;
+
+  int _changeBinding() {
+    _loadingOwner = null;
+    _loading = null;
+    return ++_bindingGeneration;
+  }
+
+  bool _isCurrentLease(int? lease) =>
+      lease != null &&
+      lease == _bindingGeneration &&
+      _loaded &&
+      _owner != null;
+
   @mustCallSuper
   void debugReset() {
+    _changeBinding();
     _loaded = false;
     _owner = null;
     _lastWritten = null;
@@ -130,38 +150,71 @@ abstract class _OwnedBlobStore {
   /// Loads the blob once. A blob owned by another account than
   /// [owner] is wiped and never served. With no readable [owner]
   /// nothing is served (the owner may be anyone).
-  Future<bool> _ensureFor(String? owner) async {
-    if (!_enabled) return false;
+  ///
+  /// The returned lease must still be current after the await: a
+  /// simultaneously completed reader must not read or change the
+  /// replacement account's memory when the owner changed in between.
+  Future<int?> _ensureFor(String? owner) async {
+    if (!_enabled) return null;
     final expected = _normalizeOwner(owner);
-    if (expected == null) return false;
+    if (expected == null) return null;
+    final running = _loading;
+    if (running != null && _loadingOwner == expected) return running;
+    if (_loaded && _owner == expected) return _bindingGeneration;
+
+    final generation = _changeBinding();
+    final Future<int?> flight;
     if (_loaded) {
-      if (_owner == expected) return true;
-      resetData();
       _owner = expected;
-      await _wipe();
-      return true;
+      resetData();
+      flight = _wipe().then(
+        (_) => _isCurrentLease(generation) ? generation : null,
+      );
+    } else {
+      flight = _hydrateFor(expected, generation);
     }
+    _loadingOwner = expected;
+    _loading = flight;
+    try {
+      return await flight;
+    } finally {
+      if (identical(_loading, flight)) {
+        _loadingOwner = null;
+        _loading = null;
+      }
+    }
+  }
+
+  Future<int?> _hydrateFor(String expected, int generation) async {
     try {
       final raw = await _read(storageKey);
+      // A concurrent owner switch, logout or reset can complete while
+      // the secure-storage channel is still answering the old read.
+      if (generation != _bindingGeneration) return null;
       _loaded = true;
       _owner = expected;
-      if (raw == null || raw.isEmpty) return true;
+      if (raw == null || raw.isEmpty) return generation;
       final decoded = jsonDecode(raw);
-      if (decoded is! Map<String, dynamic>) return true;
+      if (decoded is! Map<String, dynamic>) return generation;
       final blobOwner = decoded['ownerEmail'] is String
           ? _normalizeOwner(decoded['ownerEmail'] as String)
           : null;
       if (blobOwner != expected) {
         await _wipe();
-        return true;
+        return _isCurrentLease(generation) ? generation : null;
       }
       decodeData(decoded);
       _lastWritten = raw;
-      return true;
+      return generation;
     } catch (_) {
-      // Unreadable storage: serve nothing this time, retry later.
-      _loaded = false;
-      return false;
+      // A stale read failure likewise cannot clear a newer binding.
+      if (generation == _bindingGeneration) {
+        _loaded = false;
+        _owner = null;
+        _lastWritten = null;
+        resetData();
+      }
+      return null;
     }
   }
 
@@ -196,6 +249,7 @@ abstract class _OwnedBlobStore {
   /// Logout / account-deletion hook. Never throws.
   Future<void> clear() async {
     if (!_enabled) return;
+    _changeBinding();
     _loaded = true;
     _owner = null;
     resetData();
@@ -312,7 +366,7 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
   /// Records the parts of a successful sync pull the offline views
   /// read. Never throws.
   Future<void> savePull(Map<String, dynamic> body, {String? owner}) async {
-    if (!await _ensureFor(owner)) return;
+    if (!_isCurrentLease(await _ensureFor(owner))) return;
     final entries = body['entries'];
     final categories = body['categories'];
     final profile = body['profile'];
@@ -385,14 +439,14 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
   /// Last confirmed note rows only. Null means no usable snapshot; a
   /// confirmed empty list remains distinct. This is never a write source.
   Future<List<dynamic>?> notes({String? owner}) async {
-    if (!await _ensureFor(owner)) return null;
+    if (!_isCurrentLease(await _ensureFor(owner))) return null;
     final rows = _notesRows;
     return rows == null ? null : _notesOnly(rows);
   }
 
   /// Record a confirmed server read or acknowledged note mutation.
   Future<void> saveNotesRows(List<dynamic> rows, {String? owner}) async {
-    if (!await _ensureFor(owner)) return;
+    if (!_isCurrentLease(await _ensureFor(owner))) return;
     _notesRows = _notesOnly(rows);
     await _persist();
   }
@@ -401,7 +455,7 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
   /// Never creates a missing habit or treats an absent roster as empty.
   Future<void> applyConfirmedHabitLog({required String habitId,
     required String date, required bool completed, String? owner}) async {
-    if (!await _ensureFor(owner)) return;
+    if (!_isCurrentLease(await _ensureFor(owner))) return;
     final rows = _habits;
     if (rows == null) return;
     final matches = rows.whereType<Map<String, dynamic>>()
@@ -427,7 +481,7 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
   /// Records a habits list the server actually answered with (the
   /// raw `habits` rows of `GET /api/habits`). Never throws.
   Future<void> saveHabits(List<dynamic> rawHabits, {String? owner}) async {
-    if (!await _ensureFor(owner)) return;
+    if (!_isCurrentLease(await _ensureFor(owner))) return;
     _habits = rawHabits;
     _cachedHabits = null;
     await _persist();
@@ -570,7 +624,7 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
   }
 
   Future<List<QuickLogEntry>?> entries({String? owner}) async {
-    if (!await _ensureFor(owner)) return null;
+    if (!_isCurrentLease(await _ensureFor(owner))) return null;
     final raw = _entries;
     if (raw == null) return null;
     final out = <QuickLogEntry>[];
@@ -585,7 +639,7 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
   }
 
   Future<List<QuickLogCategory>?> categories({String? owner}) async {
-    if (!await _ensureFor(owner)) return null;
+    if (!_isCurrentLease(await _ensureFor(owner))) return null;
     final raw = _categories;
     if (raw == null) return null;
     final out = <QuickLogCategory>[];
@@ -601,13 +655,13 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
 
   /// The saved profile plan fields, or null when none were saved.
   Future<Map<String, dynamic>?> profile({String? owner}) async {
-    if (!await _ensureFor(owner)) return null;
+    if (!_isCurrentLease(await _ensureFor(owner))) return null;
     final p = _profile;
     return p == null ? null : Map<String, dynamic>.of(p);
   }
 
   Future<List<HabitDto>?> habits({String? owner}) async {
-    if (!await _ensureFor(owner)) return null;
+    if (!_isCurrentLease(await _ensureFor(owner))) return null;
     final raw = _habits;
     if (raw == null) return null;
     final out = <HabitDto>[];
@@ -712,7 +766,7 @@ class HabitLogOutbox extends _OwnedBlobStore {
       };
 
   Future<List<PendingHabitLog>> pending({String? owner}) async {
-    if (!await _ensureFor(owner)) return const [];
+    if (!_isCurrentLease(await _ensureFor(owner))) return const [];
     final out = _pending.values.toList()
       ..sort((a, b) => a.at.compareTo(b.at));
     return out;
@@ -723,7 +777,7 @@ class HabitLogOutbox extends _OwnedBlobStore {
   /// delivered). Returns false when nothing could be queued (no
   /// readable account).
   Future<bool> stage(PendingHabitLog log, {String? owner}) async {
-    if (!await _ensureFor(owner)) return false;
+    if (!_isCurrentLease(await _ensureFor(owner))) return false;
     final previous = _pending[log.key];
     _pending[log.key] = log;
     if (await _persistConfirmed()) {
@@ -887,7 +941,7 @@ class SummaryCompletionJournal extends _OwnedBlobStore {
   /// Records that [day]'s Daily Summary completed at [at]. The
   /// earliest moment for a day is kept. Never throws.
   Future<void> record(String day, DateTime at, {String? owner}) async {
-    if (!await _ensureFor(owner)) return;
+    if (!_isCurrentLease(await _ensureFor(owner))) return;
     final ms = at.millisecondsSinceEpoch;
     final prior = _completions[day];
     if (prior != null && prior <= ms) return;
@@ -900,7 +954,7 @@ class SummaryCompletionJournal extends _OwnedBlobStore {
   /// Completions not yet confirmed against a server-answered record.
   Future<List<({String day, DateTime completedAt})>> unreconciled(
       {String? owner}) async {
-    if (!await _ensureFor(owner)) return const [];
+    if (!_isCurrentLease(await _ensureFor(owner))) return const [];
     final out = <({String day, DateTime completedAt})>[
       for (final e in _completions.entries)
         if (!_reconciled.contains(e.key))
@@ -914,7 +968,7 @@ class SummaryCompletionJournal extends _OwnedBlobStore {
 
   Future<void> markReconciled(Iterable<String> days,
       {String? owner, DateTime? now}) async {
-    if (!await _ensureFor(owner)) return;
+    if (!_isCurrentLease(await _ensureFor(owner))) return;
     _reconciled.addAll(days.where(_completions.containsKey));
     _prune(now ?? DateTime.now());
     await _persist();

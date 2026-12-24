@@ -12,10 +12,8 @@ import 'package:tabs_lab/src/data/heart_data.dart';
 /// pure-Dart `pdf`/`printing` stack for Progress Reports and this
 /// round reuses it).
 ///
-/// Native exporter semantics, traced from PdfExporter.kt — NOTE the
-/// exporter runs its OWN detection, different from both the Heart
-/// card (5-minute window) and the Spike Review screen (3-minute gap
-/// rule, `detectSpikeEvents` in heart_data.dart):
+/// Shared canonical event grouping, matching the Heart card, Spike
+/// Review and daily spike sync:
 /// - An event is a run of samples >= 100 bpm. A sample starts a new
 ///   event when it lands strictly AFTER the running event's end,
 ///   where the end is the last >= 100 sample's time + 5 minutes.
@@ -75,39 +73,14 @@ class SpikePdfEvent {
 /// The exporter's event detection (see the file header). Input may
 /// be raw samples; valid-filtering and sorting happen here.
 List<SpikePdfEvent> detectSpikePdfEvents(List<HrSample> samples) {
-  final valid = validHrSamples(samples);
-  final events = <SpikePdfEvent>[];
-  var inEvent = false;
-  var startMs = 0;
-  var peak = 0;
-  var endMs = 0; // last >= 100 sample + 5 minutes, as native tracks it
-
-  void closeEvent() {
-    // Native: maxOf(1, ((endMs - 300000 - start) / 60000).toInt()) —
-    // endMs - 300000 is the last spike sample's own timestamp.
-    final raw = ((endMs - 300000 - startMs) / 60000).toInt();
-    events.add(SpikePdfEvent(
-      startTimeMs: startMs,
-      peakBpm: peak,
-      durationMins: raw > 1 ? raw : 1,
-    ));
-  }
-
-  for (final s in valid) {
-    if (s.bpm >= 100) {
-      if (!inEvent || s.timeMs > endMs) {
-        if (inEvent) closeEvent();
-        inEvent = true;
-        startMs = s.timeMs;
-        peak = s.bpm;
-      } else if (s.bpm > peak) {
-        peak = s.bpm;
-      }
-      endMs = s.timeMs + 300000;
-    }
-  }
-  if (inEvent) closeEvent();
-  return events;
+  return [
+    for (final event in canonicalSpikeEventsInTimeOrder(samples))
+      SpikePdfEvent(
+        startTimeMs: event.startTimeMs,
+        peakBpm: event.peakBpm,
+        durationMins: event.durationMins,
+      ),
+  ];
 }
 
 /// Summary block values (native PdfExporter section 2). Null when

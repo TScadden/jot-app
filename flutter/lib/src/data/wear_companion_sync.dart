@@ -388,14 +388,13 @@ WearTodayPayload buildWearTodayPayload({
   // A detail verdict's card is the examined count; anything else
   // (no bundle, or a summary-only verdict, which carries no
   // spikes card) falls back to the series-derived count, then
-  // to the capture walk's stored count, and then to whatever
-  // the bundle holds (the summary-only zero default) exactly as
-  // before the fallback existed.
-  final spikes = (dayDetail != null && dayDetail.isDetail)
+  // the capture walk's stored count. A summary-only verdict's
+  // numeric placeholder is NOT examined evidence and must never
+  // become a real zero on the watch.
+  final validDetail = dayDetail != null && dayDetail.dateStr == date && dayDetail.isDetail;
+  final spikes = validDetail
       ? dayDetail.spikesCard.spikeCount
-      : (seriesSpikes ??
-          captureSpikes ??
-          dayDetail?.spikesCard.spikeCount);
+      : (seriesSpikes ?? captureSpikes);
   return WearTodayPayload(
     date: date,
     score: score,
@@ -543,7 +542,7 @@ class WearCompanionSync {
         now: now,
       );
       if (payload.spikes != null) {
-        outcome = (dayDetail != null && dayDetail.isDetail)
+        outcome = (dayDetail != null && dayDetail.dateStr == date && dayDetail.isDetail)
             ? wearPushOutcomeDetail
             : (seriesSpikes != null
                 ? wearPushOutcomeSeries

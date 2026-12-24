@@ -3,21 +3,46 @@ import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/patterns_cache_session.dart';
 import 'package:tabs_lab/src/data/spike_capture_timing_store.dart';
 
+/// Positive timing evidence for one observed date in a repeated window.
+/// A clean saved read retains hour buckets, not individual start times or
+/// sample coverage. The older daily summary retains exact starts and peak
+/// values only for its stored subset of events.
+class SpikeTimingDateEvidence {
+  final String date;
+  final int starts;
+  final int? readThroughMs;
+  final int? capturedAtMs;
+  final List<HrSpikeEvent> retainedEvents;
+
+  const SpikeTimingDateEvidence({
+    required this.date,
+    required this.starts,
+    this.readThroughMs,
+    this.capturedAtMs,
+    this.retainedEvents = const [],
+  });
+
+  bool get fromCleanRead => readThroughMs != null;
+}
+
 class RepeatedSpikeWindow {
   final int startHour;
   final int hours;
   final int dates;
+  final List<SpikeTimingDateEvidence> evidence;
 
   const RepeatedSpikeWindow({
     required this.startHour,
     required this.hours,
     required this.dates,
+    this.evidence = const [],
   });
 }
 
-/// Descriptive timing evidence, not a medical interpretation. The source is
-/// the retained daily spike summary (up to five highest peaks per day).
-/// A missing retained event does not establish that no spike occurred.
+/// Descriptive timing evidence, not a medical interpretation. Sources are
+/// locally saved clean-read hour buckets, or older retained daily spike
+/// summaries (up to five highest peaks per day). Missing events do not
+/// establish that no spike occurred.
 class SpikeTimingTrend {
   static const windowDays = 30;
   static const minimumRepeatedDates = 3;
@@ -72,6 +97,8 @@ SpikeTimingTrend computeSpikeTimingTrend(
   };
   final timedDates = <String>{};
   final cleanDates = <String>{};
+  final acceptedCleanReads = <String, SpikeCaptureTimingDay>{};
+  final retainedByDate = <String, List<HrSpikeEvent>>{};
   var cleanReadEventCount = 0;
   final seenStarts = <int>{};
   final dateStartsByHour = List.generate(24, (_) => <String>{});
@@ -89,6 +116,7 @@ SpikeTimingTrend computeSpikeTimingTrend(
     final count = byDate[date]?.spikeCount;
     if (count != null && count != cached.eventCount) continue;
     cleanDates.add(date);
+    acceptedCleanReads[date] = cached;
     timedDates.add(date);
     cleanReadEventCount += cached.eventCount;
     for (var h = 0; h < 24; h++) {
@@ -125,11 +153,55 @@ SpikeTimingTrend computeSpikeTimingTrend(
         }
         timedDates.add(day.date);
         dateStartsByHour[start.hour].add(day.date);
+        retainedByDate.putIfAbsent(day.date, () => []).add(event);
       } catch (_) {
         // An invalid timestamp is not observable timing evidence.
       }
     }
   }
+  // Build the drill-down from precisely the accepted positive observations
+  // used to count dates. Never mix retained events into the clean-read day
+  // or infer event-level timing from its hour buckets.
+  RepeatedSpikeWindow withEvidence(int start, int hours, Set<String> dates) {
+    final orderedDates = dates.toList()..sort((a, b) => b.compareTo(a));
+    final evidence = <SpikeTimingDateEvidence>[];
+    for (final date in orderedDates) {
+      final cached = acceptedCleanReads[date];
+      if (cached != null) {
+        final starts = cached.hourStarts
+            .skip(start)
+            .take(hours)
+            .fold<int>(0, (a, b) => a + b);
+        evidence.add(SpikeTimingDateEvidence(
+          date: date,
+          starts: starts,
+          readThroughMs: cached.throughMs,
+          capturedAtMs: cached.capturedAtMs,
+        ));
+      } else {
+        final events = (retainedByDate[date] ?? const <HrSpikeEvent>[])
+            .where((event) {
+              final hour =
+                  DateTime.fromMillisecondsSinceEpoch(event.startMs).hour;
+              return hour >= start && hour < start + hours;
+            })
+            .toList()
+          ..sort((a, b) => a.startMs.compareTo(b.startMs));
+        evidence.add(SpikeTimingDateEvidence(
+          date: date,
+          starts: events.length,
+          retainedEvents: List.unmodifiable(events),
+        ));
+      }
+    }
+    return RepeatedSpikeWindow(
+      startHour: start,
+      hours: hours,
+      dates: dates.length,
+      evidence: List.unmodifiable(evidence),
+    );
+  }
+
   int? repeatedHour;
   var repeatedDates = 0;
   var repeatedHours = 1;
@@ -137,7 +209,7 @@ SpikeTimingTrend computeSpikeTimingTrend(
   for (var h = 0; h < 24; h++) {
     final dates = dateStartsByHour[h].length;
     if (dates >= SpikeTimingTrend.minimumRepeatedDates) {
-      windows.add(RepeatedSpikeWindow(startHour: h, hours: 1, dates: dates));
+      windows.add(withEvidence(h, 1, dateStartsByHour[h]));
     }
     if (dates > repeatedDates) {
       repeatedDates = dates;
@@ -147,12 +219,13 @@ SpikeTimingTrend computeSpikeTimingTrend(
   // Adjacent-hour union, not sum: two events on one date are not two
   // recurring dates. Ties are stable (earlier clock window first).
   for (var h = 0; h < 23; h++) {
-    final dates = dateStartsByHour[h].union(dateStartsByHour[h + 1]).length;
+    final observedDates = dateStartsByHour[h].union(dateStartsByHour[h + 1]);
+    final dates = observedDates.length;
     // A wider window with no additional observed dates is redundant.
     if (dates >= SpikeTimingTrend.minimumRepeatedDates &&
         dates > dateStartsByHour[h].length &&
         dates > dateStartsByHour[h + 1].length) {
-      windows.add(RepeatedSpikeWindow(startHour: h, hours: 2, dates: dates));
+      windows.add(withEvidence(h, 2, observedDates));
     }
     if (dates > repeatedDates) {
       repeatedDates = dates;
