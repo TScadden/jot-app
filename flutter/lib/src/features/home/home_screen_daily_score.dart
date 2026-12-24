@@ -325,7 +325,7 @@ extension _HomeDailyScore on _HomeScreenState {
       final owner = widget.email?.trim().toLowerCase();
       final ownerStamp = store.ownerStamp;
       final today = historyDateStr(DateTime.now());
-      if (mounted && _batteryRetryForeground) {
+      if (mounted && _batteryRetryForeground && sync.captureInFlight) {
         unawaited(sync.recoverTodayBatteryFromSavedHeart().then((_) async {
           if (!mounted || !store.stampIsCurrent(ownerStamp) ||
               owner != widget.email?.trim().toLowerCase() ||
