@@ -133,6 +133,121 @@ String? bpAverageLine(List<BpUiRecord> records, int nowMs) {
   return 'Average ${sysMean.round()} / ${diaMean.round()} mmHg · last 30 days · $n readings';
 }
 
+/// How a reading sits against the user's own 30-day average.
+enum BpTrend { above, below, typical }
+
+/// The user's 30-day average, the set it was computed from, and the
+/// spread of that set — the basis for every above/below indicator on
+/// the screen.
+class BpAverageStats {
+  final int systolic;
+  final int diastolic;
+  final int count;
+  final int lowSystolic;
+  final int highSystolic;
+  final int lowDiastolic;
+  final int highDiastolic;
+
+  const BpAverageStats({
+    required this.systolic,
+    required this.diastolic,
+    required this.count,
+    required this.lowSystolic,
+    required this.highSystolic,
+    required this.lowDiastolic,
+    required this.highDiastolic,
+  });
+}
+
+/// Readings a reading has to differ from the average by, in mmHg,
+/// before it counts as above or below it rather than typical. Day-to-day
+/// blood pressure moves a few points on its own, so a tighter band
+/// would call ordinary noise a change.
+const int bpTrendBandMmHg = 5;
+
+/// The fewest readings in the window that can carry an indicator.
+/// Each reading is part of the average it is measured against, so
+/// with two the average sits between them and both get a chip off
+/// a baseline that is really just the other reading. Three is the
+/// first count where the average says something about a habit. The
+/// average LINE itself still appears at two ([bpAverageLine]) —
+/// stating an average is honest, calling one reading high against
+/// it is not.
+const int bpTrendMinReadings = 3;
+
+/// The 30-day average stats, or null when the window holds fewer
+/// than [bpTrendMinReadings] readings — nothing can be above or
+/// below an average that is not yet worth the name.
+BpAverageStats? bpAverageStats(List<BpUiRecord> records, int nowMs) {
+  final cutoff = nowMs - 30 * 24 * 60 * 60 * 1000;
+  final windowed = [
+    for (final u in records)
+      if (u.record.timeEpochMs >= cutoff) u.record,
+  ];
+  if (windowed.length < bpTrendMinReadings) return null;
+  final n = windowed.length;
+  final sys = [for (final r in windowed) r.systolic]..sort();
+  final dia = [for (final r in windowed) r.diastolic]..sort();
+  return BpAverageStats(
+    systolic: (sys.fold<int>(0, (a, b) => a + b) / n).round(),
+    diastolic: (dia.fold<int>(0, (a, b) => a + b) / n).round(),
+    count: n,
+    lowSystolic: sys.first,
+    highSystolic: sys.last,
+    lowDiastolic: dia.first,
+    highDiastolic: dia.last,
+  );
+}
+
+/// Where one reading sits against [avg]: above, below, or typical.
+///
+/// Both numbers are weighed, and the one that moved further decides —
+/// a reading 12 over on systolic and 1 under on diastolic reads as
+/// above. Both inside [bpTrendBandMmHg] reads as typical. So does a
+/// reading whose two numbers moved opposite ways by about the same
+/// amount: calling "+8 / -8" above would contradict the very numbers
+/// printed beside the words.
+BpTrend bpTrendFor(BpRecord r, BpAverageStats avg) {
+  final dSys = r.systolic - avg.systolic;
+  final dDia = r.diastolic - avg.diastolic;
+  if (dSys.abs() <= bpTrendBandMmHg && dDia.abs() <= bpTrendBandMmHg) {
+    return BpTrend.typical;
+  }
+  final opposed = (dSys > 0 && dDia < 0) || (dSys < 0 && dDia > 0);
+  if (opposed && (dSys.abs() - dDia.abs()).abs() <= bpTrendBandMmHg) {
+    return BpTrend.typical;
+  }
+  final lead = dSys.abs() >= dDia.abs() ? dSys : dDia;
+  return lead >= 0 ? BpTrend.above : BpTrend.below;
+}
+
+/// "Above your average" / "Below your average" / "About your average".
+String bpTrendLabel(BpTrend trend) => switch (trend) {
+      BpTrend.above => 'Above your average',
+      BpTrend.below => 'Below your average',
+      BpTrend.typical => 'About your average',
+    };
+
+/// The compact wording used on a history row, where the full label
+/// does not fit beside the source and position chips.
+String bpTrendShortLabel(BpTrend trend) => switch (trend) {
+      BpTrend.above => 'Above avg',
+      BpTrend.below => 'Below avg',
+      BpTrend.typical => 'About avg',
+    };
+
+/// The signed gap from the average, as "+9 / +3" (or "0 / -2").
+String bpTrendDelta(BpRecord r, BpAverageStats avg) {
+  String signed(int v) => v > 0 ? '+$v' : '$v';
+  return '${signed(r.systolic - avg.systolic)} / '
+      '${signed(r.diastolic - avg.diastolic)}';
+}
+
+/// The range line under the average: "Range 108-131 / 68-84 mmHg".
+String bpRangeLine(BpAverageStats avg) =>
+    'Range ${avg.lowSystolic}-${avg.highSystolic} / '
+    '${avg.lowDiastolic}-${avg.highDiastolic} mmHg';
+
 /// "Oct 11, 2026 · 6:16 PM" — small local formatter (no intl dep allowed).
 String formatBpDateTime(int timeEpochMs) {
   final d = DateTime.fromMillisecondsSinceEpoch(timeEpochMs);
@@ -1201,8 +1316,13 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
     final latest = _records.isEmpty ? null : _records.first;
     // Juno item 3: the average line under the Latest Reading
     // card (null = absent, per ruling §3d).
-    final averageLine =
-        bpAverageLine(_records, DateTime.now().millisecondsSinceEpoch);
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final averageLine = bpAverageLine(_records, nowMs);
+    // The above/below indicators all measure against this one set of
+    // stats, so the latest card, the history rows and the average line
+    // can never disagree. Null (fewer than two readings in the window)
+    // means no indicator is shown anywhere.
+    final avgStats = bpAverageStats(_records, nowMs);
     return Scaffold(
       backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
@@ -1258,7 +1378,7 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
                 children: [
                   if (_readOnly) SavedToolBanner(refreshing: _networkLoading, onRetry: () => _load(isRefresh: true)),
                   if (_hcNotice != null) _noticeBanner(_hcNotice!),
-                  _latestCard(latest),
+                  _latestCard(latest, avgStats),
                   if (averageLine != null) ...[
                     const SizedBox(height: 12),
                     Text(
@@ -1267,16 +1387,27 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
                           fontSize: 13, color: NotelColors.textSecondary),
                     ),
                   ],
+                  if (avgStats != null) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      bpRangeLine(avgStats),
+                      style: TextStyle(
+                          fontSize: 12, color: NotelColors.textSecondary),
+                    ),
+                  ],
                   const SizedBox(height: 24),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        'History',
-                        style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
-                            color: NotelColors.textPrimary),
+                      Flexible(
+                        child: Text(
+                          'History',
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                              color: NotelColors.textPrimary),
+                        ),
                       ),
                       TextButton.icon(
                         onPressed: !_canWrite ? null : _startCsvImport,
@@ -1304,7 +1435,7 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
                       ),
                     )
                   else
-                    ..._records.map(_historyRow),
+                    ..._records.map((r) => _historyRow(r, avgStats, nowMs)),
                 ],
               ),
             ),
@@ -1349,7 +1480,7 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
     );
   }
 
-  Widget _latestCard(BpUiRecord? latest) {
+  Widget _latestCard(BpUiRecord? latest, BpAverageStats? avg) {
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(20),
@@ -1365,11 +1496,14 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
             children: [
               Icon(Icons.favorite, size: 20, color: NotelColors.primary),
               SizedBox(width: 8),
-              Text('Latest Reading',
-                  style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.bold,
-                      color: NotelColors.textPrimary)),
+              Flexible(
+                child: Text('Latest Reading',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.bold,
+                        color: NotelColors.textPrimary)),
+              ),
             ],
           ),
           const SizedBox(height: 12),
@@ -1395,12 +1529,15 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                Text(
-                    '${latest.record.systolic} / ${latest.record.diastolic}',
-                    style: TextStyle(
-                        fontSize: 42,
-                        fontWeight: FontWeight.w900,
-                        color: NotelColors.textPrimary)),
+                Flexible(
+                  child: Text(
+                      '${latest.record.systolic} / ${latest.record.diastolic}',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 42,
+                          fontWeight: FontWeight.w900,
+                          color: NotelColors.textPrimary)),
+                ),
                 const SizedBox(width: 6),
                 Padding(
                   padding: EdgeInsets.only(bottom: 4),
@@ -1416,11 +1553,13 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
             Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(formatBpDateTime(latest.record.timeEpochMs),
-                    style: TextStyle(
-                        fontSize: 12,
-                        color:
-                            NotelColors.textSecondary)),
+                Flexible(
+                  child: Text(formatBpDateTime(latest.record.timeEpochMs),
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 12,
+                          color: NotelColors.textSecondary)),
+                ),
                 const SizedBox(width: 6),
                 _sourceChip(latest.source),
                 if (latest.position != null) ...[
@@ -1429,13 +1568,17 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
                 ],
               ],
             ),
+            if (avg != null) ...[
+              const SizedBox(height: 12),
+              _trendChip(latest.record, avg),
+            ],
           ],
         ],
       ),
     );
   }
 
-  Widget _historyRow(BpUiRecord item) {
+  Widget _historyRow(BpUiRecord item, BpAverageStats? avg, int nowMs) {
     final isManual = item.source == BpSource.manual;
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
@@ -1454,7 +1597,8 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Column(
+              Expanded(
+                  child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text.rich(
@@ -1481,8 +1625,17 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
                     style: TextStyle(
                         fontSize: 12, color: NotelColors.textSecondary),
                   ),
+                  // Only readings inside the 30-day window the average
+                  // was built from carry an indicator; an older reading
+                  // has nothing of its own to be measured against.
+                  if (avg != null &&
+                      item.record.timeEpochMs >=
+                          nowMs - 30 * 24 * 60 * 60 * 1000) ...[
+                    const SizedBox(height: 6),
+                    _trendChip(item.record, avg, compact: true),
+                  ],
                 ],
-              ),
+              )),
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -1509,6 +1662,78 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  /// The above / below / about-average indicator: an arrow, the
+  /// wording, and the signed gap from the 30-day average. A history
+  /// row uses the compact wording ("Above avg"); the full wording
+  /// overflowed the row beside the source and position chips.
+  ///
+  /// Both directions are tinted alike. Green for "below" would read
+  /// as good, and low blood pressure is the direction that lands
+  /// people with POTS and dysautonomia — a large part of who this
+  /// app is for — on the floor. The chip says where a reading sits,
+  /// never whether that is good. Green for
+  /// below, amber for above and plain for typical — blood pressure
+  /// above your own normal is the direction worth a second look, and
+  /// no reading is called good or bad.
+  Widget _trendChip(BpRecord r, BpAverageStats avg, {bool compact = false}) {
+    final trend = bpTrendFor(r, avg);
+    final (icon, tint) = switch (trend) {
+      BpTrend.above => (Icons.trending_up, NotelColors.primary),
+      BpTrend.below => (Icons.trending_down, NotelColors.primary),
+      BpTrend.typical => (Icons.trending_flat, NotelColors.textSecondary),
+    };
+    final label = bpTrendLabel(trend);
+    final delta = bpTrendDelta(r, avg);
+    return Semantics(
+      label: '$label, $delta mmHg against your 30-day average',
+      excludeSemantics: true,
+      child: Container(
+        padding: EdgeInsets.symmetric(
+            horizontal: compact ? 8 : 10, vertical: compact ? 4 : 6),
+        decoration: BoxDecoration(
+          color: tint.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: tint.withValues(alpha: 0.35)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: compact ? 13 : 15, color: tint),
+            SizedBox(width: compact ? 4 : 6),
+            // Flexible: at a large accessibility text scale the
+            // wording is wider than the row, and an unshrinkable
+            // Text overflows it.
+            Flexible(
+              child: Text(
+                compact ? '${bpTrendShortLabel(trend)} · $delta' : label,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: compact ? 10 : 12,
+                  fontWeight: FontWeight.w600,
+                  color: tint,
+                ),
+              ),
+            ),
+            if (!compact) ...[
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  '$delta mmHg',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: NotelColors.textSecondary,
+                  ),
+                ),
+              ),
+            ],
+          ],
         ),
       ),
     );

@@ -13,6 +13,7 @@ import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/widget_sync.dart';
 import 'package:tabs_lab/src/data/voice_input.dart';
 import 'package:tabs_lab/src/features/quicklog/quick_log_screen.dart';
+import 'package:tabs_lab/src/features/quicklog/voice_speak_screen.dart';
 
 import 'test_helpers.dart';
 
@@ -68,11 +69,31 @@ String? _cardText(WidgetTester tester) {
   return texts.single.data;
 }
 
-class _DelayedVoiceInput extends VoiceInput {
-  final result = Completer<String>();
+/// Dec 2026: the mic opens the speak screen, which drives a
+/// [VoiceSession]. This one never touches a platform channel — it just
+/// holds the microphone "open" until the test says otherwise.
+class _FakeVoiceSession extends VoiceSession {
+  final started = Completer<void>();
 
   @override
-  Future<String> startVoiceInput() => result.future;
+  Future<bool> isRecognitionAvailable() async => true;
+
+  @override
+  Future<bool> hasPermission() async => true;
+
+  @override
+  Future<void> start() async {
+    if (!started.isCompleted) started.complete();
+  }
+
+  @override
+  Future<String> stop() async => '';
+
+  @override
+  Future<void> cancel() async {}
+
+  @override
+  Future<void> dispose() async {}
 }
 
 class _DelayedSession extends FakeSessionStore {
@@ -121,7 +142,7 @@ void main() {
   Future<void> pumpScreen(
     WidgetTester tester, {
     FakeSessionStore? session,
-    VoiceInput? voiceInput,
+    VoiceSession? voiceSession,
     TabsBackend? backend,
   }) async {
     tester.view.physicalSize = const Size(1080, 2400);
@@ -130,7 +151,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(
       home: QuickLogScreen(
         backend: backend ?? _backend(session: session),
-        voiceInput: voiceInput,
+        voiceSession: voiceSession,
         outbox: LogEntryOutbox.instance,
       ),
     ));
@@ -189,14 +210,24 @@ void main() {
     );
   });
 
-  testWidgets('voice completion after leaving Quick Log is ignored',
+  testWidgets('the mic opens the speak screen, not a system dialog',
       (tester) async {
-    final voice = _DelayedVoiceInput();
-    await pumpScreen(tester, voiceInput: voice);
+    await pumpScreen(tester, voiceSession: _FakeVoiceSession());
+    await tester.tap(find.byTooltip('Voice Input'));
+    // Never pumpAndSettle here: the sparkle animation repeats forever.
+    for (var i = 0; i < 4; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.byType(VoiceSpeakScreen), findsOneWidget);
+    expect(find.byKey(const Key('voiceSpeakTimer')), findsOneWidget);
+  });
+
+  testWidgets('leaving Quick Log while the speak screen is open is ignored',
+      (tester) async {
+    await pumpScreen(tester, voiceSession: _FakeVoiceSession());
     await tester.tap(find.byTooltip('Voice Input'));
     await tester.pump();
     await tester.pumpWidget(const MaterialApp(home: SizedBox()));
-    voice.result.complete('late voice text');
     await tester.pump();
     expect(tester.takeException(), isNull);
   });

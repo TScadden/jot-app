@@ -67,6 +67,14 @@
          Health Connect permission: no health_permissions.xml
          entry, no HC declaration impact. -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Dec 2026 speak screen: the screen draws its own listening UI, so
+         it drives SpeechRecognizer directly instead of launching the
+         system recognizer dialog, and that needs RECORD_AUDIO. Requested
+         at runtime the first time the user opens the speak screen, never
+         at startup and never from a background path. No audio is recorded
+         or stored: the recognizer returns text, and only the transcript
+         the user confirms is saved. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <application
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
@@ -226,6 +234,12 @@
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
+        </intent>
+        <!-- Dec 2026 speak screen: on Android 11+ a package-visibility
+             entry is needed or SpeechRecognizer.isRecognitionAvailable()
+             reports false even where a recognizer is installed. -->
+        <intent>
+            <action android:name="android.speech.RecognitionService"/>
         </intent>
     </queries>
 </manifest>

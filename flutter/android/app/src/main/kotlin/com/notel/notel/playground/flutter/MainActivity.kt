@@ -9,7 +9,10 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import java.util.Locale
 import androidx.core.content.ContextCompat
 import androidx.activity.result.ActivityResultLauncher
 import androidx.health.connect.client.contracts.ExerciseRouteRequestContract
@@ -18,6 +21,7 @@ import androidx.health.connect.client.PermissionController
 import com.notel.notel.playground.flutter.health_connect_bridge.HealthConnectBridgePlugin
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 
 /// Round 12: Health Connect bridge for the connections screen (and future
@@ -46,6 +50,12 @@ class MainActivity : FlutterFragmentActivity() {
 
     companion object {
         const val VOICE_CHANNEL = "com.notel.notel.playground.flutter/voice"
+        // Dec 2026 speak screen: the live side of voice input. The screen
+        // needs the recognizer HEADLESS — no system dialog over the Tabs
+        // UI — so it drives SpeechRecognizer directly and reads partial
+        // results off this event channel. The intent-based
+        // startVoiceInput above stays for the plain Quick Log mic.
+        const val VOICE_EVENTS_CHANNEL = "com.notel.notel.playground.flutter/voice_events"
         const val FILE_PICKER_CHANNEL = "com.notel.notel.playground.flutter/file_picker"
         const val CALENDAR_CHANNEL = "com.notel.notel.playground.flutter/calendar"
         // TAKEOVER integration (billing gate): deliberately NOT
@@ -96,6 +106,25 @@ class MainActivity : FlutterFragmentActivity() {
     // no RECORD_AUDIO permission.
     private lateinit var voiceLauncher: ActivityResultLauncher<Intent>
     private var pendingVoiceResult: MethodChannel.Result? = null
+
+    // Dec 2026 speak screen: headless continuous recognition.
+    //
+    // SpeechRecognizer stops itself at every pause, so a "session" here is
+    // a chain of recognizer runs: each onResults appends a segment and
+    // restarts, and NO_MATCH / SPEECH_TIMEOUT restart too, so a thinking
+    // pause does not end the user's entry. Only Dart ends a session
+    // (stopListening / cancelListening) or an error the restart rules
+    // below do not cover.
+    //
+    // Team lesson (silent channel failures): every path that ends a
+    // session emits a visible event — "done" or "error" with a code —
+    // so the screen can never sit listening to nothing.
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var voiceEventSink: EventChannel.EventSink? = null
+    private var voiceSessionActive = false
+    private val voiceSegments = StringBuilder()
+    private lateinit var micPermissionLauncher: ActivityResultLauncher<String>
+    private var pendingMicResult: MethodChannel.Result? = null
 
     // Round 48: CSV file picker for the Blood Pressure import flow.
     // GetContent mirrors native BloodPressureScreen's SAF picker
@@ -231,6 +260,14 @@ class MainActivity : FlutterFragmentActivity() {
             } catch (_: Exception) {
                 // Result already consumed — nothing to do.
             }
+        }
+        micPermissionLauncher = activityResultRegistry.register(
+            "mic_permission_launcher",
+            ActivityResultContracts.RequestPermission()
+        ) { granted: Boolean ->
+            val r = pendingMicResult
+            pendingMicResult = null
+            r?.success(granted)
         }
         csvPickerLauncher = activityResultRegistry.register(
             "csv_picker_launcher",
@@ -686,6 +723,10 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onDestroy() {
+        // Dec 2026 speak screen: never leave the microphone open behind a
+        // dead Activity.
+        endVoiceSession(emitDone = false)
+        voiceEventSink = null
         // Unpublish the HC permission launcher so a background engine
         // in this process can never launch through a dead Activity's
         // launcher — it gets the plugin's NO_LAUNCHER error instead.
@@ -724,9 +765,30 @@ class MainActivity : FlutterFragmentActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "startVoiceInput" -> startVoiceInput(result)
+                    // Dec 2026 speak screen (headless recognition).
+                    "hasMicPermission" -> result.success(hasMicPermission())
+                    "requestMicPermission" -> requestMicPermission(result)
+                    "isRecognitionAvailable" ->
+                        result.success(SpeechRecognizer.isRecognitionAvailable(this))
+                    "startListening" -> startListeningSession(result)
+                    "stopListening" -> stopListeningSession(result)
+                    "cancelListening" -> cancelListeningSession(result)
                     else -> result.notImplemented()
                 }
             }
+        // Dec 2026 speak screen: partial results, segments and errors.
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, VOICE_EVENTS_CHANNEL)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    voiceEventSink = events
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    // The screen went away. Never leave the mic open.
+                    endVoiceSession(emitDone = false)
+                    voiceEventSink = null
+                }
+            })
         // Round 48: SAF text-file picker for the Blood Pressure CSV
         // import (native BloodPressureScreen launches "*/*" too).
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, FILE_PICKER_CHANNEL)
@@ -977,6 +1039,265 @@ class MainActivity : FlutterFragmentActivity() {
     /// Round 19: launches the system speech recognizer and returns the top
     /// result to Dart. Every failure path returns a visible error code —
     /// never a silent no-op (team lesson: silent channel failures).
+
+    // ── Dec 2026 speak screen: headless continuous recognition ───────────
+    //
+    // The Tabs speak screen owns the UI, so nothing here shows a dialog:
+    // SpeechRecognizer is driven directly and its partial results stream
+    // to Dart over VOICE_EVENTS_CHANNEL. That needs RECORD_AUDIO, which
+    // the intent-based startVoiceInput above does not.
+
+    private fun hasMicPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+
+    private fun requestMicPermission(result: MethodChannel.Result) {
+        if (hasMicPermission()) {
+            result.success(true)
+            return
+        }
+        val pending = pendingMicResult
+        if (pending != null) {
+            result.error("IN_FLIGHT", "A microphone permission request is already in progress.", null)
+            return
+        }
+        if (!::micPermissionLauncher.isInitialized) {
+            result.error("NO_LAUNCHER", "Permission launcher is not registered.", null)
+            return
+        }
+        pendingMicResult = result
+        try {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        } catch (e: Exception) {
+            pendingMicResult = null
+            result.error("LAUNCH_FAILED", e.message, null)
+        }
+    }
+
+    private fun emitVoiceEvent(event: Map<String, Any?>) {
+        // Recognizer callbacks already arrive on the main thread, but the
+        // restart path can be reached from a posted runnable — the sink
+        // must only ever be touched there.
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            voiceEventSink?.success(event)
+        } else {
+            Handler(Looper.getMainLooper()).post { voiceEventSink?.success(event) }
+        }
+    }
+
+    /// The text recognized so far: the finished segments plus whatever the
+    /// current run has heard. The screen shows exactly this.
+    private fun voiceTranscript(partial: String): String {
+        val finished = voiceSegments.toString().trim()
+        val live = partial.trim()
+        return when {
+            finished.isEmpty() -> live
+            live.isEmpty() -> finished
+            else -> "$finished $live"
+        }
+    }
+
+    private fun startListeningSession(result: MethodChannel.Result) {
+        if (!hasMicPermission()) {
+            result.error("NO_MIC_PERMISSION", "Microphone permission is not granted.", null)
+            return
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            result.error("NO_RECOGNIZER", "Speech recognition is not available on this device.", null)
+            return
+        }
+        if (voiceSessionActive) {
+            result.error("IN_FLIGHT", "A listening session is already in progress.", null)
+            return
+        }
+        voiceSegments.setLength(0)
+        voiceSessionActive = true
+        try {
+            initSpeechRecognizer()
+            startRecognizerRun()
+            result.success(null)
+        } catch (e: Exception) {
+            voiceSessionActive = false
+            destroySpeechRecognizer()
+            result.error("START_FAILED", e.message ?: "Could not start listening.", null)
+        }
+    }
+
+    private fun stopListeningSession(result: MethodChannel.Result) {
+        if (!voiceSessionActive) {
+            // Already stopped — report the transcript rather than an error,
+            // so a double tap on Stop cannot lose the user's words.
+            result.success(voiceTranscript(""))
+            return
+        }
+        // Clear the flag FIRST: the listener's restart rules read it, and
+        // the stop below lands as onResults or onError.
+        voiceSessionActive = false
+        try {
+            speechRecognizer?.stopListening()
+        } catch (_: Exception) {
+        }
+        val transcript = voiceTranscript("")
+        destroySpeechRecognizer()
+        emitVoiceEvent(mapOf("type" to "done", "text" to transcript))
+        result.success(transcript)
+    }
+
+    private fun cancelListeningSession(result: MethodChannel.Result) {
+        endVoiceSession(emitDone = false)
+        result.success(null)
+    }
+
+    private fun endVoiceSession(emitDone: Boolean) {
+        val wasActive = voiceSessionActive
+        voiceSessionActive = false
+        try {
+            speechRecognizer?.cancel()
+        } catch (_: Exception) {
+        }
+        destroySpeechRecognizer()
+        if (emitDone && wasActive) {
+            emitVoiceEvent(mapOf("type" to "done", "text" to voiceTranscript("")))
+        }
+        voiceSegments.setLength(0)
+    }
+
+    private fun initSpeechRecognizer() {
+        if (speechRecognizer != null) return
+        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+            setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    emitVoiceEvent(mapOf("type" to "ready"))
+                }
+
+                override fun onBeginningOfSpeech() {}
+
+                override fun onRmsChanged(rmsdB: Float) {
+                    // Drives the sparkle's breathing on the speak screen.
+                    emitVoiceEvent(mapOf("type" to "rms", "db" to rmsdB.toDouble()))
+                }
+
+                override fun onBufferReceived(buffer: ByteArray?) {}
+
+                override fun onEndOfSpeech() {}
+
+                override fun onError(error: Int) {
+                    if (!voiceSessionActive) return // stopped or cancelled by Dart
+                    // A pause is not the end of an entry: the recognizer
+                    // reports silence as NO_MATCH or SPEECH_TIMEOUT, and the
+                    // native VoiceLogActivity's rule is to start it again.
+                    if (error == SpeechRecognizer.ERROR_NO_MATCH ||
+                        error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                    ) {
+                        restartRecognizerRun()
+                        return
+                    }
+                    if (error == SpeechRecognizer.ERROR_CLIENT) return
+                    voiceSessionActive = false
+                    emitVoiceEvent(
+                        mapOf(
+                            "type" to "error",
+                            "code" to voiceErrorCode(error),
+                            "message" to voiceErrorMessage(error),
+                            "text" to voiceTranscript(""),
+                        )
+                    )
+                    destroySpeechRecognizer()
+                }
+
+                override fun onResults(results: Bundle?) {
+                    val match = results
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        ?.trim()
+                    if (!match.isNullOrEmpty()) {
+                        if (voiceSegments.isNotEmpty()) voiceSegments.append(' ')
+                        voiceSegments.append(match)
+                    }
+                    if (!voiceSessionActive) return // Dart's stop won this race
+                    emitVoiceEvent(mapOf("type" to "transcript", "text" to voiceTranscript("")))
+                    restartRecognizerRun()
+                }
+
+                override fun onPartialResults(partialResults: Bundle?) {
+                    val match = partialResults
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        ?: return
+                    emitVoiceEvent(mapOf("type" to "transcript", "text" to voiceTranscript(match)))
+                }
+
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+        }
+    }
+
+    private fun startRecognizerRun() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            // The native VoiceLogActivity's silence windows: a long think
+            // mid-sentence must not cut the user off.
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 30000L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 30000L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 30000L)
+        }
+        speechRecognizer?.startListening(intent)
+    }
+
+    private fun restartRecognizerRun() {
+        // A recognizer cannot be restarted from inside its own callback —
+        // post it. Re-check the session flag when it runs: Dart may have
+        // stopped in between.
+        Handler(Looper.getMainLooper()).post {
+            if (!voiceSessionActive) return@post
+            try {
+                initSpeechRecognizer()
+                startRecognizerRun()
+            } catch (e: Exception) {
+                voiceSessionActive = false
+                emitVoiceEvent(
+                    mapOf(
+                        "type" to "error",
+                        "code" to "RESTART_FAILED",
+                        "message" to (e.message ?: "Listening stopped unexpectedly."),
+                        "text" to voiceTranscript(""),
+                    )
+                )
+                destroySpeechRecognizer()
+            }
+        }
+    }
+
+    private fun destroySpeechRecognizer() {
+        try {
+            speechRecognizer?.destroy()
+        } catch (_: Exception) {
+        }
+        speechRecognizer = null
+    }
+
+    private fun voiceErrorCode(error: Int): String = when (error) {
+        SpeechRecognizer.ERROR_AUDIO -> "AUDIO"
+        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "NO_MIC_PERMISSION"
+        SpeechRecognizer.ERROR_NETWORK -> "NETWORK"
+        SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "NETWORK_TIMEOUT"
+        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "BUSY"
+        SpeechRecognizer.ERROR_SERVER -> "SERVER"
+        else -> "RECOGNIZER_$error"
+    }
+
+    private fun voiceErrorMessage(error: Int): String = when (error) {
+        SpeechRecognizer.ERROR_AUDIO -> "Couldn't reach the microphone."
+        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Tabs needs microphone access to listen."
+        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+            "Speech recognition needs a connection right now."
+        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "The recognizer is busy — try again in a moment."
+        SpeechRecognizer.ERROR_SERVER -> "The speech service had a problem."
+        else -> "Listening stopped unexpectedly."
+    }
+
     private fun startVoiceInput(result: MethodChannel.Result) {
         if (pendingVoiceResult != null) {
             result.error("IN_FLIGHT", "Voice input already in progress", null)
