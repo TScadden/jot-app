@@ -184,6 +184,29 @@ void main() {
     expect(find.text('61.50 kg'), findsWidgets);
   });
 
+  testWidgets('setup help is conditional and never requests permission when source data exists',
+      (tester) async {
+    handler((call) => call.arguments['metric'] == 'weight'
+        ? payload('weight', [point(time, 61.5)])
+        : {'status': 'permission'});
+    await open(tester, FakeSessions());
+    final help = find.byTooltip('Data availability and privacy');
+    await tester.tap(help);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Only if Withings is not linked'), findsOneWidget);
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+    final button = find.byKey(const ValueKey('read_all_withings_measurements'));
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    await tester.tap(help);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Only if Withings is not linked'), findsNothing);
+    expect(find.textContaining('read-only'), findsOneWidget);
+    expect(calls.map((call) => call.method), everyElement('readWithingsMeasurements'));
+  });
+
   testWidgets('verified session required before calling native bridge',
       (tester) async {
     handler((_) => payload('weight', [point(time, 60.25)]));
