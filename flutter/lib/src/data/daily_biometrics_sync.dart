@@ -115,6 +115,7 @@ class DailyBiometricsSync {
       List<Map<String, dynamic>> rows)? _outcomePoster;
   final Future<void> Function(String date, int postedAtMs)? _watchHint;
   bool get supportsLiveWatchDelivery => _backend != null || _watchHint != null;
+  bool get supportsSpikeCaptureV3 => _v3?.enabled == true;
   static const _wearChannel =
       MethodChannel('com.notel.notel.playground.flutter/wear');
 
