@@ -285,3 +285,85 @@ SpikeCaptureV3? deriveSpikeCaptureV3({
   };
   return SpikeCaptureV3._validate(day.date,fields);
 }
+
+enum SpikeCaptureAckStatus {
+  accepted, replayed, rejectedStale, rejectedConflict, rejectedIncomparable,
+}
+
+class SpikeCaptureFloor {
+  final int version;
+  final int cutoffMs;
+  final int coverageMinutes;
+  const SpikeCaptureFloor(this.version,this.cutoffMs,this.coverageMinutes);
+  Map<String,int> toJson()=>{'version':version,'cutoffMs':cutoffMs,'coverageMinutes':coverageMinutes};
+  static SpikeCaptureFloor? fromJson(Object? raw) {
+    if(raw is! Map) return null;
+    final v=raw['version'],c=raw['cutoffMs'],m=raw['coverageMinutes'];
+    if(v is! int || v<1 || v>_maxSafeInt ||
+        c is! int || c<946684800000 || c>4102444800000 ||
+        m is! int || m<0 || m>1500) return null;
+    return SpikeCaptureFloor(v,c,m);
+  }
+  bool dominates(SpikeCaptureFloor other) => cutoffMs>=other.cutoffMs &&
+      coverageMinutes>=other.coverageMinutes &&
+      (cutoffMs>other.cutoffMs || coverageMinutes>other.coverageMinutes ||
+          version>other.version);
+  bool same(SpikeCaptureFloor other)=>version==other.version &&
+      cutoffMs==other.cutoffMs && coverageMinutes==other.coverageMinutes;
+}
+
+class SpikeCaptureAck {
+  final String date;
+  final SpikeCaptureAckStatus status;
+  final SpikeCaptureFloor floor;
+  const SpikeCaptureAck(this.date,this.status,this.floor);
+  bool get landed=>status==SpikeCaptureAckStatus.accepted ||
+      status==SpikeCaptureAckStatus.replayed;
+}
+
+/// The server reports a receipt per day, even when rejected and synced=0.
+/// Never interpret generic 200/synced as verified atomic acceptance.
+Map<String,SpikeCaptureAck>? parseSpikeCaptureAcknowledgements(
+    Object? raw, List<SpikeCaptureV3> sent, Set<String> legacyDays) {
+  if(raw is! Map || raw['spikeCaptures'] is! List ||
+      raw['synced'] is! int || sent.isEmpty) return null;
+  final expected={for(final capture in sent) capture.date:capture};
+  if(expected.length!=sent.length || !expected.keys.toSet().containsAll(legacyDays)) return null;
+  final receipts=raw['spikeCaptures'] as List;
+  if(receipts.length!=expected.length) return null;
+  final acks=<String,SpikeCaptureAck>{};
+  var synced=0;
+  for(final rec in receipts) {
+    if(rec is! Map || rec['date'] is! String) return null;
+    final date=rec['date'] as String;
+    final capture=expected[date];
+    if(capture==null || acks.containsKey(date)) return null;
+    final status=switch(rec['status']) {
+      'accepted'=>SpikeCaptureAckStatus.accepted,
+      'replayed'=>SpikeCaptureAckStatus.replayed,
+      'rejected_stale'=>SpikeCaptureAckStatus.rejectedStale,
+      'rejected_conflict'=>SpikeCaptureAckStatus.rejectedConflict,
+      'rejected_incomparable'=>SpikeCaptureAckStatus.rejectedIncomparable,
+      _=>null,
+    };
+    final stored=SpikeCaptureFloor.fromJson({
+      'version':rec['storedVersion'],'cutoffMs':rec['storedObservationCutoffMs'],
+      'coverageMinutes':rec['storedCoverageMinutes'],
+    });
+    if(status==null || stored==null) return null;
+    final submitted=SpikeCaptureFloor(capture.version,capture.cutoffMs,capture.coverageMinutes);
+    final valid=switch(status) {
+      SpikeCaptureAckStatus.accepted || SpikeCaptureAckStatus.replayed=>stored.same(submitted),
+      SpikeCaptureAckStatus.rejectedConflict=>stored.same(submitted),
+      SpikeCaptureAckStatus.rejectedStale=>stored.dominates(submitted),
+      SpikeCaptureAckStatus.rejectedIncomparable=>
+        (stored.cutoffMs>submitted.cutoffMs && stored.coverageMinutes<submitted.coverageMinutes) ||
+        (stored.cutoffMs<submitted.cutoffMs && stored.coverageMinutes>submitted.coverageMinutes),
+    };
+    if(!valid) return null;
+    final ack=SpikeCaptureAck(date,status,stored);
+    acks[date]=ack;
+    if(legacyDays.contains(date) || ack.landed) synced++;
+  }
+  return raw['synced']==synced ? Map.unmodifiable(acks) : null;
+}
