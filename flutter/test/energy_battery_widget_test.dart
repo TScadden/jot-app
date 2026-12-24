@@ -724,6 +724,42 @@ void main() {
       },
     );
 
+    testWidgets('Battery history retry permits scrolling, leaving and reopening before it lands',
+      (tester) async {
+        final today = historyDateStr(DateTime.now());
+        final batteryStore = await makeBatteryStore(today: today, calibrationDays: 0);
+        final historyStore = await makeHistoryStore(today: today);
+        final finishRetry = Completer<bool>();
+        var retries = 0;
+        await pumpHome(tester, historyStore: historyStore, batteryStore: batteryStore,
+          snapshotCapture: ({bool force = false}) async {
+            if (!force) return false;
+            retries++;
+            final complete = await finishRetry.future;
+            batteryStore.noteRecentHistoryCheck(stamp: batteryStore.ownerStamp,
+              date: today, complete: complete);
+            return complete;
+          });
+        await openBreakdownFromHome(tester);
+        await tester.tap(find.text('Retry history sync'));
+        await tester.pump();
+        expect(find.text('Syncing history…'), findsOneWidget);
+        await tester.drag(find.byType(EnergyBatteryScreen), const Offset(0, -240));
+        await tester.pump();
+        await tester.pageBack();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('Waiting for history'), findsOneWidget);
+        await openBreakdownFromHome(tester);
+        expect(retries, 1);
+        finishRetry.complete(true);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(find.text('No qualifying heart-rate history is available to Battery yet.'),
+          findsOneWidget);
+        expect(tester.takeException(), isNull);
+      });
+
     testWidgets(
       'unchecked Battery history offers retry and shows the real check result',
       (tester) async {
