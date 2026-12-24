@@ -1,0 +1,29 @@
+name: Integrated Battery chest Withings full QA
+on:
+  push:
+    branches: [rusty/phone-next-tester-battery-chest-qa]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: cbab5ac4288a7fccb79f77f18e74d4f74f557733
+      - name: Verify exact integrated candidate
+        run: test "$(git rev-parse HEAD)" = cbab5ac4288a7fccb79f77f18e74d4f74f557733
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Full Flutter analyzer
+        run: flutter analyze
+      - name: Full Flutter regression
+        if: always()
+        run: flutter test --reporter expanded
