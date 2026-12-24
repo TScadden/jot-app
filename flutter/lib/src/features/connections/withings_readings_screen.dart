@@ -38,6 +38,7 @@ class _WithingsReadingsScreenState extends State<WithingsReadingsScreen>
   int _days = 7;
   int _request = 0;
   bool _busy = false;
+  bool _detail = false;
   _SessionStamp? _bound;
   WithingsReadResult? _result;
   final Map<WithingsMetric, WithingsReadResult> _latest = {};
@@ -278,174 +279,295 @@ class _WithingsReadingsScreenState extends State<WithingsReadingsScreen>
     return '${number(reading.value)} ${metric.unit}';
   }
 
-  Widget _metricGroup(String label, List<WithingsMetric> metrics) => Card(
+  String _readingDate(WithingsReading reading) {
+    final time = DateTime.fromMillisecondsSinceEpoch(reading.timeMs);
+    final l = MaterialLocalizations.of(context);
+    return '${l.formatMediumDate(time)} · ${l.formatTimeOfDay(TimeOfDay.fromDateTime(time))}';
+  }
+
+  String _cardStatus(WithingsReadResult? result) {
+    if (result == null) return 'Not checked';
+    return switch (result.status) {
+      WithingsReadStatus.ready => 'No exported readings',
+      WithingsReadStatus.permission => 'Access not granted',
+      WithingsReadStatus.unavailable => 'Unavailable',
+      WithingsReadStatus.limit => 'Range too large',
+    };
+  }
+
+  IconData _metricIcon(WithingsMetric metric) => switch (metric) {
+    WithingsMetric.weight => Icons.monitor_weight_outlined,
+    WithingsMetric.height => Icons.height,
+    WithingsMetric.boneMass => Icons.accessibility_new,
+    WithingsMetric.leanBodyMass => Icons.fitness_center,
+    WithingsMetric.bodyFat => Icons.percent,
+    WithingsMetric.bodyTemperature => Icons.thermostat_outlined,
+    WithingsMetric.bloodPressure => Icons.favorite_border,
+    WithingsMetric.restingHeartRate => Icons.monitor_heart_outlined,
+    WithingsMetric.hrv => Icons.show_chart,
+    WithingsMetric.respiratoryRate => Icons.air,
+    WithingsMetric.bmr => Icons.local_fire_department_outlined,
+  };
+
+  void _openMetric(WithingsMetric metric) {
+    _resetSelection(() { _metric = metric; _detail = true; });
+  }
+
+  void _backToDashboard() {
+    if (_busy) {
+      ++_request;
+      _busy = false;
+    }
+    setState(() { _detail = false; _result = null; _notice = null; });
+  }
+
+  Widget _metricCard(WithingsMetric metric) {
+    final data = _latest[metric];
+    final reading = data?.readings.isNotEmpty == true ? data!.readings.first : null;
+    final text = Theme.of(context).textTheme;
+    final colors = Theme.of(context).colorScheme;
+    return Card(
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: colors.outlineVariant),
+      ),
+      child: InkWell(
+        key: ValueKey('withings_card_${metric.name}'),
+        borderRadius: BorderRadius.circular(18),
+        onTap: _busy ? null : () => _openMetric(metric),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(children: [
+                Icon(_metricIcon(metric), color: colors.primary, size: 23),
+                const Spacer(),
+                Icon(Icons.chevron_right, size: 18, color: colors.onSurfaceVariant),
+              ]),
+              const SizedBox(height: 8),
+              Text(metric.label, style: text.titleSmall),
+              const SizedBox(height: 5),
+              Text(reading == null ? '—' : _format(reading, metric),
+                  style: text.headlineSmall?.copyWith(fontWeight: FontWeight.bold)),
+              const SizedBox(height: 4),
+              Text(reading == null ? _cardStatus(data) : _readingDate(reading),
+                  style: text.bodySmall),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _metricGroup(String label, List<WithingsMetric> metrics) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Padding(
+        padding: const EdgeInsets.only(top: 16, bottom: 9),
+        child: Text(label, style: Theme.of(context).textTheme.titleMedium),
+      ),
+      LayoutBuilder(builder: (context, constraints) {
+        final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+        final columns = constraints.maxWidth < 320 || scale > 1.25 ? 1 : 2;
+        final width = (constraints.maxWidth - (columns - 1) * 10) / columns;
+        return Wrap(
+          spacing: 10, runSpacing: 10,
+          children: [
+            for (final metric in metrics)
+              SizedBox(width: width, child: _metricCard(metric)),
+          ],
+        );
+      }),
+    ],
+  );
+
+  void _showHelp() => showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    builder: (context) => SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-              child: Text(label, style: Theme.of(context).textTheme.titleMedium),
-            ),
-            for (final metric in metrics)
-              ListTile(
-                dense: true,
-                title: Text(metric.label),
-                subtitle: Text(_latest[metric] == null
-                    ? 'Not checked'
-                    : _latest[metric]!.readings.isNotEmpty
-                        ? _format(_latest[metric]!.readings.first, metric)
-                        : switch (_latest[metric]!.status) {
-                            WithingsReadStatus.ready => 'No exported readings',
-                            WithingsReadStatus.permission => 'Access not granted',
-                            WithingsReadStatus.unavailable => 'Unavailable',
-                            WithingsReadStatus.limit => 'Range too large',
-                          }),
-                trailing: const Icon(Icons.chevron_right),
-                selected: _metric == metric,
-                onTap: _busy
-                    ? null
-                    : () => _resetSelection(() => _metric = metric),
-              ),
+            Text('About Withings data', style: Theme.of(context).textTheme.titleLarge),
+            const SizedBox(height: 12),
+            const Text('In Withings, open Profile → Settings → Export health data to '
+                'Health Connect. Choose the categories to export. Accounts created '
+                'on or after October 13, 2026 may need Withings+ to export. '
+                'This is not a direct Withings account link.'),
+            const SizedBox(height: 12),
+            const Text('Only actual records written by Withings appear here. This '
+                'readings view is on-device, read-only, and does not add data to '
+                'other Tabs records, AI, reports or sharing.'),
+            const SizedBox(height: 12),
+            Text('Not available through this integration', style: Theme.of(context).textTheme.titleMedium),
+            const Text('Skeletal muscle mass and skeletal muscle index are distinct '
+                'from lean body mass and bone mass. Total muscle mass and fat mass '
+                '(kg), Nerve Response Score and Electrodermal Assessment, continuous '
+                'temperature average and Wide Sounds are not supported source records.'),
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Done')),
           ],
         ),
-      );
+      ),
+    ),
+  );
 
-  Widget _header() {
+  Widget _range() => SegmentedButton<int>(
+    segments: const [
+      ButtonSegment(value: 7, label: Text('7 days')),
+      ButtonSegment(value: 30, label: Text('30 days')),
+    ],
+    selected: {_days},
+    onSelectionChanged: _busy ? null
+        : (value) => _resetSelection(() => _days = value.single, clear: true),
+  );
+
+  Widget _dashboard() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Card(
+        margin: EdgeInsets.zero,
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Row(children: [
+            Icon(Icons.health_and_safety_outlined, color: Theme.of(context).colorScheme.primary, size: 28),
+            const SizedBox(width: 10),
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('Withings via Health Connect', style: Theme.of(context).textTheme.titleMedium),
+              Text(_busy ? 'Checking…' : _latest.values.any((r) => r.readings.isNotEmpty)
+                  ? 'Withings readings found' : _latest.isEmpty ? 'Not checked' : 'No readings found',
+                  style: Theme.of(context).textTheme.bodySmall),
+            ])),
+            IconButton(onPressed: _showHelp, icon: const Icon(Icons.info_outline), tooltip: 'Setup and data privacy'),
+          ]),
+        ),
+      ),
+      const SizedBox(height: 12),
+      _range(),
+      const SizedBox(height: 8),
+      FilledButton.icon(
+        key: const ValueKey('read_all_withings_measurements'),
+        onPressed: _busy ? null : _readAll,
+        icon: const Icon(Icons.refresh),
+        label: Text(_busy ? 'Checking…' : 'Read available measurements'),
+      ),
+      if (_notice != null) Text(_notice!),
+      _metricGroup('Body measurements · Withings', const [
+        WithingsMetric.weight, WithingsMetric.height, WithingsMetric.bodyFat,
+        WithingsMetric.leanBodyMass, WithingsMetric.boneMass, WithingsMetric.bmr,
+      ]),
+      const SizedBox(height: 10),
+      Card(
+        margin: EdgeInsets.zero,
+        child: ListTile(
+          leading: const Icon(Icons.fitness_center),
+          title: const Text('Skeletal muscle mass'),
+          subtitle: const Text('Not available through Health Connect'),
+          trailing: const Icon(Icons.info_outline),
+          onTap: _showHelp,
+        ),
+      ),
+      _metricGroup('Vitals · Withings', const [
+        WithingsMetric.bloodPressure, WithingsMetric.restingHeartRate, WithingsMetric.hrv,
+        WithingsMetric.respiratoryRate, WithingsMetric.bodyTemperature,
+      ]),
+      const SizedBox(height: 12),
+      OutlinedButton.icon(onPressed: _showHelp, icon: const Icon(Icons.info_outline),
+        label: const Text('Setup, unavailable data & privacy')),
+    ],
+  );
+
+  Widget _detailHeader() {
     final result = _result;
+    final text = Theme.of(context).textTheme;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text('Withings via Health Connect',
-            style: Theme.of(context).textTheme.titleLarge),
+        Text(_metric.label, style: text.titleLarge),
+        const SizedBox(height: 4),
+        Text('Withings via Health Connect', style: text.bodySmall),
+        const SizedBox(height: 16),
+        _range(),
         const SizedBox(height: 8),
-        const Text(
-          'In Withings, open Profile → Settings → Export health data to '
-          'Health Connect. Enable the categories you want to share. '
-          'Accounts created on or after October 13, 2026 may need Withings+ '
-          'to export. This view is read-only, not a direct Withings account link.',
-        ),
-        const SizedBox(height: 12),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Skeletal muscle mass',
-                    style: Theme.of(context).textTheme.titleMedium),
-                const SizedBox(height: 4),
-                const Text(
-                  'Not available through Health Connect. Skeletal muscle mass '
-                  'and skeletal muscle index cannot be substituted with '
-                  'lean body mass or bone mass.',
-                ),
-              ],
+        if (result == null || result.readings.isEmpty)
+          FilledButton(
+            key: const ValueKey('read_withings_measurement'),
+            onPressed: _busy ? null : _read,
+            child: Text(_busy ? 'Checking…' : 'Read selected measurement'),
+          )
+        else
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              key: const ValueKey('read_withings_measurement'),
+              onPressed: _busy ? null : _read,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Refresh reading'),
             ),
           ),
-        ),
-        ExpansionTile(
-          title: const Text('Other unavailable Withings measurements'),
-          children: const [
-            ListTile(title: Text('Total muscle mass / fat mass (kg)'),
-                subtitle: Text('No exact supported record in this integration.')),
-            ListTile(title: Text('Nerve Response Score / Electrodermal Assessment'),
-                subtitle: Text('No supported source record; these are distinct measurements.')),
-            ListTile(title: Text('Continuous temperature average'),
-                subtitle: Text('Not interchangeable with a body temperature point reading.')),
-            ListTile(title: Text('Wide Sounds (stethoscope)'),
-                subtitle: Text('Not transferred to Tabs by this integration.')),
-          ],
-        ),
-        const SizedBox(height: 8),
-        const Text(
-          'Only records actually written by the Withings app appear here. '
-          'These selected measurements are displayed on this device and '
-          'are not added to other Tabs records, AI, reports or sharing.',
-        ),
-        const SizedBox(height: 16),
-        SegmentedButton<int>(
-          segments: const [
-            ButtonSegment(value: 7, label: Text('7 days')),
-            ButtonSegment(value: 30, label: Text('30 days')),
-          ],
-          selected: {_days},
-          onSelectionChanged: _busy
-              ? null
-              : (value) => _resetSelection(() => _days = value.single, clear: true),
-        ),
-        const SizedBox(height: 8),
-        OutlinedButton(
-          key: const ValueKey('read_all_withings_measurements'),
-          onPressed: _busy ? null : _readAll,
-          child: const Text('Read available measurements'),
-        ),
-        if (_latest.length > 1) ...[
-          _metricGroup('Body measurements · Withings', const [
-            WithingsMetric.weight, WithingsMetric.height,
-            WithingsMetric.bodyFat, WithingsMetric.leanBodyMass,
-            WithingsMetric.boneMass, WithingsMetric.bmr,
-          ]),
-          _metricGroup('Vitals · Withings', const [
-            WithingsMetric.bloodPressure, WithingsMetric.restingHeartRate,
-            WithingsMetric.hrv, WithingsMetric.respiratoryRate,
-            WithingsMetric.bodyTemperature,
-          ]),
-        ],
-        const SizedBox(height: 8),
-        Text('Selected measurement', style: Theme.of(context).textTheme.titleMedium),
-        DropdownButton<WithingsMetric>(
-          key: const ValueKey('withings_metric'),
-          isExpanded: true,
-          value: _metric,
-          items: [
-            for (final metric in WithingsMetric.values)
-              DropdownMenuItem(value: metric, child: Text(metric.label)),
-          ],
-          onChanged: _busy
-              ? null
-              : (value) {
-                  if (value != null) _resetSelection(() => _metric = value);
-                },
-        ),
-        const SizedBox(height: 16),
-        FilledButton(
-          key: const ValueKey('read_withings_measurement'),
-          onPressed: _busy ? null : _read,
-          child: Text(_busy ? 'Checking…' : 'Read selected measurement'),
-        ),
         if (_notice != null) Text(_notice!),
         if (result != null) ...[
-          const SizedBox(height: 12),
-          Text(_statusText(result),
-              key: const ValueKey('withings_read_status')),
-          if (result.status == WithingsReadStatus.permission &&
-              _metric.needsOptionalGrant)
+          Text(_statusText(result), key: const ValueKey('withings_read_status')),
+          if (result.status == WithingsReadStatus.permission && _metric.needsOptionalGrant)
             OutlinedButton(
               key: const ValueKey('withings_optional_permission'),
               onPressed: _busy ? null : _grant,
               child: Text('Allow ${_metric.label.toLowerCase()}'),
             ),
           if (result.readings.isNotEmpty) ...[
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('Latest reading', style: text.titleMedium),
+                  Text(_format(result.readings.first, _metric), style: text.headlineMedium),
+                  Text(_readingDate(result.readings.first), style: text.bodySmall),
+                  if (result.readings.length > 1 && _metric != WithingsMetric.bloodPressure &&
+                      result.readings.first.timeMs != result.readings.last.timeMs)
+                    Text('Change, oldest to latest: '
+                        '${(result.readings.first.value - result.readings.last.value).toStringAsFixed(2)} '
+                        '${_metric.unit}'),
+                ]),
+              ),
+            ),
+            if (result.readings.length > 1) ...[
+              const SizedBox(height: 8),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text('Observed readings', style: text.titleMedium),
+                    Text('Each dot is a recorded measurement. No estimated points.', style: text.bodySmall),
+                    const SizedBox(height: 12),
+                    Semantics(
+                      label: 'Chart of ${result.readings.length} recorded observations, see reading history for exact values.',
+                      child: SizedBox(
+                        width: double.infinity, height: 130,
+                        child: CustomPaint(painter: _ObservedPoints(
+                          result.readings,
+                          Theme.of(context).colorScheme.primary,
+                          Theme.of(context).colorScheme.tertiary,
+                          Theme.of(context).colorScheme.outlineVariant,
+                        )),
+                      ),
+                    ),
+                    Text('${_readingDate(result.readings.last)} – ${_readingDate(result.readings.first)}',
+                      style: text.bodySmall),
+                  ]),
+                ),
+              ),
+            ],
             const SizedBox(height: 12),
-            Text('Latest reading',
-                style: Theme.of(context).textTheme.titleMedium),
-            Text(_format(result.readings.first, _metric),
-                style: Theme.of(context).textTheme.headlineMedium),
-            if (result.readings.length > 1 &&
-                _metric != WithingsMetric.bloodPressure &&
-                result.readings.first.timeMs != result.readings.last.timeMs)
-              Text('Change, oldest to latest: '
-                  '${(result.readings.first.value - result.readings.last.value).toStringAsFixed(2)} '
-                  '${_metric.unit}'),
-            const SizedBox(height: 12),
-            Text('Reading history · Withings',
-                style: Theme.of(context).textTheme.titleMedium),
+            Text('Reading history · Withings', style: text.titleMedium),
           ],
         ],
-        TextButton(
-          onPressed: _busy ? null : _settings,
-          child: const Text('Manage Health Connect permissions'),
-        ),
+        TextButton(onPressed: _busy ? null : _settings,
+          child: const Text('Manage Health Connect permissions')),
       ],
     );
   }
@@ -461,16 +583,20 @@ class _WithingsReadingsScreenState extends State<WithingsReadingsScreen>
         ),
       );
     }
-    final readings = _result?.readings ?? const <WithingsReading>[];
+    final readings = _detail ? (_result?.readings ?? const <WithingsReading>[]) : const <WithingsReading>[];
     return Scaffold(
       backgroundColor: NotelColors.palette.background,
-      appBar: AppBar(title: const Text('Connected Data')),
+      appBar: AppBar(
+        leading: _detail ? BackButton(onPressed: _backToDashboard) : null,
+        title: const Text('Connected Data'),
+        actions: [IconButton(onPressed: _showHelp, icon: const Icon(Icons.help_outline), tooltip: 'Setup and privacy')],
+      ),
       body: SafeArea(
         child: ListView.builder(
           padding: const EdgeInsets.all(16),
           itemCount: 1 + readings.length,
           itemBuilder: (context, index) {
-            if (index == 0) return _header();
+            if (index == 0) return _detail ? _detailHeader() : _dashboard();
             final reading = readings[index - 1];
             final time = DateTime.fromMillisecondsSinceEpoch(reading.timeMs);
             final l = MaterialLocalizations.of(context);
@@ -485,4 +611,41 @@ class _WithingsReadingsScreenState extends State<WithingsReadingsScreen>
       ),
     );
   }
+}
+
+class _ObservedPoints extends CustomPainter {
+  const _ObservedPoints(this.points, this.color, this.pairedColor, this.axis);
+  final List<WithingsReading> points;
+  final Color color, pairedColor, axis;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (points.isEmpty || size.width < 16 || size.height < 16) return;
+    final values = points.expand((p) => [p.value, if (p.second != null) p.second!]);
+    final minimum = values.reduce((a,b) => a < b ? a : b);
+    final maximum = values.reduce((a,b) => a > b ? a : b);
+    final start = points.last.timeMs;
+    final end = points.first.timeMs;
+    final left = 8.0, top = 8.0, right = size.width - 8.0, bottom = size.height - 8.0;
+    final grid = Paint()..color = axis..strokeWidth = 1;
+    for (final f in [0.0, 0.5, 1.0]) {
+      final y = top + (bottom-top)*f;
+      canvas.drawLine(Offset(left,y), Offset(right,y), grid);
+    }
+    for (final point in points) {
+      final x = start == end ? (left+right)/2 :
+          left + (right-left)*(point.timeMs-start)/(end-start);
+      double y(double v) => minimum == maximum ? (top+bottom)/2 :
+          bottom - (bottom-top)*(v-minimum)/(maximum-minimum);
+      canvas.drawCircle(Offset(x,y(point.value)), 3.5, Paint()..color = color);
+      if (point.second != null) {
+        canvas.drawCircle(Offset(x,y(point.second!)), 3.5, Paint()..color = pairedColor);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_ObservedPoints oldDelegate) =>
+      oldDelegate.points != points || oldDelegate.color != color ||
+      oldDelegate.pairedColor != pairedColor || oldDelegate.axis != axis;
 }
