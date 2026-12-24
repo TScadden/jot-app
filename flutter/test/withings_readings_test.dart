@@ -160,6 +160,9 @@ void main() {
     await tester.scrollUntilVisible(find.text('132.83 lb'), 250);
     expect(find.text('132.83 lb'), findsOneWidget);
     expect(find.text('Observed readings'), findsOneWidget);
+    expect(tester.getSize(find.byKey(const ValueKey('withings_observed_chart'))).height, 130);
+    expect(find.text('135.58'), findsOneWidget);
+    expect(find.text('132.83'), findsOneWidget);
     await tester.pageBack();
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('withings_card_weight')), findsOneWidget);
