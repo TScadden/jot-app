@@ -80,7 +80,9 @@ String? mergedPushUpBody(QuickLogEntry entry, List<WorkoutSessionSummary> summar
   for (final summary in summaries) {
     if (summary.entryId != entry.id ||
         summary.origin != WorkoutLinkOrigin.manual ||
-        !pushUpMergeTypeCompatible(summary.exerciseType)) continue;
+        !pushUpMergeTypeCompatible(summary.exerciseType)) {
+      continue;
+    }
     final s = summary.startMs;
     final e = summary.endMs;
     if (e <= s) continue;

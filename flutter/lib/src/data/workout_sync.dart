@@ -651,7 +651,7 @@ class WorkoutSyncService {
               final linkedEntry = byId[existingLink.entryId];
               final pushUp = _pushUpMatch(session, pushUpEntries);
               if (linkedEntry != null && pushUp != null &&
-                  _isUneditedSyncedWorkout(linkedEntry, session)) {
+                  _isUneditedSyncedWorkout(linkedEntry, session, categoryId)) {
                 if (!await isCurrent()) return false;
                 final deleted = await _deleteEntry(linkedEntry);
                 if (!await isCurrent()) return false;
@@ -835,11 +835,15 @@ class WorkoutSyncService {
     for (final entry in entries) {
       final window = pushUpEntryWindow(entry);
       if (window == null || window.endMs <= window.startMs ||
-          !pushUpWindowsOverlap(window.startMs, window.endMs, session.startMs, session.endMs)) continue;
+          !pushUpWindowsOverlap(window.startMs, window.endMs, session.startMs, session.endMs)) {
+        continue;
+      }
       final link = store.linkForEntry(entry.id);
       final free = link == null;
       if (!free && (link.state != WorkoutLinkState.adopted ||
-          link.origin != WorkoutLinkOrigin.manual)) continue;
+          link.origin != WorkoutLinkOrigin.manual)) {
+        continue;
+      }
       final distance = (session.startMs - entry.timestamp).abs();
       if (best == null || (free && !bestFree) ||
           (free == bestFree && distance < bestDistance)) {
@@ -855,10 +859,10 @@ class WorkoutSyncService {
       a.id == b.id && a.categoryId == b.categoryId && a.body == b.body &&
       a.chips == b.chips && a.manualText == b.manualText && a.timestamp == b.timestamp;
 
-  bool _isUneditedSyncedWorkout(QuickLogEntry entry, WorkoutSession session) {
+  bool _isUneditedSyncedWorkout(QuickLogEntry entry, WorkoutSession session, String categoryId) {
     final expected = buildSyncedWorkoutEntry(session: session, id: entry.id,
-        categoryId: entry.categoryId);
-    return entry.timestamp == expected.timestamp && entry.body == expected.body &&
+        categoryId: categoryId);
+    return entry.categoryId == categoryId && entry.timestamp == expected.timestamp && entry.body == expected.body &&
         entry.chips == expected.chips &&
         (entry.manualText == expected.manualText ||
          entry.manualText == workoutMetricsLine(metricsFreeSession(session)));

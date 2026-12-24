@@ -227,6 +227,17 @@ void main() {
       expect(h.store.lastRun?.entriesMerged, 0);
     });
 
+    test('a user-changed category never flips', () async {
+      final h = _Harness();
+      await h.init();
+      final session = _s(t0 - 120000, t0 + 1200000, 70, hcId: 'hc-1');
+      final synced = await _syncFirst(h, session);
+      h.pulled = [synced.copyWith(categoryId: '7'), pushUpEntry()];
+      expect(await h.service().syncAfterCapture(), isTrue);
+      expect(h.deletedIds, isEmpty);
+      expect(h.store.linkForKey(session.dedupKey)?.entryId, synced.id);
+    });
+
     test('a refused delete changes nothing and the next run '
         'retries the flip', () async {
       final h = _Harness();
