@@ -1,0 +1,40 @@
+name: Withings Key Metrics real preview and regression (scratch)
+on:
+  push:
+    branches: [rusty/withings-key-metrics-qa]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - name: Resolve dependencies
+        working-directory: flutter
+        run: flutter pub get
+      - name: Render actual Key Metrics with fictional observations
+        working-directory: flutter
+        run: |
+          export FLUTTER_ROOT="$(dirname "$(dirname "$(readlink -f "$(command -v flutter)")")")"
+          flutter test test/key_metrics_offline_test.dart --plain-name 'synthetic actual Key Metrics preview'
+      - name: Publish fictional images only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: withings-key-metrics-synthetic-previews
+          path: flutter/preview/*.png
+          if-no-files-found: warn
+      - name: Run source tests and existing offline/generic regressions
+        if: ${{ !cancelled() }}
+        working-directory: flutter
+        run: flutter test test/withings_readings_test.dart test/recent_tracker_evidence_test.dart test/tracker_setup_button_test.dart test/key_metrics_offline_test.dart test/tools_r48fix_b_test.dart test/tools_r48b_test.dart test/tools_team_c_test.dart test/ws2_migration_r70_test.dart --exclude-tags=synthetic-preview
