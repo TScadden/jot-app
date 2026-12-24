@@ -1,0 +1,43 @@
+name: Final combined tester strict QA
+on:
+  push:
+    branches: [rusty/phone-next-tester-final-combined-qa]
+permissions:
+  contents: read
+jobs:
+  analysis-and-focused:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 209a73a91e6ecbb1dedb6bd0fb54eccb8e3ad2a8
+      - run: test "$(git rev-parse HEAD)" = 209a73a91e6ecbb1dedb6bd0fb54eccb8e3ad2a8
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test --reporter expanded test/energy_battery_store_test.dart test/energy_battery_widget_test.dart test/heart_today_salvage_test.dart test/heart_day_series_store_test.dart test/chests_test.dart test/withings_readings_test.dart test/key_metrics_offline_test.dart test/recent_tracker_evidence_test.dart test/tracker_setup_button_test.dart test/heart_r25_test.dart test/heart_store_first_test.dart test/offline_store_hydration_test.dart test/spike_pdf_r67_test.dart test/spike_timing_trend_test.dart test/tools_team_c_test.dart test/wear_companion_sync_test.dart
+      - run: TZ=America/Denver flutter test --reporter expanded test/spike_timing_trend_test.dart
+  full-regression:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 209a73a91e6ecbb1dedb6bd0fb54eccb8e3ad2a8
+      - run: test "$(git rev-parse HEAD)" = 209a73a91e6ecbb1dedb6bd0fb54eccb8e3ad2a8
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter test --reporter expanded
