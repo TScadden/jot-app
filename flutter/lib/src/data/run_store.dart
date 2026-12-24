@@ -54,6 +54,9 @@ class RunRecord {
   final double? elevationGainM;
   final List<HrSample> hrSeries;
   final List<List<RunRoutePoint>> routeSegments;
+
+  /// Per-mile splits in order, empty when the file had no timed track.
+  final List<RunSplit> splits;
   final bool elapsedEstimated;
   // Restricted to the in-memory owner of this store; never serialized on a row.
   final String? _routeOwner;
@@ -83,6 +86,7 @@ class RunRecord {
     required this.elevationGainM,
     required this.hrSeries,
     this.routeSegments = const [],
+    this.splits = const [],
     this.elapsedEstimated = false,
     this._routeOwner,
     this._routeOwnerGeneration,
@@ -119,6 +123,7 @@ class RunRecord {
         elevationGainM: run.elevationGainM,
         hrSeries: run.hrSeries,
         routeSegments: run.routeSegments,
+        splits: run.splits,
         elapsedEstimated: run.elapsedEstimated,
         entryId: entryId,
         entryLinkState: entryLinkState,
@@ -159,6 +164,7 @@ class RunRecord {
         elevationGainM: elevationGainM,
         hrSeries: hrSeries ?? this.hrSeries,
         routeSegments: routeSegments ?? this.routeSegments,
+        splits: splits,
         elapsedEstimated: elapsedEstimated,
         routeOwner: routeOwner ?? _routeOwner,
         routeOwnerGeneration: routeOwnerGeneration ?? _routeOwnerGeneration,
@@ -195,6 +201,8 @@ class RunRecord {
           for (final s in hrSeries) {'timeMs': s.timeMs, 'bpm': s.bpm},
         ],
         if (elapsedEstimated) 'elapsedEstimated': true,
+        if (splits.isNotEmpty)
+          'splits': [for (final split in splits) split.toJson()],
         if (routeSegments.isNotEmpty)
           'routeSegments': [
             for (final segment in compactRunRoute(routeSegments))
@@ -267,6 +275,14 @@ class RunRecord {
         if (decoded.length >= 2) route.add(decoded);
       }
     }
+    final splits = <RunSplit>[];
+    final rawSplits = raw['splits'];
+    if (rawSplits is List) {
+      for (final entry in rawSplits.take(kRunSplitCap)) {
+        final split = RunSplit.fromJson(entry);
+        if (split != null) splits.add(split);
+      }
+    }
     final stateName = '${raw['entryLinkState'] ?? ''}';
     final entryIdRaw = raw['entryId'];
     return RunRecord(
@@ -291,6 +307,7 @@ class RunRecord {
       elevationGainM: asDouble(raw['elevationGainM']),
       hrSeries: series,
       routeSegments: compactRunRoute(route),
+      splits: splits,
       elapsedEstimated: raw['elapsedEstimated'] == true,
       entryId: entryIdRaw is String && entryIdRaw.isNotEmpty
           ? entryIdRaw

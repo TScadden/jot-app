@@ -37,6 +37,180 @@ enum RunFileFormat { gpx, tcx, fit }
 /// Why a parse failed. Codes only — safe to log (Juno §F.5).
 enum RunParseFailureCode { malformed, unsupported, tooLarge, multipleActivities }
 
+/// Metres in one mile — splits are kept in the unit the rest of Runs shows.
+const double kRunSplitMeters = 1609.344;
+
+/// Hard cap on stored splits, so a long or badly sampled file cannot grow
+/// the stored row without bound.
+const int kRunSplitCap = 100;
+
+/// Anything shorter than this is folded into the previous split rather than
+/// shown as a split of its own.
+const double _runSplitMinTailMeters = 80.0;
+
+/// One timed point of a track, already reduced to what splits need.
+/// Distance is cumulative from the start of the activity.
+class RunTrackSample {
+  const RunTrackSample({
+    required this.timeMs,
+    required this.cumulativeMeters,
+    this.hr,
+    this.elevationM,
+  });
+
+  final int timeMs;
+  final double cumulativeMeters;
+  final int? hr;
+  final double? elevationM;
+}
+
+/// One completed unit of the run (a mile, or the shorter tail at the end).
+class RunSplit {
+  const RunSplit({
+    required this.index,
+    required this.distanceMeters,
+    required this.durationSec,
+    required this.startMs,
+    this.avgHrBpm,
+    this.elevationGainM,
+  });
+
+  /// 1-based position in the run.
+  final int index;
+  final double distanceMeters;
+  final int durationSec;
+  final int startMs;
+  final int? avgHrBpm;
+  final double? elevationGainM;
+
+  /// Seconds per mile over this split, or null when it cannot be derived.
+  double? get paceSecPerMile {
+    if (durationSec <= 0 || distanceMeters <= 0) return null;
+    return durationSec / (distanceMeters / kRunSplitMeters);
+  }
+
+  /// True for a final split that did not cover a full unit.
+  bool isPartial({double unitMeters = kRunSplitMeters}) =>
+      distanceMeters < unitMeters - 1;
+
+  Map<String, dynamic> toJson() => {
+        'index': index,
+        'distanceMeters': distanceMeters,
+        'durationSec': durationSec,
+        'startMs': startMs,
+        if (avgHrBpm != null) 'avgHrBpm': avgHrBpm,
+        if (elevationGainM != null) 'elevationGainM': elevationGainM,
+      };
+
+  static RunSplit? fromJson(dynamic raw) {
+    if (raw is! Map) return null;
+    final index = raw['index'];
+    final distance = raw['distanceMeters'];
+    final duration = raw['durationSec'];
+    final startMs = raw['startMs'];
+    if (index is! int || index <= 0) return null;
+    if (distance is! num || !distance.isFinite || distance <= 0) return null;
+    if (duration is! int || duration <= 0) return null;
+    if (startMs is! int || startMs <= 0) return null;
+    final hr = raw['avgHrBpm'];
+    final gain = raw['elevationGainM'];
+    return RunSplit(
+      index: index,
+      distanceMeters: distance.toDouble(),
+      durationSec: duration,
+      startMs: startMs,
+      avgHrBpm: hr is int && hr > 0 ? hr : null,
+      elevationGainM:
+          gain is num && gain.isFinite && gain >= 0 ? gain.toDouble() : null,
+    );
+  }
+}
+
+/// Splits a timed track into whole units of [unitMeters].
+///
+/// The boundary time is interpolated between the two samples that straddle it,
+/// so a sparsely sampled file still gets an honest per-split duration. HR is
+/// averaged over the samples inside the split, and elevation gain uses the
+/// same ≥ 1 m step rule as the whole-run figure.
+List<RunSplit> computeRunSplits(
+  List<RunTrackSample> samples, {
+  double unitMeters = kRunSplitMeters,
+}) {
+  if (unitMeters <= 0) return const [];
+  final ordered = [
+    for (final s in samples)
+      if (s.timeMs > 0 && s.cumulativeMeters.isFinite && s.cumulativeMeters >= 0) s,
+  ]..sort((a, b) => a.timeMs.compareTo(b.timeMs));
+  if (ordered.length < 2) return const [];
+
+  final splits = <RunSplit>[];
+  var boundary = unitMeters;
+  var splitStartMs = ordered.first.timeMs;
+  var splitStartMeters = ordered.first.cumulativeMeters;
+  var hrSum = 0;
+  var hrCount = 0;
+  var gain = 0.0;
+  var sawElevation = false;
+  double? previousElevation = ordered.first.elevationM;
+
+  void addSplit(int endMs, double endMeters) {
+    final duration = ((endMs - splitStartMs) / 1000).round();
+    final distance = endMeters - splitStartMeters;
+    if (duration > 0 && distance > 0) {
+      splits.add(RunSplit(
+        index: splits.length + 1,
+        distanceMeters: distance,
+        durationSec: duration,
+        startMs: splitStartMs,
+        avgHrBpm: hrCount > 0 ? (hrSum / hrCount).round() : null,
+        elevationGainM: sawElevation ? gain : null,
+      ));
+    }
+    splitStartMs = endMs;
+    splitStartMeters = endMeters;
+    hrSum = 0;
+    hrCount = 0;
+    gain = 0.0;
+    sawElevation = false;
+  }
+
+  for (var i = 1; i < ordered.length; i++) {
+    final previous = ordered[i - 1];
+    final current = ordered[i];
+    final hr = current.hr;
+    if (hr != null && hr > 0) {
+      hrSum += hr;
+      hrCount++;
+    }
+    final elevation = current.elevationM;
+    if (elevation != null && elevation.isFinite) {
+      sawElevation = true;
+      if (previousElevation != null && elevation - previousElevation >= 1) {
+        gain += elevation - previousElevation;
+      }
+      previousElevation = elevation;
+    }
+    while (current.cumulativeMeters >= boundary &&
+        previous.cumulativeMeters < boundary &&
+        splits.length < kRunSplitCap) {
+      final span = current.cumulativeMeters - previous.cumulativeMeters;
+      final share = span <= 0 ? 1.0 : (boundary - previous.cumulativeMeters) / span;
+      final crossedMs = previous.timeMs +
+          ((current.timeMs - previous.timeMs) * share).round();
+      addSplit(crossedMs, boundary);
+      boundary += unitMeters;
+    }
+    if (splits.length >= kRunSplitCap) return List.unmodifiable(splits);
+  }
+
+  final last = ordered.last;
+  if (last.cumulativeMeters - splitStartMeters >= _runSplitMinTailMeters &&
+      splits.length < kRunSplitCap) {
+    addSplit(last.timeMs, last.cumulativeMeters);
+  }
+  return List.unmodifiable(splits);
+}
+
 /// Local GPS geometry only: no per-point timestamp, HR or altitude.
 class RunRoutePoint {
   const RunRoutePoint({required this.latitude, required this.longitude});
@@ -119,6 +293,9 @@ class ParsedRun {
   final List<HrSample> hrSeries;
   final List<List<RunRoutePoint>> routeSegments;
 
+  /// Per-mile splits, in order, when the file carries a timed track.
+  final List<RunSplit> splits;
+
   /// True if elapsed could only be inferred from the file's reported duration.
   final bool elapsedEstimated;
 
@@ -147,6 +324,7 @@ class ParsedRun {
     required this.elevationGainM,
     required this.hrSeries,
     this.routeSegments = const [],
+    this.splits = const [],
     this.elapsedEstimated = false,
     required this.fileSha256,
     required this.fingerprint,
@@ -169,6 +347,7 @@ class ParsedRun {
     calories: calories,
     elevationGainM: elevationGainM,
     hrSeries: hrSeries,
+    splits: splits,
     elapsedEstimated: elapsedEstimated,
     fileSha256: fileSha256,
     fingerprint: fingerprint,
@@ -373,6 +552,7 @@ RunParseResult _finish({
   required double? elevationGainM,
   required List<HrSample> rawHrSeries,
   List<List<RunRoutePoint>> route = const [],
+  List<RunTrackSample> trackSamples = const [],
   bool elapsedEstimated = false,
 }) {
   final elapsedSec = ((endMs - startMs) / 1000).round();
@@ -417,6 +597,7 @@ RunParseResult _finish({
     calories: (calories != null && calories > 0) ? calories : null,
     elevationGainM: elevationGainM,
     hrSeries: series,
+    splits: computeRunSplits(trackSamples),
     fileSha256: fileSha,
     fingerprint: _fingerprint(startMs, elapsedSec, distanceMeters),
   ));
@@ -551,6 +732,7 @@ RunParseResult _parseGpx(XmlDocument doc, String fileName, String fileSha) {
   var movingSec = 0.0;
   var gain = 0.0;
   var hasElevation = false;
+  final trackSamples = <RunTrackSample>[];
   for (final seg in segments) {
     final segTimed = seg.where((p) => p.timeMs != null).toList()
       ..sort((a, b) => a.timeMs!.compareTo(b.timeMs!));
@@ -560,15 +742,22 @@ RunParseResult _parseGpx(XmlDocument doc, String fileName, String fileSha) {
       hasElevation = true;
     }
     for (var i = 0; i < segTimed.length; i++) {
-      if (i == 0) continue;
-      final prev = segTimed[i - 1];
       final cur = segTimed[i];
-      final d = _haversineMeters(prev.lat, prev.lon, cur.lat, cur.lon);
-      distance += d;
-      final dt = (cur.timeMs! - prev.timeMs!) / 1000.0;
-      // Moving = intervals where the point actually moved
-      // (speed above a walk-noise floor of 0.5 m/s).
-      if (dt > 0 && d / dt >= 0.5) movingSec += dt;
+      if (i > 0) {
+        final prev = segTimed[i - 1];
+        final d = _haversineMeters(prev.lat, prev.lon, cur.lat, cur.lon);
+        distance += d;
+        final dt = (cur.timeMs! - prev.timeMs!) / 1000.0;
+        // Moving = intervals where the point actually moved
+        // (speed above a walk-noise floor of 0.5 m/s).
+        if (dt > 0 && d / dt >= 0.5) movingSec += dt;
+      }
+      trackSamples.add(RunTrackSample(
+        timeMs: cur.timeMs!,
+        cumulativeMeters: distance,
+        hr: cur.hr,
+        elevationM: cur.ele,
+      ));
     }
   }
 
@@ -599,6 +788,7 @@ RunParseResult _parseGpx(XmlDocument doc, String fileName, String fileSha) {
       for (final p in timed)
         if (p.hr != null) HrSample(timeMs: p.timeMs!, bpm: p.hr!),
     ],
+    trackSamples: trackSamples,
   );
 }
 
@@ -669,6 +859,8 @@ RunParseResult _parseTcx(XmlDocument doc, String fileName, String fileSha) {
   var haversine = 0.0;
   var gain = 0.0;
   var hasElevation = false;
+  var splitDistance = 0.0;
+  final trackSamples = <RunTrackSample>[];
   int? prevTime;
   double? prevDistance;
   RunRoutePoint? prevPoint;
@@ -742,6 +934,21 @@ RunParseResult _parseTcx(XmlDocument doc, String fileName, String fileSha) {
             : gpsDelta;
         if (delta != null && dt > 0 && delta / dt >= 0.5) movingSec += dt;
       }
+      // Splits need one cumulative distance per timed point: the file's own
+      // reading when it has one, otherwise the GPS distance so far.
+      if (dist != null) {
+        splitDistance = math.max(splitDistance, dist);
+      } else if (gpsDelta != null) {
+        splitDistance += gpsDelta;
+      }
+      if (time != null) {
+        trackSamples.add(RunTrackSample(
+          timeMs: time,
+          cumulativeMeters: splitDistance,
+          hr: hr != null && hr > 0 ? hr.round() : null,
+          elevationM: elevation,
+        ));
+      }
       prevTime = time;
       prevDistance = dist;
       prevPoint = point;
@@ -792,6 +999,7 @@ RunParseResult _parseTcx(XmlDocument doc, String fileName, String fileSha) {
     route: route,
     elapsedEstimated: observedEnd < reportedEnd,
     rawHrSeries: hrRaw,
+    trackSamples: trackSamples,
   );
 }
 
@@ -844,6 +1052,8 @@ RunParseResult _parseFit(List<int> raw, String fileName, String fileSha) {
   var geographicDistance = 0.0;
   var cumulativeDistance = 0.0;
   var estimatedMoving = 0.0;
+  var splitDistance = 0.0;
+  final trackSamples = <RunTrackSample>[];
   var gain = 0.0;
   var hasElevation = false;
   int? previousTime;
@@ -922,6 +1132,18 @@ RunParseResult _parseFit(List<int> raw, String fileName, String fileSha) {
     } else {
       previousElevation = null;
     }
+    // Splits follow the record's own distance when it has one, else GPS.
+    if (validDistance != null) {
+      splitDistance = math.max(splitDistance, validDistance);
+    } else if (delta != null) {
+      splitDistance += delta;
+    }
+    trackSamples.add(RunTrackSample(
+      timeMs: time,
+      cumulativeMeters: splitDistance,
+      hr: bpm != null && bpm > 0 ? bpm : null,
+      elevationM: elevation != null && elevation.isFinite ? elevation : null,
+    ));
     previousPoint = validPoint;
     previousTime = time;
     previousDistance = validDistance;
@@ -952,5 +1174,6 @@ RunParseResult _parseFit(List<int> raw, String fileName, String fileSha) {
     elevationGainM: session.totalAscent?.toDouble() ?? (hasElevation ? gain : null),
     rawHrSeries: rawHr,
     route: route,
+    trackSamples: trackSamples,
   );
 }
