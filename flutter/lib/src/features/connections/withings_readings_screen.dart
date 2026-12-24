@@ -440,7 +440,9 @@ class _WithingsReadingsScreenState extends State<WithingsReadingsScreen>
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text('Withings via Health Connect', style: Theme.of(context).textTheme.titleMedium),
               Text(_busy ? 'Checking…' : _latest.values.any((r) => r.readings.isNotEmpty)
-                  ? 'Withings readings found' : _latest.isEmpty ? 'Not checked' : 'No readings found',
+                  ? 'Withings readings found' : _latest.isEmpty ? 'Not checked' :
+                      _latest.values.any((r) => r.status != WithingsReadStatus.ready)
+                          ? 'Some readings could not be checked' : 'No exported readings',
                   style: Theme.of(context).textTheme.bodySmall),
             ])),
             IconButton(onPressed: _showHelp, icon: const Icon(Icons.info_outline), tooltip: 'Setup and data privacy'),
@@ -584,7 +586,10 @@ class _WithingsReadingsScreenState extends State<WithingsReadingsScreen>
       );
     }
     final readings = _detail ? (_result?.readings ?? const <WithingsReading>[]) : const <WithingsReading>[];
-    return Scaffold(
+    return PopScope<void>(
+      canPop: !_detail,
+      onPopInvokedWithResult: (didPop, _) { if (!didPop && _detail) _backToDashboard(); },
+      child: Scaffold(
       backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
         leading: _detail ? BackButton(onPressed: _backToDashboard) : null,
@@ -609,7 +614,7 @@ class _WithingsReadingsScreenState extends State<WithingsReadingsScreen>
           },
         ),
       ),
-    );
+    ));
   }
 }
 
