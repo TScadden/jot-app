@@ -879,8 +879,11 @@ void main() {
             'before today’s heart-rate readings have been walked.');
     expect(awaiting.stackState.remainingPercent,
         awaiting.breakdownData.startPercent!.toDouble(),
-        reason: 'Nothing is spent yet, so it sits at the starting percent.');
-    expect(awaiting.breakdownData.spentPercent, 0.0);
+        reason: 'No observed activity yet; display only the starting percent.');
+    expect(awaiting.breakdownData.spentPercent, isNull);
+    expect(awaiting.breakdownData.pace, isNull);
+    expect(awaiting.breakdownData.activityPending, isTrue);
+    expect(awaiting.breakdownData.canRetryHistory, isTrue);
 
     // The same calendar day, with current Heart data now available.
     final resumed = await _buildCaptureSync(
@@ -993,8 +996,18 @@ void main() {
     );
     final incomplete = await build(const Duration(hours: 3));
     await incomplete.captureInBackground();
-    expect(battery.peekDay(today), isNull,
-        reason: 'An older contiguous prefix cannot masquerade as current.');
+    final partial = battery.peekDay(today)!;
+    expect(partial.computedAtMs,
+        now.subtract(const Duration(hours: 3)).millisecondsSinceEpoch);
+    expect(partial.zoneMinutesSteady + partial.zoneMinutesRest +
+        partial.zoneMinutesHigh + partial.zoneMinutesPeak, greaterThan(0));
+    final partialView = resolveTodayBattery(store: battery, today: today,
+      scoreInputs: (scoreValue: partial.scoreValue, legsPresent: partial.legsPresent,
+        rhrBaseline: partial.rhrBaselineUsed, rhrAboveBaseline: false), now: now);
+    expect(partialView.breakdownData.activityStale, isTrue);
+    expect(partialView.breakdownData.canRetryHistory, isTrue);
+    expect(partialView.breakdownData.pace, isNull);
+    expect(partialView.stackState.historyStatus, 'syncing');
     final recovered = await build(const Duration(minutes: 1));
     await recovered.captureInBackground();
     final summary = battery.peekDay(today);
@@ -1007,6 +1020,9 @@ void main() {
       scoreInputs: (scoreValue: summary.scoreValue, legsPresent: summary.legsPresent,
         rhrBaseline: summary.rhrBaselineUsed, rhrAboveBaseline: false), now: now);
     expect(display.stackState.mode, BatteryStackMode.active);
+    expect(display.breakdownData.activityStale, isFalse);
+    expect(display.breakdownData.activityPending, isFalse);
+    expect(display.breakdownData.canRetryHistory, isFalse);
   });
 
   test(
