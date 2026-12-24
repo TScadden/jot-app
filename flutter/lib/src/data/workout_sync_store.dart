@@ -309,6 +309,7 @@ class WorkoutSyncRunRecord {
   /// Additive + lenient-parsed: records written before ROUND 4
   /// carry no such key and read back as 0.
   final int entriesRepaired;
+  final int entriesMerged;
   final int sessionsSkipped;
 
   /// The read succeeded but enrichment was partial.
@@ -330,6 +331,7 @@ class WorkoutSyncRunRecord {
     required this.entriesCreated,
     required this.entriesAdopted,
     this.entriesRepaired = 0,
+    this.entriesMerged = 0,
     required this.sessionsSkipped,
     required this.readPartial,
     this.historyAccess,
@@ -346,6 +348,7 @@ class WorkoutSyncRunRecord {
         'entriesCreated': entriesCreated,
         'entriesAdopted': entriesAdopted,
         'entriesRepaired': entriesRepaired,
+        if (entriesMerged > 0) 'entriesMerged': entriesMerged,
         'sessionsSkipped': sessionsSkipped,
         'readPartial': readPartial,
         'historyAccess': ?historyAccess,
@@ -383,6 +386,7 @@ class WorkoutSyncRunRecord {
       entriesCreated: count('entriesCreated'),
       entriesAdopted: count('entriesAdopted'),
       entriesRepaired: count('entriesRepaired'),
+      entriesMerged: count('entriesMerged'),
       sessionsSkipped: count('sessionsSkipped'),
       readPartial: raw['readPartial'] == true,
       historyAccess: raw['historyAccess'] is bool ? raw['historyAccess'] as bool : null,
@@ -524,6 +528,19 @@ class WorkoutSyncStore {
   WorkoutLink? linkForEntry(String entryId) {
     final key = _reverse[entryId];
     return key == null ? null : _links[key];
+  }
+
+  /// Multiple Health Connect sessions may be split records of the
+  /// same explicitly saved Push-Up workout. summaries are filtered
+  /// against the current live link, not stale tombstoned data.
+  List<WorkoutSessionSummary> summariesForEntry(String entryId) {
+    if (!_warmed || warmLoadedUnownedData) return const [];
+    return [
+      for (final e in _summaries.entries)
+        if (_links[e.key]?.isTombstoned == false &&
+            _links[e.key]?.entryId == entryId)
+          e.value,
+    ];
   }
 
   /// The dedup key an entry id is linked under, or null.
@@ -877,13 +894,19 @@ class WorkoutSyncStore {
   /// write. A concurrent deletion or account switch always wins.
   Future<bool> recordNewSession(
     WorkoutSession session, {required String entryId,
-      required WorkoutLinkState state, required WorkoutLinkOrigin origin}
+      required WorkoutLinkState state, required WorkoutLinkOrigin origin,
+      bool allowAdoptedSibling = false}
   ) async {
     final generation = _ownerEpoch;
     await _ensureWarmed();
     final key = session.dedupKey;
+    final sibling = linkForEntry(entryId);
+    final canShare = allowAdoptedSibling &&
+        state == WorkoutLinkState.adopted && origin == WorkoutLinkOrigin.manual &&
+        sibling?.state == WorkoutLinkState.adopted &&
+        sibling?.origin == WorkoutLinkOrigin.manual;
     if (_deletion.blocked || generation != _ownerEpoch ||
-        _links.containsKey(key) || _reverse.containsKey(entryId)) {
+        _links.containsKey(key) || (_reverse.containsKey(entryId) && !canShare)) {
       return false;
     }
     _links[key] = WorkoutLink(state: state, entryId: entryId, origin: origin,
@@ -895,27 +918,72 @@ class WorkoutSyncStore {
     return generation == _ownerEpoch && !_deletion.blocked;
   }
 
-  /// Tombstones the link for [entryId] (the History delete
-  /// hook): the record is reduced to `{state: tombstoned}` only
-  /// (decision 4 strip) and the reverse entry is dropped.
-  /// Returns the key + PRIOR link so a failed delete can restore
-  /// it exactly (via [restoreLink]), or null when the entry was
-  /// never linked.
-  Future<({String key, WorkoutLink link})?> tombstoneForEntry(
+  /// Atomic link/summary update after a verified HC-created duplicate
+  /// is deleted. An owner switch or a tombstoned link never revives.
+  Future<bool> replaceSyncedWithPushUp(
+    WorkoutSession session, {required String oldEntryId, required String newEntryId}
+  ) async {
+    final generation = _ownerEpoch;
+    await _ensureWarmed();
+    final key = session.dedupKey;
+    final current = _links[key];
+    final sibling = linkForEntry(newEntryId);
+    if (_deletion.blocked || generation != _ownerEpoch ||
+        current?.entryId != oldEntryId ||
+        current?.state != WorkoutLinkState.linked ||
+        current?.origin != WorkoutLinkOrigin.synced ||
+        (sibling != null && (sibling.state != WorkoutLinkState.adopted ||
+            sibling.origin != WorkoutLinkOrigin.manual))) return false;
+    _reverse.remove(oldEntryId);
+    _links[key] = WorkoutLink(state: WorkoutLinkState.adopted,
+        entryId: newEntryId, origin: WorkoutLinkOrigin.manual,
+        hcId: session.hcId.isEmpty ? null : session.hcId);
+    _reverse[newEntryId] = key;
+    _summaries[key] = WorkoutSessionSummary.fromSession(
+        session, entryId: newEntryId, origin: WorkoutLinkOrigin.manual);
+    await persist();
+    return generation == _ownerEpoch && !_deletion.blocked;
+  }
+
+  /// Tombstones every session link to the entry in one write. The
+  /// captured live records allow History Undo/failure to restore all
+  /// split links rather than leaving one orphaned workout.
+  Future<List<({String key, WorkoutLink link})>> tombstoneAllForEntry(
       String entryId) async {
     final generation = _ownerEpoch;
     await _ensureWarmed();
-    if (_deletion.blocked || generation != _ownerEpoch) return null;
-    final key = _reverse[entryId];
-    if (key == null) return null;
-    final prior = _links[key];
-    if (prior == null) return null;
-    if (!prior.isTombstoned) {
-      _links[key] = const WorkoutLink(state: WorkoutLinkState.tombstoned);
-      _reverse.remove(entryId);
-      await persist();
+    if (_deletion.blocked || generation != _ownerEpoch) return const [];
+    final prior = [
+      for (final e in _links.entries)
+        if (!e.value.isTombstoned && e.value.entryId == entryId)
+          (key: e.key, link: e.value),
+    ];
+    if (prior.isEmpty) return const [];
+    for (final record in prior) {
+      _links[record.key] = const WorkoutLink(state: WorkoutLinkState.tombstoned);
     }
-    return (key: key, link: prior);
+    _reverse.remove(entryId);
+    await persist();
+    return prior;
+  }
+
+  /// Compatibility for existing single-link users and tests.
+  Future<({String key, WorkoutLink link})?> tombstoneForEntry(String entryId) async {
+    final prior = await tombstoneAllForEntry(entryId);
+    return prior.isEmpty ? null : prior.first;
+  }
+
+  Future<void> restoreLinks(List<({String key, WorkoutLink link})> prior) async {
+    final generation = _ownerEpoch;
+    await _ensureWarmed();
+    if (_deletion.blocked || generation != _ownerEpoch) return;
+    for (final record in prior) {
+      if (_links[record.key]?.isTombstoned != true) continue;
+      _links[record.key] = record.link;
+      final entryId = record.link.entryId;
+      if (entryId != null) _reverse[entryId] = record.key;
+    }
+    await persist();
   }
 
   /// Restores a link captured by [tombstoneForEntry] (a delete
