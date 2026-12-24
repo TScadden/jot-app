@@ -575,4 +575,42 @@ void main() {
     expect(gateway.staged, hasLength(1));
   });
 
+  testWidgets('silent frame stream releases camera and offers reconnect', (tester) async {
+    final source = FakeSignalSource();
+    final gateway = FakeGateway();
+    var now = 1000;
+    await openTool(tester, screen: PushUpViewScreen(
+      store: storeSeen(true), gateway: gateway,
+      signalSourceFactory: () => source,
+      keepAwake: (_) async => true,
+      clockMs: () => now,
+    ));
+    await driveToCounting(tester, source);
+    await emitFrames(tester, source, [0.42, 0.45, 0.33], startMs: 2000);
+    now += 1600;
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(source.disposed, isTrue);
+    expect(find.text('Camera off · On-device'), findsOneWidget);
+    expect(find.text(PushUpViewStrings.resumeLabel), findsOneWidget);
+    expect(find.descendant(of: find.byKey(const ValueKey('push_up_total')), matching: find.text('1')), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('discard confirmation pauses counting behind the dialog', (tester) async {
+    final source = FakeSignalSource();
+    final gateway = FakeGateway();
+    await openTool(tester, screen: buildScreen(source: source, gateway: gateway));
+    await driveToCounting(tester, source);
+    await emitFrames(tester, source, [0.42, 0.45, 0.33], startMs: 2000);
+    await tester.tap(find.byType(BackButton));
+    await pumpUntilFound(tester, find.text(PushUpViewStrings.discardConfirmTitle));
+    await emitFrames(tester, source, [0.42, 0.45, 0.33], startMs: 3000);
+    await tester.tap(find.text(PushUpViewStrings.discardCancelLabel));
+    await tester.pump(); await tester.pump(const Duration(milliseconds: 200));
+    expect(find.descendant(of: find.byKey(const ValueKey('push_up_total')), matching: find.text('1')), findsOneWidget);
+    expect(find.text(PushUpViewStrings.resumeLabel), findsOneWidget);
+    expect(gateway.staged, isEmpty);
+    await tester.pumpWidget(const SizedBox());
+  });
+
 }
