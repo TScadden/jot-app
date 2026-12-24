@@ -16,6 +16,7 @@ import 'package:tabs_lab/src/data/offline_sync.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/sleep_prior_source.dart';
+import 'package:tabs_lab/src/data/spike_capture_v3.dart';
 import 'package:tabs_lab/src/data/streak_engine.dart';
 
 /// Round 13 — authenticated reads against the Tabs backend.
@@ -3739,6 +3740,84 @@ class TabsBackend {
       return (ok: false, code: 'count_mismatch', reason: null);
     }
     return (ok: true, code: 'sent', reason: null);
+  }
+
+  /// Safe, authenticated capability negotiation. Old server / rollback,
+  /// missing capability, malformed body or owner change must fail closed.
+  /// The endpoint is read-only and returns only the capability version.
+  Future<bool> hasSpikeCaptureV3Capability({
+    required String owner, required int generation,
+  }) async {
+    final current = await captureCoachActionSession();
+    if (current?.owner != owner || current?.generation != generation) {
+      return false;
+    }
+    final response = await _sendAuthed(
+      (token) => _client.get(
+        Uri.parse('$_baseUrl/api/sync/capabilities'),
+        headers: {'Authorization':'Bearer $token','Cache-Control':'no-cache'},
+      ),
+      timeout: const Duration(seconds: 8),
+      expectedGeneration: generation,
+    );
+    if (response?.statusCode != 200 ||
+        await captureCoachActionSession() != current) return false;
+    try {
+      final raw = jsonDecode(response!.body);
+      return raw is Map && raw['spikeCaptureVersion'] is int &&
+          raw['spikeCaptureVersion'] == 3;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Separate v3 path: capability is checked on every bounded batch, not
+  /// assumed from a previous release. A receipt-less legacy 200 never
+  /// establishes atomic acceptance; rejected captures may report synced=0.
+  /// Initial writes use same clean legacy aggregate fields for rollback
+  /// compatibility (no standalone unknown field inserting empty rows).
+  Future<({Map<String,SpikeCaptureAck>? acks, bool capability})>
+      postVerifiedSpikeCaptures({
+    required List<SpikeCaptureV3> captures,
+    required Set<String> legacyDays,
+    required String owner,
+    required int generation,
+  }) async {
+    if (captures.isEmpty || captures.length>10 ||
+        captures.map((c)=>c.date).toSet().length != captures.length ||
+        !captures.map((c)=>c.date).toSet().containsAll(legacyDays)) {
+      return (acks:null,capability:false);
+    }
+    if (!await hasSpikeCaptureV3Capability(owner:owner,generation:generation)) {
+      return (acks:null,capability:false);
+    }
+    final current=await captureCoachActionSession();
+    if(current?.owner!=owner || current?.generation!=generation) {
+      return (acks:null,capability:false);
+    }
+    final rows=[
+      for(final capture in captures)
+        if(legacyDays.contains(capture.date)) capture.legacyCompatibleRow()
+        else capture.captureOnlyRow(),
+    ];
+    final response=await _sendAuthed(
+      (token)=>_client.post(
+        Uri.parse('$_baseUrl/api/sync/daily-biometrics'),
+        headers:{'Authorization':'Bearer $token','Content-Type':'application/json'},
+        body:jsonEncode({'days':rows}),
+      ),
+      expectedGeneration:generation,
+    );
+    if(response?.statusCode!=200 || await captureCoachActionSession()!=current) {
+      return (acks:null,capability:true);
+    }
+    try {
+      final acks=parseSpikeCaptureAcknowledgements(
+        jsonDecode(response!.body),captures,legacyDays);
+      return (acks:acks,capability:true);
+    } catch (_) {
+      return (acks:null,capability:true);
+    }
   }
 
   /// The field and date out of a daily-biometrics refusal
