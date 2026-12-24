@@ -217,6 +217,33 @@ BoxDecoration _cardDecoration(WidgetTester tester, String title) {
   return container.decoration! as BoxDecoration;
 }
 
+/// Consistency package: the consistency card now sits between the
+/// grid and the add button, so on the 800x600 test viewport the
+/// button can start below the fold. Scroll it in before tapping.
+Future<void> _tapAddButton(WidgetTester tester) async {
+  final finder = find.text('+ Add new routine habit...');
+  if (finder.evaluate().isEmpty) {
+    await tester.scrollUntilVisible(finder, 200,
+        scrollable: find.byType(Scrollable).first);
+  } else {
+    await tester.ensureVisible(finder);
+  }
+  await tester.pump();
+  await tester.tap(finder);
+}
+
+/// Consistency package: the add button can sit below the fold on
+/// the test viewport now, so assert it is present by scrolling the
+/// list to it.
+Future<void> _expectAddButton(WidgetTester tester) async {
+  await tester.scrollUntilVisible(
+    find.text('+ Add new routine habit...'),
+    200,
+    scrollable: find.byType(Scrollable).first,
+  );
+  expect(find.text('+ Add new routine habit...'), findsOneWidget);
+}
+
 void main() {
   setUp(TabsBackend.debugResetSharedCaches);
 
@@ -595,7 +622,7 @@ void main() {
         'default selected', (tester) async {
       final server = _Server([]);
       await _pump(tester, server);
-      await tester.tap(find.text('+ Add new routine habit...'));
+      await _tapAddButton(tester);
       await _settle(tester);
 
       final titleDy = tester.getTopLeft(find.byType(TextField)).dy;
@@ -628,7 +655,7 @@ void main() {
         'card renders it after reload', (tester) async {
       final server = _Server([]);
       await _pump(tester, server);
-      await tester.tap(find.text('+ Add new routine habit...'));
+      await _tapAddButton(tester);
       await _settle(tester);
       await tester
           .tap(find.byKey(const ValueKey('habit_color_swatch_#6BCB77')));
@@ -653,7 +680,7 @@ void main() {
         (tester) async {
       final server = _Server([]);
       await _pump(tester, server);
-      await tester.tap(find.text('+ Add new routine habit...'));
+      await _tapAddButton(tester);
       await _settle(tester);
 
       await tester.enterText(find.byType(TextField), '   ');
@@ -674,7 +701,7 @@ void main() {
       final gate = Completer<void>();
       server.postGate = gate;
       await _pump(tester, server);
-      await tester.tap(find.text('+ Add new routine habit...'));
+      await _tapAddButton(tester);
       await _settle(tester);
       await tester.enterText(find.byType(TextField), 'Stretch');
       await tester.tap(find.text('Add habit'));
@@ -701,7 +728,7 @@ void main() {
       final gate = Completer<void>();
       server.postGate = gate;
       await _pump(tester, server);
-      await tester.tap(find.text('+ Add new routine habit...'));
+      await _tapAddButton(tester);
       await _settle(tester);
       await tester.enterText(find.byType(TextField), 'Stretch');
       await tester.tap(find.text('Add habit'));
@@ -721,7 +748,7 @@ void main() {
       // No double pop: the Habits screen is still on screen, and
       // the created habit landed in its list.
       expect(find.text('Habits'), findsOneWidget);
-      expect(find.text('+ Add new routine habit...'), findsOneWidget);
+      await _expectAddButton(tester);
       expect(find.text('Stretch'), findsOneWidget);
     });
 
@@ -730,7 +757,7 @@ void main() {
       final server = _Server([]);
       server.failPosts = true;
       await _pump(tester, server);
-      await tester.tap(find.text('+ Add new routine habit...'));
+      await _tapAddButton(tester);
       await _settle(tester);
       await tester.enterText(find.byType(TextField), 'Stretch');
       await tester.tap(find.text('Add habit'));
@@ -763,7 +790,7 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() => tester.view.reset());
       await tester.pump();
-      await tester.tap(find.text('+ Add new routine habit...'));
+      await _tapAddButton(tester);
       await _settle(tester);
       await tester.enterText(find.byType(TextField), 'Stretch');
 
@@ -831,7 +858,7 @@ void main() {
       final flame = tester.widget<StreakFlame>(find.byType(StreakFlame));
       expect(flame.size, 48);
       expect(flame.lit, isFalse);
-      expect(find.text('+ Add new routine habit...'), findsOneWidget);
+      await _expectAddButton(tester);
     });
   });
 }

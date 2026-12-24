@@ -210,6 +210,157 @@ List<HabitMosaicCell> habitMosaicCells(
   });
 }
 
+/// Consistency package — one day of the Habits consistency heatmap.
+///
+/// [scheduled] is how many habits existed on that calendar date (a
+/// habit counts from its creation date; null [HabitDto.createdAt]
+/// counts for the whole window, the mosaic's rule in §2.2).
+/// [completed] is how many of those were logged that day. A day
+/// after today, or before every habit existed, is [absent] and
+/// renders as an empty slot.
+class HabitConsistencyDay {
+  final DateTime date;
+  final int scheduled;
+  final int completed;
+
+  const HabitConsistencyDay({
+    required this.date,
+    required this.scheduled,
+    required this.completed,
+  });
+
+  bool get absent => scheduled == 0;
+
+  /// Share of that day's habits that were completed, 0.0–1.0.
+  double get ratio => scheduled == 0 ? 0 : completed / scheduled;
+}
+
+/// Consistency package — the Habits screen's headline number: the
+/// share of habit-days completed over the rendered window, the
+/// per-day grid behind it, and the change against the month before.
+class HabitConsistency {
+  /// `weeks * 7` days, oldest first, Monday-aligned, the last column
+  /// being the current week (so today sits in the last column at its
+  /// weekday row — the same alignment as [habitMosaicCells]).
+  final List<HabitConsistencyDay> days;
+
+  /// Completed habit-days ÷ scheduled habit-days over the window,
+  /// as a whole percent. 0 when nothing was scheduled.
+  final int percent;
+
+  /// Percentage-POINT change of the last 30 days against the 30
+  /// before them. Null when the earlier window scheduled nothing,
+  /// which is the case for a habit younger than ~2 months.
+  final int? deltaPoints;
+
+  /// Whether the window scheduled anything at all. The card hides
+  /// itself when this is false.
+  final bool hasData;
+
+  /// Number of week-columns in [days].
+  final int weeks;
+
+  const HabitConsistency({
+    required this.days,
+    required this.percent,
+    required this.deltaPoints,
+    required this.hasData,
+    required this.weeks,
+  });
+}
+
+/// Consistency package — builds [HabitConsistency] over the last
+/// [weeks] weeks ending with the current week.
+///
+/// Calendar-date math only (`DateTime(y, m, d + n)`), for the same
+/// DST reason as [habitMosaicCells] (§2.7). [today] is injectable
+/// for tests; production passes null and reads the device clock.
+HabitConsistency habitConsistency(
+  List<HabitDto> habits, {
+  DateTime? today,
+  int weeks = 16,
+}) {
+  final t = today ?? DateTime.now();
+  final todayDate = DateTime(t.year, t.month, t.day);
+  final thisMonday = DateTime(
+      todayDate.year, todayDate.month, todayDate.day - (todayDate.weekday - 1));
+  final startMonday = DateTime(
+      thisMonday.year, thisMonday.month, thisMonday.day - 7 * (weeks - 1));
+
+  final created = <DateTime?>[];
+  final logSets = <Set<String>>[];
+  for (final h in habits) {
+    created.add(h.createdAt == null
+        ? null
+        : DateTime(h.createdAt!.year, h.createdAt!.month, h.createdAt!.day));
+    logSets.add(h.logs.toSet());
+  }
+
+  final days = <HabitConsistencyDay>[];
+  for (var i = 0; i < weeks * 7; i++) {
+    final date = DateTime(
+        startMonday.year, startMonday.month, startMonday.day + i);
+    var scheduled = 0;
+    var completed = 0;
+    if (!date.isAfter(todayDate)) {
+      final key = _dayString(date);
+      for (var h = 0; h < habits.length; h++) {
+        final c = created[h];
+        if (c != null && date.isBefore(c)) continue;
+        scheduled++;
+        if (logSets[h].contains(key)) completed++;
+      }
+    }
+    days.add(HabitConsistencyDay(
+      date: date,
+      scheduled: scheduled,
+      completed: completed,
+    ));
+  }
+
+  var totalScheduled = 0;
+  var totalCompleted = 0;
+  for (final d in days) {
+    totalScheduled += d.scheduled;
+    totalCompleted += d.completed;
+  }
+
+  // The 30-day windows for the delta are measured off the real
+  // calendar, not off the Monday-aligned grid, so "last month"
+  // means the last 30 days whatever weekday today is.
+  int? windowPercent(int endOffset) {
+    var sched = 0;
+    var done = 0;
+    for (var i = 0; i < 30; i++) {
+      final date = DateTime(todayDate.year, todayDate.month,
+          todayDate.day - endOffset - i);
+      final key = _dayString(date);
+      for (var h = 0; h < habits.length; h++) {
+        final c = created[h];
+        if (c != null && date.isBefore(c)) continue;
+        sched++;
+        if (logSets[h].contains(key)) done++;
+      }
+    }
+    if (sched == 0) return null;
+    return (done * 100 / sched).round();
+  }
+
+  final recent = windowPercent(0);
+  final earlier = windowPercent(30);
+
+  return HabitConsistency(
+    days: days,
+    percent: totalScheduled == 0
+        ? 0
+        : (totalCompleted * 100 / totalScheduled).round(),
+    deltaPoints:
+        (recent == null || earlier == null) ? null : recent - earlier,
+    hasData: totalScheduled > 0,
+    weeks: weeks,
+  );
+}
+
 String _dayString(DateTime d) =>
     '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
@@ -1331,6 +1482,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
     }
 
     final overallStreak = overallHabitStreak(_habits);
+    final consistency = habitConsistency(_habits);
 
     // Mosaic package (§2.6): the body scrolls as ONE list — streak
     // banner (when the overall streak is alive) → progress bar →
@@ -1376,9 +1528,329 @@ class _HabitsScreenState extends State<HabitsScreen> {
         const SizedBox(height: 20),
         if (_habits.isEmpty && !_savedRoster) _emptyState()
         else if (_habits.isNotEmpty) ..._habitGridRows(),
+        if (consistency.hasData) ...[
+          const SizedBox(height: 16),
+          _consistencyCard(consistency),
+        ],
         const SizedBox(height: 16),
         _addHabitButton(),
       ],
+    );
+  }
+
+  /// Consistency package — the headline card under the habit grid
+  /// (the reference layout): "Consistency" + an info button and the
+  /// window label on the first row, the big percent with its
+  /// change pill on the second, then the 16-week heatmap with
+  /// month labels, M/W/F row labels and a Less→More legend.
+  ///
+  /// Cells take the brand purple at four strengths by how much of
+  /// that day's roster was completed; a scheduled-but-empty day is
+  /// a faint slot, and a day outside the window (future, or before
+  /// any habit existed) is left blank.
+  Widget _consistencyCard(HabitConsistency c) {
+    final delta = c.deltaPoints;
+    return Container(
+      key: const ValueKey('habits_consistency_card'),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      decoration: BoxDecoration(
+        color: NotelColors.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: NotelColors.cardBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                'Consistency',
+                style: TextStyle(
+                  color: NotelColors.textPrimary,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(width: 6),
+              InkWell(
+                key: const ValueKey('habits_consistency_info'),
+                borderRadius: BorderRadius.circular(12),
+                onTap: _showConsistencyInfo,
+                child: Padding(
+                  padding: const EdgeInsets.all(4),
+                  child: Icon(
+                    Icons.info_outline,
+                    size: 15,
+                    color: NotelColors.textSecondary,
+                  ),
+                ),
+              ),
+              const Spacer(),
+              Text(
+                'Last ${c.weeks} weeks',
+                style: TextStyle(
+                  color: NotelColors.textSecondary,
+                  fontSize: 12,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Icon(Icons.autorenew, size: 20, color: NotelColors.primary),
+              const SizedBox(width: 8),
+              Text.rich(
+                TextSpan(children: [
+                  TextSpan(
+                    text: '${c.percent}',
+                    style: TextStyle(
+                      color: NotelColors.textPrimary,
+                      fontSize: 34,
+                      fontWeight: FontWeight.w600,
+                      height: 1.0,
+                    ),
+                  ),
+                  TextSpan(
+                    text: '%',
+                    style: TextStyle(
+                      color: NotelColors.textPrimary,
+                      fontSize: 17,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ]),
+              ),
+              const Spacer(),
+              if (delta != null) _consistencyDeltaPill(delta),
+            ],
+          ),
+          const SizedBox(height: 14),
+          _consistencyHeatmap(c),
+          const SizedBox(height: 10),
+          _consistencyLegend(),
+        ],
+      ),
+    );
+  }
+
+  /// Consistency package — the change pill: up and success-colored
+  /// when the last 30 days beat the 30 before, down and
+  /// error-colored when they fall short, flat and secondary when
+  /// they match.
+  Widget _consistencyDeltaPill(int delta) {
+    final up = delta > 0;
+    final flat = delta == 0;
+    final color = flat
+        ? NotelColors.textSecondary
+        : up
+            ? NotelColors.success
+            : NotelColors.error;
+    return Container(
+      key: const ValueKey('habits_consistency_delta'),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            flat
+                ? Icons.remove
+                : up
+                    ? Icons.arrow_upward
+                    : Icons.arrow_downward,
+            size: 12,
+            color: color,
+          ),
+          const SizedBox(width: 4),
+          Text(
+            flat
+                ? 'Same as last month'
+                : '${delta.abs()}% vs last month',
+            style: TextStyle(
+              color: color,
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Consistency package — the heatmap itself. The cell size is
+  /// measured from the available width so the 16 columns always
+  /// fit beside the weekday gutter, on a small phone as much as a
+  /// tablet.
+  Widget _consistencyHeatmap(HabitConsistency c) {
+    const gutter = 16.0;
+    const gap = 3.0;
+    const rowLabels = {0: 'M', 2: 'W', 4: 'F'};
+    return LayoutBuilder(builder: (context, constraints) {
+      final raw =
+          (constraints.maxWidth - gutter - gap * (c.weeks - 1)) / c.weeks;
+      final cell = raw.clamp(6.0, 18.0);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Month labels: a label sits over the first column whose
+          // Monday-to-Sunday week opens a new month.
+          SizedBox(
+            height: 14,
+            child: Row(children: [
+              const SizedBox(width: gutter),
+              for (var col = 0; col < c.weeks; col++) ...[
+                if (col > 0) const SizedBox(width: gap),
+                SizedBox(
+                  width: cell,
+                  child: Text(
+                    _consistencyMonthLabel(c, col),
+                    maxLines: 1,
+                    overflow: TextOverflow.visible,
+                    softWrap: false,
+                    style: TextStyle(
+                      color: NotelColors.textSecondary,
+                      fontSize: 9,
+                    ),
+                  ),
+                ),
+              ],
+            ]),
+          ),
+          const SizedBox(height: 2),
+          for (var row = 0; row < 7; row++) ...[
+            if (row > 0) const SizedBox(height: gap),
+            Row(children: [
+              SizedBox(
+                width: gutter,
+                child: Text(
+                  rowLabels[row] ?? '',
+                  style: TextStyle(
+                    color: NotelColors.textSecondary,
+                    fontSize: 9,
+                  ),
+                ),
+              ),
+              for (var col = 0; col < c.weeks; col++) ...[
+                if (col > 0) const SizedBox(width: gap),
+                _consistencyCell(c.days[col * 7 + row], cell),
+              ],
+            ]),
+          ],
+        ],
+      );
+    });
+  }
+
+  /// Consistency package — the month label over [col], or '' when
+  /// that week does not open a new month.
+  String _consistencyMonthLabel(HabitConsistency c, int col) {
+    const names = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    final monday = c.days[col * 7].date;
+    if (col == 0) return names[monday.month - 1];
+    final prev = c.days[(col - 1) * 7].date;
+    return monday.month == prev.month ? '' : names[monday.month - 1];
+  }
+
+  /// Consistency package — one heatmap square.
+  Widget _consistencyCell(HabitConsistencyDay day, double size) {
+    final Color color;
+    if (day.absent) {
+      color = Colors.transparent;
+    } else if (day.completed == 0) {
+      color = NotelColors.textSecondary.withValues(alpha: 0.13);
+    } else {
+      final r = day.ratio;
+      final alpha = r >= 1.0
+          ? 1.0
+          : r > 0.66
+              ? 0.75
+              : r > 0.33
+                  ? 0.5
+                  : 0.3;
+      color = NotelColors.primary.withValues(alpha: alpha);
+    }
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(size * 0.28),
+        border: day.absent
+            ? Border.all(color: NotelColors.surfaceHigh.withValues(alpha: 0.3))
+            : null,
+      ),
+    );
+  }
+
+  /// Consistency package — the Less → More key under the heatmap.
+  Widget _consistencyLegend() {
+    const steps = [0.0, 0.3, 0.5, 0.75, 1.0];
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.end,
+      children: [
+        Text(
+          'Less',
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 9),
+        ),
+        const SizedBox(width: 5),
+        for (final s in steps) ...[
+          Container(
+            width: 9,
+            height: 9,
+            margin: const EdgeInsets.only(right: 3),
+            decoration: BoxDecoration(
+              color: s == 0
+                  ? NotelColors.textSecondary.withValues(alpha: 0.13)
+                  : NotelColors.primary.withValues(alpha: s),
+              borderRadius: BorderRadius.circular(2.5),
+            ),
+          ),
+        ],
+        const SizedBox(width: 2),
+        Text(
+          'More',
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 9),
+        ),
+      ],
+    );
+  }
+
+  /// Consistency package — what the number means, behind the info
+  /// button, so the card itself stays a number and a grid.
+  void _showConsistencyInfo() {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: NotelColors.surface,
+        title: Text(
+          'Consistency',
+          style: TextStyle(color: NotelColors.textPrimary),
+        ),
+        content: Text(
+          'The share of your habit-days you finished over the last '
+          '16 weeks. Every habit counts once a day from the day you '
+          'created it, so adding a habit never counts against the '
+          'days before it existed.\n\n'
+          'Each square is one day, shaded by how much of that day you '
+          'finished. The pill compares the last 30 days with the 30 '
+          'before them.',
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Got it'),
+          ),
+        ],
+      ),
     );
   }
 

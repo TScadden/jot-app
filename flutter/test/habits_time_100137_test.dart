@@ -153,6 +153,21 @@ class _HabitTimeServer {
   });
 }
 
+/// Consistency package: the consistency card now sits between the
+/// grid and the add button, so on the 800x600 test viewport the
+/// button can start below the fold. Scroll it in before tapping.
+Future<void> _tapAddButton(WidgetTester tester) async {
+  final finder = find.text('+ Add new routine habit...');
+  if (finder.evaluate().isEmpty) {
+    await tester.scrollUntilVisible(finder, 200,
+        scrollable: find.byType(Scrollable).first);
+  } else {
+    await tester.ensureVisible(finder);
+  }
+  await tester.pump();
+  await tester.tap(finder);
+}
+
 void main() {
   setUp(TabsBackend.debugResetSharedCaches);
 
@@ -642,7 +657,7 @@ void main() {
       final server = _HabitTimeServer([]);
       final fake = RecordingFake();
       await pump(tester, screen(server, fake));
-      await tester.tap(find.text('+ Add new routine habit...'));
+      await _tapAddButton(tester);
       await tester.pumpAndSettle();
       expect(
         find.descendant(
@@ -672,7 +687,7 @@ void main() {
       expect(find.text('Meditate'), findsOneWidget);
       // Picker state reset to Anytime after the successful add:
       // reopening the sheet shows the chip back at its default.
-      await tester.tap(find.text('+ Add new routine habit...'));
+      await _tapAddButton(tester);
       await tester.pumpAndSettle();
       expect(
         find.descendant(
