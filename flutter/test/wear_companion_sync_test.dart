@@ -138,6 +138,20 @@ void main() {
     expect(payload.spikes, 7);
   });
 
+  test('summary-only unknown never becomes zero; examined zero remains zero', () {
+    final detail = HeartDayDetail.summaryOnly(dateStr:today,partial:false);
+    WearTodayPayload payload({int? series,int? capture}) => buildWearTodayPayload(
+      scoreRow:null, dayDetail:detail, seriesSpikes:series, captureSpikes:capture, now:now);
+    expect(payload().spikes,isNull);
+    expect(payload(series:0).spikes,0);
+    expect(payload(capture:0).spikes,0);
+    expect(payload(capture:9).spikes,9);
+    expect(payload(series:2,capture:9).spikes,2);
+    final wrongDate = HeartDayDetail(dateStr:yesterday,verdict:HeartDayVerdict.detail,
+      spikesCard:const HeartSpikesCardSummary(maxBpm:120,spikeCount:7,maxDelta:50,baselineP10:70));
+    expect(buildWearTodayPayload(scoreRow:null,dayDetail:wrongDate,now:now).spikes,isNull);
+  });
+
   test('T1 keeps a legacy score with no computation stamp', () {
     // WATCH V2 pull-before-score gate: a legacy score carries no
     // provenance at all, so the gate cannot prove a pull preceded
@@ -579,6 +593,27 @@ void main() {
       await seriesSync.pushToday();
 
       expect(sent, [2]);
+    });
+
+    test('summary-only push without any spike evidence sends unknown, not an invented zero', () async {
+      detailFile = jsonEncode({
+        'date':today, 'verdict':'summaryOnly', 'ownerEmail':email,
+      });
+      historyStore = HealthHistoryStore.testInstance()
+        ..debugSetStore(read:(_) async => jsonEncode({
+          'ownerEmail':email, 'days':{
+            today:const DailyBiometrics(date:today),
+          },
+        }),write:(_,_) async {},delete:(_) async {});
+      final seriesSync = syncWithSeries(seriesStoreWith({}));
+      final sent = <Object?>[];
+      messenger.setMockMethodCallHandler(channel,(call) async {
+        final payload=jsonDecode(call.arguments as String) as Map;
+        sent.add(payload['spikes']);
+        return null;
+      });
+      await seriesSync.pushToday();
+      expect(sent,[null]);
     });
 
     test('S2 the detail bundle still wins over the series fallback '

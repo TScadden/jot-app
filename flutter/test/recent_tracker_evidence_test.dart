@@ -15,12 +15,16 @@ void main() {
     final seen = <MethodCall>[];
     messenger.setMockMethodCallHandler(channel, (call) async {
       seen.add(call);
-      return call.arguments['source'] == 'oura' ? 'detected' : 'noData';
+      return {'oura', 'withings'}.contains(call.arguments['source'])
+          ? 'detected' : 'noData';
     });
     expect(await service.readRecentTrackerEvidence('oura'),
         RecentTrackerEvidence.detected);
     expect(await service.readRecentTrackerEvidence('garmin'),
         RecentTrackerEvidence.noData);
+    expect(await service.readRecentTrackerEvidence('withings'),
+        RecentTrackerEvidence.detected);
+    expect(seen.last.arguments, {'source': 'withings'});
     expect(seen.map((call) => call.method),
         everyElement('readRecentTrackerEvidence'));
     expect(seen.first.arguments, {'source': 'oura'});

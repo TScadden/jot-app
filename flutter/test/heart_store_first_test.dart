@@ -418,10 +418,10 @@ void main() {
       expect(find.text(spikeReviewStoredCountLine(24)), findsOneWidget);
       expect(find.text(spikeReviewDetailUnavailableLine), findsOneWidget);
       expect(find.text('0 Significant Spikes Detected'), findsNothing);
-      expect(find.text('Normal Physiological Load'), findsNothing);
+      expect(find.text('No detected spike events'), findsNothing);
       expect(
           find.text(
-              'All heart rate readings stayed within normal resting and active ranges.'),
+              'No readings met the ≥100 bpm event threshold in this examined series.'),
           findsNothing);
     });
 
@@ -435,7 +435,7 @@ void main() {
       expect(find.text(spikeReviewDetailUnavailableLine), findsOneWidget);
       expect(find.textContaining('Spike count saved'), findsNothing);
       expect(find.text('0 Significant Spikes Detected'), findsNothing);
-      expect(find.text('Normal Physiological Load'), findsNothing);
+      expect(find.text('No detected spike events'), findsNothing);
     });
 
     testWidgets(
@@ -462,10 +462,10 @@ void main() {
       ));
       await tester.pumpAndSettle();
       expect(find.text('0 Significant Spikes Detected'), findsOneWidget);
-      expect(find.text('Normal Physiological Load'), findsOneWidget);
+      expect(find.text('No detected spike events'), findsOneWidget);
       expect(
           find.text(
-              'All heart rate readings stayed within normal resting and active ranges.'),
+              'No readings met the ≥100 bpm event threshold in this examined series.'),
           findsOneWidget);
     });
   });

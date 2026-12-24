@@ -17,6 +17,10 @@ import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
 import androidx.health.connect.client.records.BasalMetabolicRateRecord
 import androidx.health.connect.client.records.BloodPressureRecord
+import androidx.health.connect.client.records.BoneMassRecord
+import androidx.health.connect.client.records.BodyFatRecord
+import androidx.health.connect.client.records.BodyTemperatureRecord
+import androidx.health.connect.client.records.LeanBodyMassRecord
 import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.HeartRateVariabilityRmssdRecord
 import androidx.health.connect.client.records.HeightRecord
@@ -57,6 +61,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -439,6 +445,26 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
             "getGrantedPermissions" -> getGrantedPermissions(result)
             "probeReadAccess" -> probeReadAccess(result)
             "readRecentTrackerEvidence" -> readRecentTrackerEvidence(call.argument<String>("source"), result)
+            "readWithingsMeasurements" -> readWithingsMeasurements(
+                call.argument<String>("metric"), call.argument<Int>("days"),
+                call.argument<Boolean>("latestPerDay") == true, result
+            )
+            "requestWithingsMeasurementPermission" -> {
+                // Optional body-only grants do NOT alter the generic required
+                // set, background capture or post-grant sync.
+                val permission = when (call.argument<String>("metric")) {
+                    "boneMass" -> HealthPermission.getReadPermission(BoneMassRecord::class)
+                    "leanBodyMass" -> HealthPermission.getReadPermission(LeanBodyMassRecord::class)
+                    "bodyFat" -> HealthPermission.getReadPermission(BodyFatRecord::class)
+                    "bodyTemperature" -> HealthPermission.getReadPermission(BodyTemperatureRecord::class)
+                    else -> null
+                }
+                if (permission == null || activity?.hasWindowFocus() != true) {
+                    result.error("UNAVAILABLE", "Open the Withings readings screen to request access.", null)
+                } else {
+                    requestHcPermissions(result, setOf(permission))
+                }
+            }
             "openHealthConnectSettings" -> openSettings(result)
             // Round 13: typed Health Connect reads.
             "readHeartRateSamples" -> readHeartRateSamples(call.argument<String>("dateStr"), result)
@@ -1082,6 +1108,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
             "googleHealth" -> setOf(DataOrigin("com.fitbit.FitbitMobile"))
             "garmin" -> setOf(DataOrigin("com.garmin.android.apps.connectmobile"))
             "galaxy" -> setOf(DataOrigin("com.sec.android.app.shealth"))
+            "withings" -> setOf(DataOrigin(withingsPackage))
             else -> {
                 result.success("unverified")
                 return
@@ -1106,7 +1133,9 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                                 dataOriginFilter = origins,
                                 pageSize = 1
                             )
-                        ).records.isNotEmpty()
+                        ).records.any {
+                            source != "withings" || it.metadata.dataOrigin.packageName == withingsPackage
+                        }
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -1120,7 +1149,17 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                     found(RestingHeartRateRecord::class) ||
                     found(ActiveCaloriesBurnedRecord::class) ||
                     found(HeartRateVariabilityRmssdRecord::class) ||
-                    found(BloodPressureRecord::class)
+                    found(BloodPressureRecord::class) ||
+                    (source == "withings" && (
+                        found(WeightRecord::class) ||
+                        found(HeightRecord::class) ||
+                        found(BasalMetabolicRateRecord::class) ||
+                        found(BoneMassRecord::class) ||
+                        found(LeanBodyMassRecord::class) ||
+                        found(BodyFatRecord::class) ||
+                        found(BodyTemperatureRecord::class) ||
+                        found(RespiratoryRateRecord::class)
+                    ))
                 result.success(when {
                     detected -> "detected"
                     attempted && !failed -> "noData"
@@ -1130,6 +1169,130 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                 throw e
             } catch (_: Exception) {
                 result.success("unverified")
+            }
+        }
+    }
+
+    // Official Withings Play package. Source label means writer app, not
+    // proof of a particular sensor or a linked Withings cloud account.
+    private val withingsPackage = "com.withings.wiscale2"
+    // A screen can close while provider calls are still suspended. Bound
+    // the engine-wide workload across route reopens as well as the UI.
+    private val withingsReadSlots = Semaphore(2)
+
+    // The new read-only owner-facing display uses a bounded, selected-type
+    // foreground read only. It never goes through HistorySync/Bandit/upload.
+    // No partial or capped query can be mistaken for an empty/complete set.
+    private fun readWithingsMeasurements(metric: String?, days: Int?, latestPerDay: Boolean, result: MethodChannel.Result) {
+        val act = activity
+        if (act == null || !act.hasWindowFocus() || (days != 7 && days != 30)) {
+            result.success(mapOf("status" to "unavailable"))
+            return
+        }
+        val n = days ?: return result.success(mapOf("status" to "unavailable"))
+        val client = hcClientOrError(result) ?: return
+        engineScope.launch {
+            val payload = withContext(Dispatchers.Default) {
+                try {
+                withTimeoutOrNull(12_000L) {
+                    withingsReadSlots.withPermit {
+                    val end = Instant.now()
+                    val start = end.minus(n.toLong(), ChronoUnit.DAYS)
+                    val granted = client.permissionController.getGrantedPermissions()
+                    fun point(t: Instant, value: Double, second: Double? = null): Map<String, Any?> =
+                        mapOf("t" to t.toEpochMilli(), "value" to value, "second" to second)
+                    suspend fun <T : Record> read(
+                        type: KClass<T>, transform: (T) -> Map<String, Any?>
+                    ): Map<String, Any?> {
+                        val permission = HealthPermission.getReadPermission(type)
+                        if (permission !in granted) return mapOf("status" to "permission")
+                        val seenTokens = mutableSetOf<String>()
+                        var token: String? = null
+                        val rows = linkedSetOf<Map<String, Any?>>()
+                        var pages = 0
+                        do {
+                            val response = client.readRecords(ReadRecordsRequest(
+                                recordType = type,
+                                timeRangeFilter = TimeRangeFilter.between(start, end),
+                                dataOriginFilter = setOf(DataOrigin(withingsPackage)),
+                                pageSize = 250,
+                                pageToken = token
+                            ))
+                            for (record in response.records) {
+                                // Defensive source check in addition to request filter.
+                                if (record.metadata.dataOrigin.packageName != withingsPackage) continue
+                                val row = transform(record)
+                                val t = row["t"] as Long
+                                val value = row["value"] as Double
+                                val second = row["second"] as Double?
+                                if (t < start.toEpochMilli() || t >= end.toEpochMilli()) continue
+                                if (!value.isFinite() || value < 0 ||
+                                    (second != null && (!second.isFinite() || second < 0))) {
+                                    return mapOf("status" to "unavailable")
+                                }
+                                // Exact same timestamp and values are one reading.
+                                // Distinct values on the same timestamp are preserved.
+                                rows.add(row)
+                            }
+                            pages++
+                            token = response.pageToken?.takeIf { it.isNotEmpty() }
+                            if (token != null && (pages >= 16 || !seenTokens.add(token))) {
+                                return mapOf("status" to "limit")
+                            }
+                        } while (token != null)
+                        // Permission could be revoked whilst paging.
+                        if (permission !in client.permissionController.getGrantedPermissions()) {
+                            return mapOf("status" to "permission")
+                        }
+                        val sorted = rows.sortedWith(
+                            compareByDescending<Map<String, Any?>> { it["t"] as Long }
+                                .thenByDescending { it["value"] as Double }
+                                .thenByDescending { it["second"] as? Double ?: 0.0 }
+                        )
+                        // Key Metrics only renders the newest point per local
+                        // calendar day. Do not send thousands of unused rows
+                        // across the channel; the detail route still has all.
+                        val records = if (latestPerDay) {
+                            val zone = ZoneId.systemDefault()
+                            sorted.distinctBy {
+                                Instant.ofEpochMilli(it["t"] as Long).atZone(zone).toLocalDate()
+                            }
+                        } else sorted
+                        return mapOf(
+                            "status" to "ready",
+                            "source" to withingsPackage,
+                            "metric" to metric,
+                            "records" to records
+                        )
+                    }
+                    when (metric) {
+                        "weight" -> read(WeightRecord::class) { point(it.time, it.weight.inKilograms) }
+                        "height" -> read(HeightRecord::class) { point(it.time, it.height.inMeters * 100.0) }
+                        "boneMass" -> read(BoneMassRecord::class) { point(it.time, it.mass.inKilograms) }
+                        "leanBodyMass" -> read(LeanBodyMassRecord::class) { point(it.time, it.mass.inKilograms) }
+                        "bodyFat" -> read(BodyFatRecord::class) { point(it.time, it.percentage.value) }
+                        "bodyTemperature" -> read(BodyTemperatureRecord::class) { point(it.time, it.temperature.inCelsius) }
+                        "bloodPressure" -> read(BloodPressureRecord::class) {
+                            point(it.time, it.systolic.inMillimetersOfMercury, it.diastolic.inMillimetersOfMercury)
+                        }
+                        "restingHeartRate" -> read(RestingHeartRateRecord::class) { point(it.time, it.beatsPerMinute.toDouble()) }
+                        "hrv" -> read(HeartRateVariabilityRmssdRecord::class) { point(it.time, it.heartRateVariabilityMillis) }
+                        "respiratoryRate" -> read(RespiratoryRateRecord::class) { point(it.time, it.rate) }
+                        "bmr" -> read(BasalMetabolicRateRecord::class) { point(it.time, it.basalMetabolicRate.inKilocaloriesPerDay) }
+                        else -> mapOf("status" to "unavailable")
+                    }
+                    }
+                } ?: mapOf("status" to "unavailable")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Never log, upload or expose the provider's exception details.
+                mapOf("status" to "unavailable")
+            }
+            }
+            val visible = activity === act && act.hasWindowFocus()
+            withContext(Dispatchers.Default) {
+                result.success(if (visible) payload else mapOf("status" to "unavailable"))
             }
         }
     }
@@ -1374,7 +1537,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     /// time. Null when none.
     private fun readRestingHeartRate(dateStr: String?, result: MethodChannel.Result) {
         val client = hcClientOrError(result) ?: return
-        engineScope.launch {
+        engineScope.launch(Dispatchers.Default) {
             try {
                 val (start, end) = dayRange(dateStr)
                 val response = client.readRecords(
@@ -2261,7 +2424,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     /// the Flutter profile is metric end-to-end). Null when none.
     private fun readLatestWeightKg(result: MethodChannel.Result) {
         val client = hcClientOrError(result) ?: return
-        engineScope.launch {
+        engineScope.launch(Dispatchers.Default) {
             try {
                 val (startOfDay, endOfDay) = dayRange("today")
                 val response = client.readRecords(
@@ -2338,7 +2501,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     /// reading"). Null when none.
     private fun readRespiratoryRate(dateStr: String?, result: MethodChannel.Result) {
         val client = hcClientOrError(result) ?: return
-        engineScope.launch {
+        engineScope.launch(Dispatchers.Default) {
             try {
                 val (startOfDay, endOfDay) = dayRange(dateStr)
                 val response = client.readRecords(
@@ -2362,7 +2525,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     /// rule). Null when none.
     private fun readOxygenSaturation(dateStr: String?, result: MethodChannel.Result) {
         val client = hcClientOrError(result) ?: return
-        engineScope.launch {
+        engineScope.launch(Dispatchers.Default) {
             try {
                 val (startOfDay, endOfDay) = dayRange(dateStr)
                 val response = client.readRecords(
@@ -2389,21 +2552,35 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     /// daily-average rule. Null when no record.
     private fun readHrvRmssd(dateStr: String?, result: MethodChannel.Result) {
         val client = hcClientOrError(result) ?: return
-        engineScope.launch {
+        engineScope.launch(Dispatchers.Default) {
             try {
                 val (start, end) = dayRange(dateStr)
                 val records = mutableListOf<HeartRateVariabilityRmssdRecord>()
                 var pageToken: String? = null
+                var pages = 0
+                val seenTokens = mutableSetOf<String>()
+                val deadline = SystemClock.elapsedRealtime() + 9_000L
                 do {
-                    val response = client.readRecords(
-                        ReadRecordsRequest(
-                            recordType = HeartRateVariabilityRmssdRecord::class,
-                            timeRangeFilter = TimeRangeFilter.between(start, end),
-                            pageToken = pageToken
+                    if (!currentCoroutineContext().isActive || pages >= 200 ||
+                        SystemClock.elapsedRealtime() >= deadline) {
+                        throw IllegalStateException("HRV pagination bound exceeded")
+                    }
+                    val remaining = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1L)
+                    val response = withTimeoutOrNull(remaining) {
+                        client.readRecords(
+                            ReadRecordsRequest(
+                                recordType = HeartRateVariabilityRmssdRecord::class,
+                                timeRangeFilter = TimeRangeFilter.between(start, end),
+                                pageToken = pageToken
+                            )
                         )
-                    )
+                    } ?: throw IllegalStateException("HRV read deadline exceeded")
                     records.addAll(response.records)
+                    pages++
                     pageToken = response.pageToken
+                    if (pageToken != null && !seenTokens.add(pageToken!!)) {
+                        throw IllegalStateException("HRV repeated page token")
+                    }
                 } while (pageToken != null)
                 val candidates = nonMock(records)
                 if (candidates.isEmpty()) {

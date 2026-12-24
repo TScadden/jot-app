@@ -297,6 +297,24 @@ void main() {
       },
     );
 
+    test('seven covered zero-exertion days are valid history', () async {
+      final now = DateTime(2026, 12, 17, 21);
+      final dates = [for (var day = 10; day <= 16; day++) '2026-12-$day'];
+      final historyStore = await _historyStoreWithRows([
+        for (final date in dates)
+          DailyBiometrics(date: date, restingHrBpm: 62,
+            minutesOver100: 0, minutesOver120: 0, spikeCount: 0),
+      ], now);
+      final batteryStore = await _batteryStore();
+      await _runCapture(historyStore: historyStore, batteryStore: batteryStore,
+        hc: _FakeHc(minuteAggregatesByDate: {
+          for (final date in dates) date: _watchBuckets(date),
+        }), now: now);
+      expect(batteryStore.validCalibrationDayCount(beforeDate: '2026-12-17'), 7);
+      expect(batteryStore.calibration, isNotNull);
+      expect(batteryStore.calibration!.b0, EnergyBatteryConfig.defaults.b0Floor);
+    });
+
     test(
       'case 1b: recent valid days inside the last 7 count toward the 7 while the rest top up going forward',
       () async {

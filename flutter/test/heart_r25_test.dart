@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/heart_data.dart';
+import 'package:tabs_lab/src/data/spike_report_pdf.dart';
 import 'package:tabs_lab/src/data/heart_data_cache.dart';
 import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/features/heart/heart_screen.dart';
@@ -12,8 +13,8 @@ import 'package:tabs_lab/src/features/heart/heart_spike_review_screen.dart';
 ///
 /// Pure-logic tests pin the NATIVE algorithms (traced in
 /// heart_data.dart): the Heart ViewModel's awake/asleep split (hours
-/// 7..22 / 23..6), the spikes card's 5-minute window, the review
-/// screen's 3-minute gap rule, the p10 baseline, load thresholds, and
+/// 7..22 / 23..6), the canonical card/review/PDF five-minute window,
+/// the p10 baseline, load thresholds, and
 /// the founder's zero rule. Widget tests run the real screens against
 /// a fake Health Connect service.
 
@@ -158,16 +159,54 @@ void main() {
       expect(card.spikeCount, 2);
     });
 
-    test('review spikes: 3-minute gap rule splits what the card joins', () {
+    test('review, card, daily sync and PDF agree at exact gap boundaries', () {
       final base = _ms(10);
-      HrSample at(int minuteOffset, int bpm) => HrSample(
-          timeMs: base + minuteOffset * 60000, bpm: bpm);
-      // Same series as the card test above: card = 1 event, review = 3.
-      final samples = [at(0, 120), at(4, 125), at(8, 130), at(60, 70)];
+      HrSample at(int seconds, int bpm) => HrSample(
+          timeMs: base + seconds * 1000, bpm: bpm);
+      final samples = [
+        at(600, 120), // exactly 5m after the preceding high, same event
+        at(0, 110), at(240, 136), at(300, 100),
+        at(601, 0), // failed reading, not a high
+        at(901, 100), // 5m01s after last high, new event
+        at(902, 99), at(903, 70),
+      ];
+      final card = computeHeartSpikesCard(samples);
       final events = detectSpikeEvents(samples);
-      expect(events, hasLength(3));
-      // Sorted by peak descending.
-      expect(events.map((e) => e.peakBpm), [130, 125, 120]);
+      final daily = computeDailyHrSpikeSummary(samples)!;
+      final pdf = detectSpikePdfEvents(samples);
+      expect(card.spikeCount, 2);
+      expect(events.length, card.spikeCount);
+      expect(daily.spikeCount, card.spikeCount);
+      expect(pdf.length, card.spikeCount);
+      expect(events.map((e) => e.peakBpm), [136,100]);
+      expect(events.first.startTimeMs, base);
+      expect(events.first.endTimeMs, base + 600000);
+      expect(events.first.durationMins, 10);
+      expect(pdf.first.durationMins, 10);
+      expect(daily.allEventStarts, [base, base + 901000]);
+      expect(detectSpikeEvents(const []), isEmpty);
+      expect(computeDailyHrSpikeSummary(const []), isNull);
+    });
+
+    test('legacy detail extents reconcile only when saved total and peak match', () {
+      final base = _ms(10);
+      const card = HeartSpikesCardSummary(
+          maxBpm:136, spikeCount:2, maxDelta:66, baselineP10:70);
+      SpikeEvent event(int minute, int peak) => SpikeEvent(
+        startTimeMs:base + minute*60000, endTimeMs:base + minute*60000,
+        peakBpm:peak, jumpDelta:peak-70,
+      );
+      final old = [event(4,136),event(10,120),event(0,110)]; // old peak-ranked split
+      final reconciled = reconcileFinalizedSpikeEvents(old,card)!;
+      expect(reconciled.length,2);
+      expect(reconciled.first.startTimeMs,base);
+      expect(reconciled.first.endTimeMs,base+4*60000);
+      expect(reconciled.first.peakBpm,136);
+      expect(reconciled.first.jumpDelta,66);
+      expect(reconciled.first.durationMins,4);
+      expect(reconcileFinalizedSpikeEvents([event(4,136)],card),isNull);
+      expect(reconcileFinalizedSpikeEvents([event(4,136),event(8,120)],card),isNull);
+      expect(old.length,3); // never mutate the stored evidence
     });
 
     test('review events: jump is peak minus p10, duration floors at 1m', () {
@@ -407,6 +446,25 @@ void main() {
       expect(find.text('Got it'), findsOneWidget);
     });
 
+    testWidgets('real Heart review tap retains count for highs four minutes apart', (tester) async {
+      final samples = [
+        HrSample(timeMs:_todayMs(8),bpm:70),
+        HrSample(timeMs:_todayMs(10),bpm:110),
+        HrSample(timeMs:_todayMs(10,4),bpm:136),
+        HrSample(timeMs:_todayMs(10,10),bpm:120),
+      ];
+      await pumpHeart(tester,FakeHeartHc(byDate:{_todayStr():samples}));
+      expect(find.text('2 significant spikes'),findsOneWidget);
+      await tester.ensureVisible(find.text('Review spikes'));
+      await tester.tap(find.text('Review spikes'));
+      await tester.pumpAndSettle();
+      expect(find.text('2 Significant Spikes Detected'),findsOneWidget);
+      expect(find.text('3 Significant Spikes Detected'),findsNothing);
+      expect(find.text('#1'),findsOneWidget);
+      expect(find.text('#2'),findsOneWidget);
+      expect(find.text('#3'),findsNothing);
+    });
+
     testWidgets('Review spikes pushes the review screen',
         (tester) async {
       await pumpHeart(
@@ -419,7 +477,7 @@ void main() {
       expect(find.text('Spike Review'), findsOneWidget);
       // Review algorithm on the same series: also 2 events.
       expect(find.text('2 Significant Spikes Detected'), findsOneWidget);
-      expect(find.text('Showing heart rate spikes ≥100 bpm for today'),
+      expect(find.text('Showing heart rate spikes ≥100 bpm for this day'),
           findsOneWidget);
       expect(find.text('#1'), findsOneWidget);
       expect(find.text('130 bpm'), findsOneWidget);
@@ -431,6 +489,39 @@ void main() {
   });
 
   group('HeartSpikeReviewScreen widgets', () {
+    testWidgets('legacy complete detail count is the card count, not conflicting summary scalar', (tester) async {
+      final base = _ms(10);
+      const card = HeartSpikesCardSummary(maxBpm:136,spikeCount:2,maxDelta:66,baselineP10:70);
+      SpikeEvent event(int minute,int peak) => SpikeEvent(
+        startTimeMs:base+minute*60000,endTimeMs:base+minute*60000,
+        peakBpm:peak,jumpDelta:peak-70);
+      final detail = HeartDayData(samples:const [],awakeAvg:null,asleepAvg:null,latest:null,
+        peakBpm:136,spikesCard:card,spikeEvents:[event(4,136),event(10,120),event(0,110)],
+        finalizedDetail:true);
+      await tester.pumpWidget(MaterialApp(home:HeartSpikeReviewScreen(
+        samples:const [],heartData:detail,storedSpikeCount:8,dateStr:'2026-10-12')));
+      await tester.pumpAndSettle();
+      expect(find.text('Spike count saved for this day: 2'),findsOneWidget);
+      expect(find.text('Spike count saved for this day: 8'),findsNothing);
+      expect(find.text('#3'),findsNothing);
+      expect(find.text(spikeReviewIncompatibleDetailLine),findsNothing);
+    });
+
+    testWidgets('incomplete finalized detail never invents missing events', (tester) async {
+      final base = _ms(10);
+      const card = HeartSpikesCardSummary(maxBpm:136,spikeCount:2,maxDelta:66,baselineP10:70);
+      final detail = HeartDayData(samples:const [],awakeAvg:null,asleepAvg:null,latest:null,
+        peakBpm:136,spikesCard:card,spikeEvents:[SpikeEvent(startTimeMs:base,endTimeMs:base,
+          peakBpm:136,jumpDelta:66)],finalizedDetail:true);
+      await tester.pumpWidget(MaterialApp(home:HeartSpikeReviewScreen(
+        samples:const [],heartData:detail,dateStr:'2026-10-12')));
+      await tester.pumpAndSettle();
+      expect(find.text('Spike count saved for this day: 2'),findsOneWidget);
+      expect(find.text(spikeReviewIncompatibleDetailLine),findsOneWidget);
+      expect(find.text('#2'),findsNothing);
+      expect(find.text('2 Significant Spikes Detected'),findsNothing);
+    });
+
     testWidgets('dense context draws a bounded plot without losing raw count',
         (tester) async {
       final start = DateTime(2026, 12, 19, 10).millisecondsSinceEpoch;
@@ -474,10 +565,10 @@ void main() {
       expect(find.text('0 Significant Spikes Detected'), findsNothing);
       expect(find.text('No spikes ≥100 bpm recorded for this time range'),
           findsNothing);
-      expect(find.text('Normal Physiological Load'), findsNothing);
+      expect(find.text('No detected spike events'), findsNothing);
       expect(
           find.text(
-              'All heart rate readings stayed within normal resting and active ranges.'),
+              'No readings met the ≥100 bpm event threshold in this examined series.'),
           findsNothing);
     });
 

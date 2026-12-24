@@ -278,22 +278,7 @@ HeartSpikesCardSummary computeHeartSpikesCard(List<HrSample> samples) {
   if (p10Idx < 0) p10Idx = 0;
   final p10 = sortedBpms[p10Idx];
 
-  var spikeCount = 0;
-  var inEvent = false;
-  var eventEndMs = 0;
-  var currentPeak = 0; // tracked by native; not used in card stats
-  for (final s in valid) {
-    if (s.bpm >= 100) {
-      if (!inEvent || s.timeMs > eventEndMs) {
-        spikeCount++;
-        inEvent = true;
-        currentPeak = s.bpm;
-      } else {
-        if (s.bpm > currentPeak) currentPeak = s.bpm;
-      }
-      eventEndMs = s.timeMs + 5 * 60 * 1000;
-    }
-  }
+  final spikeCount = _groupCanonicalSpikeEvents(valid, p10).length;
   return HeartSpikesCardSummary(
     maxBpm: max,
     spikeCount: spikeCount,
@@ -327,23 +312,17 @@ class SpikeEvent {
   }
 }
 
-/// Spike-review detection — verbatim port of HeartSpikeReviewScreen.kt:
-///
-/// - baseline = the same 10th-percentile rule as the card.
-/// - a sample ≥ 100 starts a new event when not in one OR when its
-///   timestamp is more than **3 minutes** after the previous event's
-///   end (`tMs > currentSpikeEndMs + 3 * 60 * 1000`), where end is the
-///   last ≥100 sample's timestamp. NOTE: this 3-minute gap rule
-///   DIFFERS from the card's 5-minute window, so the review count can
-///   differ from the card count on the same data — native behavior,
-///   mirrored deliberately.
-/// - jump = max(0, peak − baseline).
-/// - the list is sorted by peak, descending.
-List<SpikeEvent> detectSpikeEvents(List<HrSample> samples) {
+/// Canonical event grouping for full raw day samples, in chronological
+/// order. Shared by the Heart card, review and PDF; the daily sync uses
+/// the same inclusive five-minute gap and 100-bpm threshold.
+List<SpikeEvent> canonicalSpikeEventsInTimeOrder(List<HrSample> samples) {
   final valid = validHrSamples(samples);
   if (valid.isEmpty) return const [];
-  final baseline = heartBaselineP10(valid) ?? 60;
+  return _groupCanonicalSpikeEvents(valid, heartBaselineP10(valid) ?? 60);
+}
 
+List<SpikeEvent> _groupCanonicalSpikeEvents(
+    List<HrSample> valid, int baseline) {
   final detected = <SpikeEvent>[];
   var startMs = 0;
   var peakBpm = 0;
@@ -361,21 +340,78 @@ List<SpikeEvent> detectSpikeEvents(List<HrSample> samples) {
   }
 
   for (final s in valid) {
-    if (s.bpm >= 100) {
-      if (!inEvent || s.timeMs > endMs + 3 * 60 * 1000) {
+    if (s.bpm >= DailyHrSummary.spikeThresholdBpm) {
+      if (!inEvent || s.timeMs > endMs + DailyHrSummary.spikeGapMs) {
         if (inEvent) closeEvent();
         inEvent = true;
         startMs = s.timeMs;
         peakBpm = s.bpm;
-      } else {
-        if (s.bpm > peakBpm) peakBpm = s.bpm;
+      } else if (s.bpm > peakBpm) {
+        peakBpm = s.bpm;
       }
       endMs = s.timeMs;
     }
   }
   if (inEvent) closeEvent();
-  detected.sort((a, b) => b.peakBpm.compareTo(a.peakBpm));
   return detected;
+}
+
+List<SpikeEvent> _rankSpikeEvents(List<SpikeEvent> events) =>
+    [...events]..sort((a, b) {
+      final peak = b.peakBpm.compareTo(a.peakBpm);
+      return peak != 0 ? peak : a.startTimeMs.compareTo(b.startTimeMs);
+    });
+
+/// Review event list (peak-ranked with chronological tie-break). Grouping
+/// must agree with the Heart card, daily sync, watch and PDF. The old
+/// review-only three-minute split produced different totals.
+List<SpikeEvent> detectSpikeEvents(List<HrSample> samples) =>
+    _rankSpikeEvents(canonicalSpikeEventsInTimeOrder(samples));
+
+/// A finalized detail bundle contains the FULL legacy review event extents
+/// (not the top-five summary sample): starts, last high readings, peaks and
+/// jumps. The old three-minute review could split a true five-minute event.
+/// Merge only known adjoining extents; do not invent missing samples,
+/// peaks, coverage or events. Reject any inconsistent/incomplete bundle,
+/// rather than forcing it to agree with the stored card count.
+List<SpikeEvent>? reconcileFinalizedSpikeEvents(
+    List<SpikeEvent> saved, HeartSpikesCardSummary card) {
+  if (saved.isEmpty) return card.spikeCount == 0 ? const [] : null;
+  if (card.spikeCount <= 0 || saved.length < card.spikeCount) return null;
+  final sorted = [...saved]..sort((a,b) => a.startTimeMs.compareTo(b.startTimeMs));
+  final merged = <SpikeEvent>[];
+  for (final event in sorted) {
+    if (event.startTimeMs > event.endTimeMs ||
+        event.peakBpm < DailyHrSummary.spikeThresholdBpm ||
+        event.peakBpm > card.maxBpm || event.jumpDelta < 0) {
+      return null;
+    }
+    final expectedJump = event.peakBpm - card.baselineP10;
+    if (event.jumpDelta != (expectedJump > 0 ? expectedJump : 0)) return null;
+    if (merged.isEmpty) {
+      merged.add(event);
+      continue;
+    }
+    final previous = merged.last;
+    if (event.startTimeMs <= previous.endTimeMs) return null;
+    if (event.startTimeMs - previous.endTimeMs <= DailyHrSummary.spikeGapMs) {
+      if (event.source != previous.source) return null;
+      // Every endpoint and peak is from an existing recorded event.
+      final higher = event.peakBpm > previous.peakBpm ? event : previous;
+      merged[merged.length - 1] = SpikeEvent(
+        startTimeMs: previous.startTimeMs,
+        endTimeMs: event.endTimeMs,
+        peakBpm: higher.peakBpm,
+        jumpDelta: higher.jumpDelta,
+        source: previous.source,
+      );
+    } else {
+      merged.add(event);
+    }
+  }
+  final peak = merged.map((e) => e.peakBpm).reduce((a,b) => a > b ? a : b);
+  if (merged.length != card.spikeCount || peak != card.maxBpm) return null;
+  return _rankSpikeEvents(merged);
 }
 
 /// Context readings around a spike (native review expansion):
@@ -422,8 +458,8 @@ List<HrSample> spikeContextReadingsFromSorted(
 /// - no value is invented: every output point is a real sample.
 ///
 /// This is a CHART input only. The cards, the spike computations
-/// ([computeHeartSpikesCard]'s 5-minute window, [detectSpikeEvents]'
-/// 3-minute gap rule) and every average keep running on the full
+/// (card and review's canonical 5-minute window) and every average
+/// keep running on the full
 /// raw series in [HeartDayData] — their semantics do not move.
 List<HrSample> downsampleHrForChart(List<HrSample> samples, int maxPoints) {
   final valid = validHrSamples(samples);

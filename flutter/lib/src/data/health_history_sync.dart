@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 
@@ -562,7 +563,7 @@ class HealthHistorySync {
   Future<bool>? get inFlightCapture => _inFlightCapture;
 
   /// Whether a capture is running right now (any entry point).
-  bool get captureInFlight => _inFlightCapture != null;
+  bool get captureInFlight => _liveInFlight() != null;
 
   // ── Post-grant capture (sync-settings package) ────────────
   //
@@ -883,8 +884,14 @@ class HealthHistorySync {
   /// A foreground Battery retry uses the due-days pass, not a forced scan.
   /// Its Home caller owns the consent check and bounded backoff.
   Future<bool> captureForBatteryHistory({required bool Function() canStart}) {
+    if (!canStart()) return Future.value(false);
+    // Do not wait behind unrelated historical provider reads when today's
+    // owner-bound Heart cache already satisfies Battery's coverage checks.
     final inFlight = _liveInFlight();
-    if (inFlight != null) return inFlight;
+    if (inFlight != null) {
+      unawaited(recoverTodayBatteryFromSavedHeart());
+      return inFlight;
+    }
     return _startCapture(
       force: false,
       batteryRetryDoor: true,
@@ -1241,6 +1248,16 @@ class HealthHistorySync {
       _captureStage = 'due-setup';
       // ── Due-days pass setup (DESIGN §§1–2) ──────────────────
       final historyOwner = stamp.email;
+      // A calibrated Battery may already have a usable day in Heart's
+      // owner-bound cache, even when the long history walk never finished.
+      // Recover it before starting expensive unrelated legs.
+      if (batteryRetryDoor) {
+        await _recoverTodayBattery(
+          now: now, historyStamp: stamp, admission: batteryAdmission,
+          catchUp: true,
+        );
+        if (!_store.stampIsCurrent(stamp)) return false;
+      }
       final timingEpoch = _timingStore != null && historyOwner != null
           ? SpikeCaptureTimingStore.captureForOwner(historyOwner)
           : null;
@@ -2207,12 +2224,13 @@ class HealthHistorySync {
                 // bound, and `complete: false` keeps the next
                 // pass re-reading the day.
                 try {
-                  final readCoverage = dayOutcome.coveredThroughMs ?? nowMs;
-                  await _seriesStore.writeDay(
+                  final readCoverage = dayOutcome.coveredThroughMs;
+                  await _seriesStore.mergeDay(
                     dateStr: dateStr,
                     samples: dayOutcome.value,
                     coveredThroughMs:
-                        readCoverage < nowMs ? readCoverage : nowMs,
+                        readCoverage == null ? null :
+                        (readCoverage < nowMs ? readCoverage : nowMs),
                     complete: false,
                     ownerEmail: historyOwner,
                   );
@@ -2617,6 +2635,9 @@ class HealthHistorySync {
                 stamp: batteryStamp, date: todayStr, complete: complete);
           }
         }
+        await _recoverTodayBattery(
+          now: now, historyStamp: stamp, admission: batteryAdmission,
+        );
         for (final walked in batteryWalkDays) {
           if (walked.dateStr != todayStr) continue;
           await _updateBatteryForDay(
@@ -2820,6 +2841,129 @@ class HealthHistorySync {
   /// [BatteryHrSample]s and updates [EnergyBatteryStore] through its write
   /// path only. Today accrues incrementally; past days finalize once and
   /// accept late batches through the same write path.
+  /// Reuse Heart's verified contiguous current-day cache, but never samples
+  /// beyond its watermark. A bounded retry advances only a proven prefix;
+  /// disconnected/missing windows cannot be turned into an active Battery.
+  // Cache-only recovery is independent of the full history native flight.
+  // Home, detail and repeated retry taps share one recovery per owner/day.
+  static final _savedBatteryRecoveries = <({
+    HealthHistoryStore store, EnergyBatteryStore? battery,
+    HealthHistoryStoreStamp stamp, String day,
+  }), Future<void>>{};
+
+  Future<void> recoverTodayBatteryFromSavedHeart() {
+    final admission = EnergyBatteryStore.sessionFence;
+    final stamp = _store.ownerStamp;
+    final now = _now();
+    final key = (store: _store, battery: _batteryStore, stamp: stamp,
+        day: _historyDateStr(now));
+    final existing = _savedBatteryRecoveries[key];
+    if (existing != null) return existing;
+    final recovery = _recoverTodayBattery(
+      now: now, historyStamp: stamp, admission: admission,
+    );
+    _savedBatteryRecoveries[key] = recovery;
+    return recovery.whenComplete(() {
+      if (identical(_savedBatteryRecoveries[key], recovery)) {
+        _savedBatteryRecoveries.remove(key);
+      }
+    });
+  }
+
+  Future<void> _recoverTodayBattery({
+    required DateTime now,
+    required HealthHistoryStoreStamp historyStamp,
+    required BatterySessionFence admission,
+    bool catchUp = false,
+  }) async {
+    final battery = _batteryStore;
+    final owner = historyStamp.email;
+    if (battery == null || owner == null ||
+        !_store.stampIsCurrent(historyStamp)) {
+      return;
+    }
+    try {
+      final stamp = await battery.admitCapture(owner: owner, admission: admission);
+      if (stamp == null) return;
+      bool current() => _store.stampIsCurrent(historyStamp) &&
+          battery.stampIsCurrent(stamp);
+      await battery.adoptCommitted(stamp);
+      if (!current() || battery.calibration == null) return;
+      final date = _historyDateStr(now);
+      // Do not evaluate today's morning start ahead of the normal rollover
+      // finalization. In particular, an unclosed Over yesterday must block
+      // upward refinement and the new day's start.
+      if (battery.unfinalizedPastDates(date).isNotEmpty) return;
+      final inputs = await battery.readScoreInputs(date, history: _store);
+      if (!current() || inputs == null || inputs.rhrBaseline == null ||
+          inputs.scoreValue == null || inputs.legsPresent < 2) {
+        return;
+      }
+      final start = DateTime(now.year, now.month, now.day).millisecondsSinceEpoch;
+      final cutoff = now.millisecondsSinceEpoch;
+      final saved = await _seriesStore.readSavedDayForSync(date, owner)
+          .timeout(const Duration(seconds: 1), onTimeout: () => null);
+      if (!current()) return;
+      var through = saved?.coveredThroughMs ?? start;
+      if (through < start || through > cutoff) through = start;
+      var samples = (saved?.samples ?? const <HrSample>[])
+          .where((s) => s.timeMs >= start && s.timeMs < through).toList();
+      // Bound provider work to a single one-hour span to avoid repeatedly
+      // exhausting the whole-day budget on a tracker with dense samples.
+      // This branch runs only inside the existing capture single flight.
+      if (catchUp && through < cutoff - const Duration(minutes: 5).inMilliseconds) {
+        // Do not write into an in-memory Heart store bound to another owner.
+        if (_seriesStore.ownerEmail != null &&
+            _seriesStore.ownerEmail != owner) {
+          return;
+        }
+        final end = math.min(cutoff, through + const Duration(hours: 1).inMilliseconds);
+        final outcome = await _hc.readHrDayChunked(
+          day: DateTime(now.year, now.month, now.day),
+          fromMs: through, untilMs: end, clock: _now,
+          windowTimeout: _readTimeout < HealthConnectService.chunkedWindowTimeout
+              ? _readTimeout : HealthConnectService.chunkedWindowTimeout,
+          budget: const Duration(seconds: 30),
+        );
+        if (!current()) return;
+        final cleanThrough = outcome.coveredThroughMs ??
+            (hrDayReadClean(outcome) ? end : through);
+        if (cleanThrough > through && cleanThrough <= end) {
+          samples = [...samples, ...outcome.value.where((s) =>
+              s.timeMs >= through && s.timeMs < cleanThrough)];
+          through = cleanThrough;
+          if (!current() || (_seriesStore.ownerEmail != null &&
+              _seriesStore.ownerEmail != owner)) {
+            return;
+          }
+          await _seriesStore.mergeDay(
+            dateStr: date, samples: samples, coveredThroughMs: through,
+            ownerEmail: owner,
+          );
+        }
+      }
+      if (!current() ||
+          through < cutoff - const Duration(minutes: 5).inMilliseconds ||
+          samples.isEmpty) {
+        return;
+      }
+      final previous = battery.peekDay(date);
+      if (previous != null && previous.computedAtMs >= through &&
+          previous.rhrBaselineUsed != null &&
+          previous.zoneMinutesRest + previous.zoneMinutesSteady +
+              previous.zoneMinutesHigh + previous.zoneMinutesPeak > 0) {
+        return;
+      }
+      await _updateBatteryForDay(
+        dateStr: date, todayStr: date, samples: samples, nowMs: through,
+        historyStamp: historyStamp, admission: admission,
+        allowCalibrationUpdates: false,
+      );
+    } catch (_) {
+      // Optional recovery must not fail capture or block Home.
+    }
+  }
+
   Future<void> _updateBatteryForDay({
     required String dateStr,
     required String todayStr,
@@ -2828,6 +2972,7 @@ class HealthHistorySync {
     required HealthHistoryStoreStamp historyStamp,
     required BatterySessionFence admission,
     int? spikeCount,
+    bool allowCalibrationUpdates = true,
   }) async {
     final batteryStore = _batteryStore;
     if (batteryStore == null) return;
@@ -2855,13 +3000,20 @@ class HealthHistorySync {
       }
 
       final morning = batteryStore.morningStartFor(dateStr, scoreInputs);
-      await batteryStore.updateCalibration(
-        asOfDate: dateStr,
-        stamp: batteryStamp,
-        crashHold:
-            morning.hold == BatteryHold.crash ||
-            batteryStore.previousDayCrashed(dateStr),
-      );
+      // A foreground/cache-only recovery uses the already-established B0.
+      // The ordinary capture finalizes older days and performs refinement.
+      if (allowCalibrationUpdates) {
+        await batteryStore.updateCalibration(
+          asOfDate: dateStr,
+          stamp: batteryStamp,
+          crashHold:
+              morning.hold == BatteryHold.crash ||
+              batteryStore.previousDayCrashed(dateStr),
+        );
+      } else if (batteryStore.calibration == null ||
+          batteryStore.unfinalizedPastDates(todayStr).isNotEmpty) {
+        return;
+      }
       if (!_store.stampIsCurrent(historyStamp) ||
           !batteryStore.stampIsCurrent(batteryStamp)) {
         return;
@@ -2972,6 +3124,61 @@ class HealthHistorySync {
         return false;
       }
 
+      // A Heart history read may already be marked complete even though
+      // its Battery summary was lost or never landed. Reuse the same
+      // owner's finalized day files before asking Health Connect for
+      // aggregates. A partial or mismatched file never qualifies.
+      if (batteryStore.calibration == null) {
+        final today = batteryCalendarDate(todayStr);
+        final floor = batteryCalendarDate(batteryFreshWindowStart(todayStr));
+        for (var day = floor;
+            day.isBefore(today);
+            day = DateTime(day.year, day.month, day.day + 1)) {
+          final date = batteryDateKey(day);
+          if (batteryStore.peekDay(date) != null ||
+              batteryStore.hasStoredSamples(date) ||
+              EnergyBatteryStore.scoreInputsFromHistory(rows, date)
+                      .rhrBaseline ==
+                  null) {
+            continue;
+          }
+          final saved = await _seriesStore
+              .readSavedDayForSync(date, owner)
+              .timeout(const Duration(seconds: 1), onTimeout: () => null);
+          if (!_store.stampIsCurrent(historyStamp) ||
+              !batteryStore.stampIsCurrent(batteryStamp)) {
+            return false;
+          }
+          final localDay = DateTime(day.year, day.month, day.day);
+          final nextMidnight =
+              DateTime(day.year, day.month, day.day + 1).millisecondsSinceEpoch;
+          if (saved == null ||
+              !saved.complete ||
+              saved.coveredThroughMs < nextMidnight) {
+            continue;
+          }
+          final from = localDay.millisecondsSinceEpoch;
+          final samples = saved.samples
+              .where((sample) =>
+                  sample.timeMs >= from && sample.timeMs < nextMidnight)
+              .toList();
+          if (samples.isEmpty) continue;
+          await _updateBatteryForDay(
+            dateStr: date,
+            todayStr: todayStr,
+            samples: samples,
+            nowMs: nowMs,
+            historyStamp: historyStamp,
+            admission: admission,
+            spikeCount: rows[date]?.spikeCount,
+          );
+          if (!_store.stampIsCurrent(historyStamp) ||
+              !batteryStore.stampIsCurrent(batteryStamp)) {
+            return false;
+          }
+        }
+      }
+
       // Only calibration-eligible dates are seeded (Tyson's ruling,
       // Dec 17, 2026): fresh history inside the last calibrationFreshDays
       // days, or days counted forward from the account's first-bound
@@ -3012,7 +3219,7 @@ class HealthHistorySync {
           minutesOver120: m120,
           spikeCount: spikes,
         );
-        if (!eu.isFinite || eu <= 0) continue;
+        if (!eu.isFinite || eu < 0) continue;
 
         final day = DateTime.parse(dateStr);
         final wakingStartMs = DateTime(
@@ -3031,7 +3238,8 @@ class HealthHistorySync {
         final aggOutcome = await _hc.readHrMinuteAggregates(
           startMs: wakingStartMs,
           endMs: wakingEndMs,
-        );
+        ).timeout(_readTimeout, onTimeout: () =>
+            const HcReadOutcome(value: [], errorCode: 'BATTERY_AGG_TIMEOUT'));
         if (!_store.stampIsCurrent(historyStamp) ||
             !batteryStore.stampIsCurrent(batteryStamp)) {
           return false;

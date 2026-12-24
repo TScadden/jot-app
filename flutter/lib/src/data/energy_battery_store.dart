@@ -5,6 +5,7 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:ui' show IsolateNameServer;
 
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -272,11 +273,15 @@ class EnergyBatteryStore {
   late Future<void> Function(String) _writeEpoch = _writeEpochFile;
   File? _epochFile;
 
+  bool _useWorkerIsolates = true;
+
   void debugSetStore({
     required Future<String?> Function(String) read,
     required Future<void> Function(String, String) write,
     required Future<void> Function(String) delete,
+    bool useWorkerIsolates = false,
   }) {
+    _useWorkerIsolates = useWorkerIsolates;
     _read = read;
     _write = write;
     _delete = delete;
@@ -335,6 +340,11 @@ class EnergyBatteryStore {
   String? _ownerEmail;
   int _generation = 0;
   int _loadedPersistedGeneration = 0;
+  // Single committed snapshot cache. Compare the actual bytes, not merely
+  // a version which could be reused by another isolate/account after clear.
+  String? _lastCommittedRaw;
+  ({Object? ownerEmail, Object? ownerEpoch, _BatteryBlobSnapshot snapshot})?
+      _lastCommittedDecoded;
   String? _epoch;
   SendPort? _loadedMemoryFence;
   bool _loaded = false;
@@ -487,6 +497,8 @@ class EnergyBatteryStore {
     _ownerEmail = owner;
     _generation++;
     _loadedPersistedGeneration = 0;
+    _lastCommittedRaw = null;
+    _lastCommittedDecoded = null;
     _epoch = null;
     _loadedMemoryFence = null;
     _loaded = false;
@@ -633,9 +645,10 @@ class EnergyBatteryStore {
             () async => _currentMemoryFence,
           );
           if (fence != admitted) return abort();
-          var blob = _decodeBlob(await _read(storageKey));
+          final raw = await _read(storageKey);
           final epoch = await _readEpoch();
           final marker = await _read(_revokedKey);
+          var blob = await _decodeSnapshot(raw);
           if (!stampIsCurrent(stamp)) return;
           if (fence != _currentMemoryFence) return abort();
           if (marker != null && !_revocationClosed(marker, epoch)) {
@@ -652,11 +665,11 @@ class EnergyBatteryStore {
             }
             continue;
           }
-          if (blob != null && blob['ownerEpoch'] != epoch) {
+          if (blob != null && blob.ownerEpoch != epoch) {
             // Serialized with persists so a scrub cannot erase a fresh write.
             await _delete(storageKey);
             blob = null;
-          } else if (blob != null && blob['ownerEmail'] != expected) {
+          } else if (blob != null && blob.ownerEmail != expected) {
             final revoked = await _revokeOwnerData(
               guarded: true,
               admission: admitted,
@@ -669,7 +682,11 @@ class EnergyBatteryStore {
           }
           if (!stampIsCurrent(stamp)) return;
           if (fence != _currentMemoryFence) return abort();
-          if (blob != null) _adopt(_parseBlob(blob));
+          if (blob != null) {
+            _adopt(blob.snapshot);
+            _lastCommittedRaw = raw;
+            _lastCommittedDecoded = blob;
+          }
           // The day this battery first bound to its owner: the anchor the
           // calibration count runs forward from (Tyson's ruling,
           // Dec 17, 2026). Stamped once, at first warm; a blob written
@@ -681,6 +698,26 @@ class EnergyBatteryStore {
         }
       }),
     );
+  }
+
+  // JSON and model reconstruction both scale with retained raw HR history.
+  // Never transfer the decoded dynamic JSON graph back to the UI isolate.
+  Future<({Object? ownerEmail, Object? ownerEpoch, _BatteryBlobSnapshot snapshot})?>
+      _decodeSnapshot(String? raw) async {
+    if (raw == null) return null;
+    if (raw == _lastCommittedRaw) return _lastCommittedDecoded;
+    if (_useWorkerIsolates && raw.length >= 65536) {
+      return compute(_decodeSnapshotWorker, raw);
+    }
+    return _decodeSnapshotWorker(raw);
+  }
+
+  static ({Object? ownerEmail, Object? ownerEpoch, _BatteryBlobSnapshot snapshot})?
+      _decodeSnapshotWorker(String raw) {
+    final blob = _decodeBlob(raw);
+    if (blob == null) return null;
+    return (ownerEmail: blob['ownerEmail'], ownerEpoch: blob['ownerEpoch'],
+        snapshot: _parseBlob(blob));
   }
 
   static Map<String, dynamic>? _decodeBlob(String? raw) {
@@ -798,25 +835,29 @@ class EnergyBatteryStore {
   Future<void> _persist(EnergyBatteryStoreStamp stamp, String? epoch) async {
     if (!_accepts(stamp)) return;
     final nextGeneration = _loadedPersistedGeneration + 1;
-    await _write(
-      storageKey,
-      jsonEncode({
-        'ownerEmail': _ownerEmail,
-        'ownerEpoch': ?epoch,
-        'persistedGeneration': nextGeneration,
-        'days': _days.map((date, day) => MapEntry(date, day.toJson())),
-        'live': _live.map((date, day) => MapEntry(date, day.toJson())),
-        'samples': _samples.map(
-          (date, rows) => MapEntry(date, [
-            for (final row in rows) [row.timeMs, row.bpm],
-          ]),
-        ),
-        'features': _features.map((date, day) => MapEntry(date, day.toJson())),
-        'startOverrides': _startOverrides,
-        'calibration': _calibration?._toJson(),
-        'firstBoundDate': ?_firstBoundDate,
-      }),
+    final request = (
+      email: _ownerEmail, epoch: epoch, generation: nextGeneration,
+      snapshot: _BatteryBlobSnapshot(
+        days: Map.of(_days), live: Map.of(_live),
+        samples: Map.of(_samples), features: Map.of(_features),
+        startOverrides: Map.of(_startOverrides), calibration: _calibration,
+        firstBoundDate: _firstBoundDate, persistedGeneration: nextGeneration,
+      ),
     );
+    final large = _samples.values.fold<int>(
+      0, (total, rows) => total + rows.length,
+    ) >= 4096 || _features.length >= 7;
+    final encoded = _useWorkerIsolates && large
+        ? await compute(_encodeSnapshotWorker, request)
+        : _encodeSnapshotWorker(request);
+    if (!_accepts(stamp)) return;
+    final currentEpoch = await _readEpoch();
+    if (!_accepts(stamp)) return;
+    if (epoch != currentEpoch) {
+      _reset(null);
+      return;
+    }
+    await _write(storageKey, encoded);
     if (epoch != await _readEpoch()) {
       await _delete(storageKey);
       if (_accepts(stamp)) _reset(null);
@@ -824,7 +865,30 @@ class EnergyBatteryStore {
     }
     if (_accepts(stamp)) {
       _loadedPersistedGeneration = nextGeneration;
+      _lastCommittedRaw = encoded;
+      _lastCommittedDecoded = (ownerEmail: request.email,
+          ownerEpoch: request.epoch, snapshot: request.snapshot);
     }
+  }
+
+  static String _encodeSnapshotWorker(({
+    String? email, String? epoch, int generation, _BatteryBlobSnapshot snapshot,
+  }) request) {
+    final snapshot = request.snapshot;
+    return jsonEncode({
+      'ownerEmail': request.email,
+      'ownerEpoch': ?request.epoch,
+      'persistedGeneration': request.generation,
+      'days': snapshot.days.map((date, day) => MapEntry(date, day.toJson())),
+      'live': snapshot.live.map((date, day) => MapEntry(date, day.toJson())),
+      'samples': snapshot.samples.map((date, rows) => MapEntry(date, [
+        for (final row in rows) [row.timeMs, row.bpm],
+      ])),
+      'features': snapshot.features.map((date, day) => MapEntry(date, day.toJson())),
+      'startOverrides': snapshot.startOverrides,
+      'calibration': snapshot.calibration?._toJson(),
+      'firstBoundDate': ?snapshot.firstBoundDate,
+    });
   }
 
   Future<BatteryDaySummary?> readSummary(String date) async =>
@@ -905,34 +969,41 @@ class EnergyBatteryStore {
 
   Future<void> _mutate(
     EnergyBatteryStoreStamp stamp,
-    bool Function() change,
+    FutureOr<bool> Function() change,
   ) => _enqueue(
     () => _withLock(_writerLock, () async {
       if (!_accepts(stamp)) return;
       final raw = await _read(storageKey);
       final epoch = await _readEpoch();
       if (!_accepts(stamp)) return;
-      final blob = _decodeBlob(raw);
+      final blob = await _decodeSnapshot(raw);
+      if (!_accepts(stamp)) return;
       if (_epoch != epoch ||
           (blob == null && (raw != null || _loadedPersistedGeneration > 0)) ||
           (blob != null &&
-              (blob['ownerEmail'] != stamp.email ||
-                  blob['ownerEpoch'] != epoch))) {
+              (blob.ownerEmail != stamp.email ||
+                  blob.ownerEpoch != epoch))) {
         _reset(null);
         return;
       }
 
       // Rebase the operation on the committed state before applying its rules.
-      final committed = blob == null ? null : _parseBlob(blob);
+      final committed = blob?.snapshot;
       _adopt(committed);
+      _lastCommittedRaw = raw;
+      _lastCommittedDecoded = blob;
       try {
-        if (change()) await _persist(stamp, epoch);
+        if (await change() && _accepts(stamp)) await _persist(stamp, epoch);
       } catch (_) {
         if (_accepts(stamp)) _adopt(committed);
         rethrow;
       }
     }),
   );
+
+  /// Adopt a background isolate's committed state without persisting anything.
+  Future<void> adoptCommitted(EnergyBatteryStoreStamp stamp) =>
+      _mutate(stamp, () => false);
 
   /// Seeds aggregate-derived summaries for past dates that have neither a
   /// persisted/live summary nor stored sample pairs. Idempotent: never
@@ -963,7 +1034,7 @@ class EnergyBatteryStore {
     BatteryDaySummary summary, {
     required EnergyBatteryStoreStamp stamp,
     int? spikeCount,
-  }) => _mutate(stamp, () {
+  }) => _mutate(stamp, () async {
     final existing = _days[summary.date];
     if (summary.version != BatteryDaySummary.currentVersion ||
         (existing != null &&
@@ -976,11 +1047,13 @@ class EnergyBatteryStore {
     final finalized =
         live == null || samples == null || summary.aggregateDerived
         ? summary
-        : summary._withSamples(
-            samples,
+        : await _summarizeSamples(
+            summary, samples,
             math.max(summary.computedAtMs, live.computedAtMs),
           );
-    final feature = _buildFeature(finalized, samples ?? const [], spikeCount);
+    if (!_accepts(stamp)) return false;
+    final feature = await _buildFeature(finalized, samples ?? const [], spikeCount);
+    if (!_accepts(stamp)) return false;
     _live.remove(date);
     _days[date] = finalized;
     _features[date] = feature;
@@ -1016,13 +1089,17 @@ class EnergyBatteryStore {
     required EnergyBatteryStoreStamp stamp,
     bool samplesAreComplete = false,
     int? spikeCount,
-  }) => _mutate(stamp, () {
+  }) => _mutate(stamp, () async {
     if (daySeed.version != BatteryDaySummary.currentVersion) return false;
     final date = daySeed.date;
     final closed = _days[date];
     final previous = closed ?? _live[date];
     final retained = _samples[date];
-    final batch = _mergeSamples(date, samples);
+    final mergeRequest = (date: date, retained: const <HrSample>[], incoming: samples);
+    final batch = _useWorkerIsolates && samples.length >= 4096
+        ? await compute(_mergeSamplesWorker, mergeRequest)
+        : _mergeSamplesWorker(mergeRequest);
+    if (!_accepts(stamp)) return false;
     if (closed != null && batch.isEmpty && !samplesAreComplete) return false;
     if (closed != null && closed.aggregateDerived && batch.isEmpty) {
       return false;
@@ -1034,26 +1111,48 @@ class EnergyBatteryStore {
         !samplesAreComplete) {
       throw StateError('A complete HR series is required to revise $date.');
     }
+    final mergedRequest = (date: date, retained: retained ?? const <HrSample>[], incoming: batch);
     final merged = retained == null || samplesAreComplete
         ? batch
-        : _mergeSamples(date, [...retained, ...batch]);
+        : _useWorkerIsolates && retained.length + batch.length >= 4096
+            ? await compute(_mergeSamplesWorker, mergedRequest)
+            : _mergeSamplesWorker(mergedRequest);
+    if (!_accepts(stamp)) return false;
     final atMs = math.max(previous?.computedAtMs ?? computedAtMs, computedAtMs);
     final base = closed == null || closed.aggregateDerived ? daySeed : closed;
-    final summary = base._withSamples(merged, atMs);
+    final summary = await _summarizeSamples(base, merged, atMs);
+    if (!_accepts(stamp)) return false;
     if (closed == null) {
       _live[date] = summary;
     } else {
-      final feature = _buildFeature(
+      final feature = await _buildFeature(
         summary,
         merged,
         spikeCount ?? _features[date]?.labels.spikeCount,
       );
+      if (!_accepts(stamp)) return false;
       _days[date] = summary;
       _features[date] = feature;
     }
     _samples[date] = merged;
     return true;
   });
+
+  static List<HrSample> _mergeSamplesWorker(({
+    String date, List<HrSample> retained, List<HrSample> incoming,
+  }) input) => _mergeSamples(input.date, [...input.retained, ...input.incoming]);
+
+  Future<BatteryDaySummary> _summarizeSamples(
+      BatteryDaySummary base, List<HrSample> samples, int atMs) async {
+    final request = (base: base, samples: samples, atMs: atMs);
+    return _useWorkerIsolates && samples.length >= 4096
+        ? compute(_summarizeWorker, request)
+        : _summarizeWorker(request);
+  }
+
+  static BatteryDaySummary _summarizeWorker(({
+    BatteryDaySummary base, List<HrSample> samples, int atMs,
+  }) input) => input.base._withSamples(input.samples, input.atMs);
 
   static List<HrSample> _mergeSamples(String date, Iterable<HrSample> samples) {
     final start = DateTime.parse(date);
@@ -1072,23 +1171,23 @@ class EnergyBatteryStore {
     ];
   }
 
-  BatteryFeatureDay _buildFeature(
+  Future<BatteryFeatureDay> _buildFeature(
     BatteryDaySummary summary,
     List<HrSample> samples,
     int? spikeCount,
-  ) {
+  ) async {
     final oldLabels = _features[summary.date]?.labels;
     final next = batteryDateKey(
       batteryCalendarDate(summary.date).add(const Duration(days: 1)),
     );
     final nextDay = _days[next] ?? _live[next];
-    return buildBatteryFeatureDay(
+    final request = (
       summary: summary,
       samples: samples,
       previousRowsByDate: _features.map(
         (date, day) => MapEntry(date, day.rows),
       ),
-      scoresByDate: {
+      scoresByDate: <String, BatteryScore>{
         if (oldLabels?.nextDayLegsPresent case final legs?)
           next: (scoreValue: oldLabels?.nextDayScoreValue, legsPresent: legs)
         else if (nextDay != null)
@@ -1099,7 +1198,20 @@ class EnergyBatteryStore {
       },
       spikeCount: spikeCount,
     );
+    return _useWorkerIsolates && (samples.length >= 4096 || _features.length >= 7)
+        ? compute(_buildFeatureWorker, request)
+        : _buildFeatureWorker(request);
   }
+
+  static BatteryFeatureDay _buildFeatureWorker(({
+    BatteryDaySummary summary, List<HrSample> samples,
+    Map<String, List<BatteryMinuteRow>> previousRowsByDate,
+    Map<String, BatteryScore> scoresByDate, int? spikeCount,
+  }) request) => buildBatteryFeatureDay(
+    summary: request.summary, samples: request.samples,
+    previousRowsByDate: request.previousRowsByDate,
+    scoresByDate: request.scoresByDate, spikeCount: request.spikeCount,
+  );
 
   Future<void> recordMorningScore(
     String date,
@@ -1111,7 +1223,11 @@ class EnergyBatteryStore {
     );
     return _mutate(stamp, () {
       final feature = _features[previous];
-      if (feature == null) return false;
+      if (feature == null ||
+          (feature.labels.nextDayScoreValue == score.scoreValue &&
+              feature.labels.nextDayLegsPresent == score.legsPresent)) {
+        return false;
+      }
       _features[previous] = feature.withLabels(
         BatteryFeatureLabels(
           nextDayScoreValue: score.scoreValue,

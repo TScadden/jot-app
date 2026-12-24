@@ -917,7 +917,7 @@ class HealthConnectService {
   Future<RecentTrackerEvidence> readRecentTrackerEvidence(
     String sourceKey,
   ) async {
-    if (!const {'phone', 'oura', 'googleHealth', 'garmin', 'galaxy'}
+    if (!const {'phone', 'oura', 'googleHealth', 'garmin', 'galaxy', 'withings'}
         .contains(sourceKey)) {
       return RecentTrackerEvidence.unverified;
     }
@@ -2785,8 +2785,10 @@ class HealthConnectService {
       } else if (!sliceLanded) {
         prefixOpen = false;
       }
-      accumulated.sort((a, b) => a.timeMs.compareTo(b.timeMs));
-      onProgress?.call(List.unmodifiable(accumulated), ledger());
+      if (onProgress != null) {
+        accumulated.sort((a, b) => a.timeMs.compareTo(b.timeMs));
+        onProgress(List.unmodifiable(accumulated), ledger());
+      }
     }
 
     final sorted = List<HrSample>.of(accumulated)
