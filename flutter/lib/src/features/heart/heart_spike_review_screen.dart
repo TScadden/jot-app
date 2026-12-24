@@ -14,16 +14,14 @@ import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 ///
 /// Same data as the Heart tab (the selected date's intraday series,
 /// passed in — native shares the FitbitViewModel state the same way).
-/// Detection is the REVIEW screen's own algorithm (3-minute gap rule,
-/// see `detectSpikeEvents` in heart_data.dart) — its count can differ
-/// from the Heart card's 5-minute-window count on identical data,
-/// exactly as in native.
+/// The review, Heart card, sync and PDF share the canonical event rule:
+/// readings at or above 100 bpm grouped across at most five minutes
+/// between high readings.
 ///
 /// Round 67 — the top-bar PDF download action deferred in Round 25
 /// is now built on the Round 66 pure-Dart PDF stack:
 /// `spike_report_pdf.dart` ports native `PdfExporter.exportSpikesToPdf`
-/// (including the exporter's OWN event detection, which differs from
-/// this screen's). The saved copy lands in the app documents
+/// (using the same canonical event grouping as this screen). The saved copy lands in the app documents
 /// directory (the R66 divergence — native writes to Downloads via
 /// MediaStore) and the same bytes are offered via the share sheet
 /// from the saved SnackBar's Share action.
@@ -34,6 +32,12 @@ import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 /// [spikeReviewStoredCountLine].
 const spikeReviewDetailUnavailableLine =
     "Reading-by-reading detail isn't available for this day, so there's no list to show here.";
+
+/// Old or incomplete saved detail that cannot be reconciled exactly
+/// to the saved card is never presented as a verified full event list.
+const spikeReviewIncompatibleDetailLine =
+    'Saved detail could not be reconciled to the recorded total. '
+    'Use the saved spike count for this day; the available event list may differ.';
 
 /// Juno §4 line 1 — the stored spike count, plain integer, no other
 /// substitution.
@@ -131,8 +135,9 @@ class HeartSpikeReviewScreen extends StatefulWidget {
   /// the explicit scalar wins, then the handed-in day's stored
   /// summary (its stored count, or its series-derived card count
   /// when the day was built from a stored row).
-  int? get effectiveStoredSpikeCount =>
-      storedSpikeCount ?? heartData?.storedSpikeCount;
+  int? get effectiveStoredSpikeCount => heartData?.finalizedDetail == true
+      ? heartData!.spikesCard.spikeCount
+      : storedSpikeCount ?? heartData?.storedSpikeCount;
 
   @override
   State<HeartSpikeReviewScreen> createState() =>
@@ -288,11 +293,20 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
     // were not kept, so there is nothing to examine reading
     // by reading; these are the bundle's stored events, never
     // re-derived from bucket points (ACCEPTANCE D6).
-    final savedEvents = !examined &&
+    final savedEventsRaw = !examined &&
             ((widget.heartData?.storedSummaryOnly ?? false) ||
                 (widget.heartData?.finalizedDetail ?? false))
         ? widget.heartData!.spikeEvents
         : const <SpikeEvent>[];
+    // Finalized details contain the full saved review extents. Old
+    // builds used a shorter gap; only reconcile when the real extents
+    // exactly reproduce the same stored canonical card count/peak.
+    final finalized = !examined && widget.heartData?.finalizedDetail == true;
+    final reconciled = finalized
+        ? reconcileFinalizedSpikeEvents(savedEventsRaw, widget.heartData!.spikesCard)
+        : null;
+    final savedEvents = reconciled ?? savedEventsRaw;
+    final incompatibleSavedDetail = finalized && reconciled == null;
 
     return Scaffold(
       backgroundColor: NotelColors.palette.background,
@@ -358,9 +372,9 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   if (!examined && savedEvents.isNotEmpty)
-                    _savedEventsState(savedEvents)
+                    _savedEventsState(savedEvents, incompatible: incompatibleSavedDetail)
                   else if (!examined)
-                    _detailUnavailableState()
+                    _detailUnavailableState(incompatible: incompatibleSavedDetail)
                   else ...[
                     _headerCard(0),
                     const SizedBox(height: 16),
@@ -415,7 +429,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
                 const SizedBox(height: 2),
                 Text(
                   hasSpikes
-                      ? 'Showing heart rate spikes ≥100 bpm for today'
+                      ? 'Showing heart rate spikes ≥100 bpm for this day'
                       : 'No spikes ≥100 bpm recorded for this time range',
                   style: TextStyle(
                     color: NotelColors.textSecondary,
@@ -438,7 +452,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
   /// non-tappable card per saved event in stored order. No header
   /// card, no all-clear, no total stated anywhere: the number of
   /// cards is the size of the saved top list, never a spike count.
-  Widget _savedEventsState(List<SpikeEvent> events) {
+  Widget _savedEventsState(List<SpikeEvent> events, {required bool incompatible}) {
     final stored = widget.effectiveStoredSpikeCount;
     final resting = widget.heartData?.storedRestingHrBpm;
     // Heart History Cache (Dec 6, 2026): a finalized DETAIL
@@ -454,7 +468,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (stored != null && stored > 0) ...[
+        if (stored != null && (stored > 0 || fromDetail)) ...[
           Text(
             spikeReviewStoredCountLine(stored),
             style: TextStyle(
@@ -483,6 +497,10 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
             fontSize: 13,
           ),
         ),
+        if (incompatible) ...[
+          const SizedBox(height: 8),
+          const Text(spikeReviewIncompatibleDetailLine),
+        ],
         const SizedBox(height: 16),
         Text(
           spikeReviewSavedEventsHeader,
@@ -609,7 +627,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
           Icon(Icons.info_outline,
               color: NotelColors.textSecondary, size: 48),
           const SizedBox(height: 12),
-          if (stored != null && stored > 0) ...[
+          if (stored != null && (stored > 0 || widget.heartData?.finalizedDetail == true)) ...[
             Text(
               spikeReviewStoredCountLine(stored),
               style: TextStyle(
@@ -620,6 +638,10 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 4),
+          ],
+          if (incompatible) ...[
+            const Text(spikeReviewIncompatibleDetailLine),
+            const SizedBox(height: 8),
           ],
           Text(
             spikeReviewDetailUnavailableLine,
@@ -645,7 +667,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
           Icon(Icons.check_circle, color: NotelColors.success, size: 48),
           SizedBox(height: 12),
           Text(
-            'Normal Physiological Load',
+            'No detected spike events',
             style: TextStyle(
               color: NotelColors.textPrimary,
               fontWeight: FontWeight.bold,
@@ -654,7 +676,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
           ),
           SizedBox(height: 4),
           Text(
-            'All heart rate readings stayed within normal resting and active ranges.',
+            'No readings met the ≥100 bpm event threshold in this examined series.',
             style: TextStyle(
               color: NotelColors.textSecondary,
               fontSize: 13,
