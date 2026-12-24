@@ -5,6 +5,7 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:ui' show IsolateNameServer;
 
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -272,11 +273,15 @@ class EnergyBatteryStore {
   late Future<void> Function(String) _writeEpoch = _writeEpochFile;
   File? _epochFile;
 
+  bool _useWorkerIsolates = true;
+
   void debugSetStore({
     required Future<String?> Function(String) read,
     required Future<void> Function(String, String) write,
     required Future<void> Function(String) delete,
+    bool useWorkerIsolates = false,
   }) {
+    _useWorkerIsolates = useWorkerIsolates;
     _read = read;
     _write = write;
     _delete = delete;
@@ -633,9 +638,10 @@ class EnergyBatteryStore {
             () async => _currentMemoryFence,
           );
           if (fence != admitted) return abort();
-          var blob = _decodeBlob(await _read(storageKey));
+          final raw = await _read(storageKey);
           final epoch = await _readEpoch();
           final marker = await _read(_revokedKey);
+          var blob = await _decodeSnapshot(raw);
           if (!stampIsCurrent(stamp)) return;
           if (fence != _currentMemoryFence) return abort();
           if (marker != null && !_revocationClosed(marker, epoch)) {
@@ -652,11 +658,11 @@ class EnergyBatteryStore {
             }
             continue;
           }
-          if (blob != null && blob['ownerEpoch'] != epoch) {
+          if (blob != null && blob.ownerEpoch != epoch) {
             // Serialized with persists so a scrub cannot erase a fresh write.
             await _delete(storageKey);
             blob = null;
-          } else if (blob != null && blob['ownerEmail'] != expected) {
+          } else if (blob != null && blob.ownerEmail != expected) {
             final revoked = await _revokeOwnerData(
               guarded: true,
               admission: admitted,
@@ -669,7 +675,7 @@ class EnergyBatteryStore {
           }
           if (!stampIsCurrent(stamp)) return;
           if (fence != _currentMemoryFence) return abort();
-          if (blob != null) _adopt(_parseBlob(blob));
+          if (blob != null) _adopt(blob.snapshot);
           // The day this battery first bound to its owner: the anchor the
           // calibration count runs forward from (Tyson's ruling,
           // Dec 17, 2026). Stamped once, at first warm; a blob written
@@ -681,6 +687,25 @@ class EnergyBatteryStore {
         }
       }),
     );
+  }
+
+  // JSON and model reconstruction both scale with retained raw HR history.
+  // Never transfer the decoded dynamic JSON graph back to the UI isolate.
+  Future<({Object? ownerEmail, Object? ownerEpoch, _BatteryBlobSnapshot snapshot})?>
+      _decodeSnapshot(String? raw) async {
+    if (raw == null) return null;
+    if (_useWorkerIsolates && raw.length >= 65536) {
+      return compute(_decodeSnapshotWorker, raw);
+    }
+    return _decodeSnapshotWorker(raw);
+  }
+
+  static ({Object? ownerEmail, Object? ownerEpoch, _BatteryBlobSnapshot snapshot})?
+      _decodeSnapshotWorker(String raw) {
+    final blob = _decodeBlob(raw);
+    if (blob == null) return null;
+    return (ownerEmail: blob['ownerEmail'], ownerEpoch: blob['ownerEpoch'],
+        snapshot: _parseBlob(blob));
   }
 
   static Map<String, dynamic>? _decodeBlob(String? raw) {
@@ -798,25 +823,24 @@ class EnergyBatteryStore {
   Future<void> _persist(EnergyBatteryStoreStamp stamp, String? epoch) async {
     if (!_accepts(stamp)) return;
     final nextGeneration = _loadedPersistedGeneration + 1;
-    await _write(
-      storageKey,
-      jsonEncode({
-        'ownerEmail': _ownerEmail,
-        'ownerEpoch': ?epoch,
-        'persistedGeneration': nextGeneration,
-        'days': _days.map((date, day) => MapEntry(date, day.toJson())),
-        'live': _live.map((date, day) => MapEntry(date, day.toJson())),
-        'samples': _samples.map(
-          (date, rows) => MapEntry(date, [
-            for (final row in rows) [row.timeMs, row.bpm],
-          ]),
-        ),
-        'features': _features.map((date, day) => MapEntry(date, day.toJson())),
-        'startOverrides': _startOverrides,
-        'calibration': _calibration?._toJson(),
-        'firstBoundDate': ?_firstBoundDate,
-      }),
+    final request = (
+      email: _ownerEmail, epoch: epoch, generation: nextGeneration,
+      snapshot: _BatteryBlobSnapshot(
+        days: Map.of(_days), live: Map.of(_live),
+        samples: Map.of(_samples), features: Map.of(_features),
+        startOverrides: Map.of(_startOverrides), calibration: _calibration,
+        firstBoundDate: _firstBoundDate, persistedGeneration: nextGeneration,
+      ),
     );
+    final large = _samples.values.fold<int>(
+      0, (total, rows) => total + rows.length,
+    ) >= 4096 || _features.length >= 7;
+    final encoded = _useWorkerIsolates && large
+        ? await compute(_encodeSnapshotWorker, request)
+        : _encodeSnapshotWorker(request);
+    if (!_accepts(stamp)) return;
+    if (epoch != await _readEpoch() || !_accepts(stamp)) return;
+    await _write(storageKey, encoded);
     if (epoch != await _readEpoch()) {
       await _delete(storageKey);
       if (_accepts(stamp)) _reset(null);
@@ -825,6 +849,26 @@ class EnergyBatteryStore {
     if (_accepts(stamp)) {
       _loadedPersistedGeneration = nextGeneration;
     }
+  }
+
+  static String _encodeSnapshotWorker(({
+    String? email, String? epoch, int generation, _BatteryBlobSnapshot snapshot,
+  }) request) {
+    final snapshot = request.snapshot;
+    return jsonEncode({
+      'ownerEmail': request.email,
+      'ownerEpoch': ?request.epoch,
+      'persistedGeneration': request.generation,
+      'days': snapshot.days.map((date, day) => MapEntry(date, day.toJson())),
+      'live': snapshot.live.map((date, day) => MapEntry(date, day.toJson())),
+      'samples': snapshot.samples.map((date, rows) => MapEntry(date, [
+        for (final row in rows) [row.timeMs, row.bpm],
+      ])),
+      'features': snapshot.features.map((date, day) => MapEntry(date, day.toJson())),
+      'startOverrides': snapshot.startOverrides,
+      'calibration': snapshot.calibration?._toJson(),
+      'firstBoundDate': ?snapshot.firstBoundDate,
+    });
   }
 
   Future<BatteryDaySummary?> readSummary(String date) async =>
@@ -912,18 +956,19 @@ class EnergyBatteryStore {
       final raw = await _read(storageKey);
       final epoch = await _readEpoch();
       if (!_accepts(stamp)) return;
-      final blob = _decodeBlob(raw);
+      final blob = await _decodeSnapshot(raw);
+      if (!_accepts(stamp)) return;
       if (_epoch != epoch ||
           (blob == null && (raw != null || _loadedPersistedGeneration > 0)) ||
           (blob != null &&
-              (blob['ownerEmail'] != stamp.email ||
-                  blob['ownerEpoch'] != epoch))) {
+              (blob.ownerEmail != stamp.email ||
+                  blob.ownerEpoch != epoch))) {
         _reset(null);
         return;
       }
 
       // Rebase the operation on the committed state before applying its rules.
-      final committed = blob == null ? null : _parseBlob(blob);
+      final committed = blob?.snapshot;
       _adopt(committed);
       try {
         if (change()) await _persist(stamp, epoch);
@@ -1115,7 +1160,9 @@ class EnergyBatteryStore {
     );
     return _mutate(stamp, () {
       final feature = _features[previous];
-      if (feature == null) return false;
+      if (feature == null ||
+          (feature.labels.nextDayScoreValue == score.scoreValue &&
+              feature.labels.nextDayLegsPresent == score.legsPresent)) return false;
       _features[previous] = feature.withLabels(
         BatteryFeatureLabels(
           nextDayScoreValue: score.scoreValue,
