@@ -30,13 +30,6 @@ class BatteryBreakdownData {
     String? sentence,
   }) {
     final start = summary.startPercent;
-    final totalZoneMinutes =
-        summary.zoneMinutesRest +
-        summary.zoneMinutesSteady +
-        summary.zoneMinutesHigh +
-        summary.zoneMinutesPeak;
-    final hasWatchData = totalZoneMinutes > 0 || summary.euSpent > 0;
-
     if (start == null) {
       return BatteryBreakdownData(
         mode: BatteryStackMode.preStart,
@@ -47,26 +40,6 @@ class BatteryBreakdownData {
         sentence:
             sentence ??
             "Waiting for today's Daily Score to set your starting battery.",
-      );
-    }
-
-    if (!hasWatchData) {
-      return BatteryBreakdownData(
-        mode: BatteryStackMode.noData,
-        zoneMinutesRest: 0,
-        zoneMinutesSteady: 0,
-        zoneMinutesHigh: 0,
-        zoneMinutesPeak: 0,
-        sentence:
-            sentence ??
-            resolveSentence(
-              hold: summary.hold,
-              startPercent: start,
-              scoreValue: summary.scoreValue,
-              euSpent: 0,
-              remainingPercent: start.toDouble(),
-              hasWatchData: false,
-            ),
       );
     }
 
@@ -99,7 +72,6 @@ class BatteryBreakdownData {
             scoreValue: summary.scoreValue,
             euSpent: summary.euSpent,
             remainingPercent: remaining,
-            hasWatchData: true,
           ),
     );
   }
@@ -126,16 +98,12 @@ class BatteryBreakdownData {
     required int? scoreValue,
     required double euSpent,
     required double remainingPercent,
-    required bool hasWatchData,
   }) {
     if (hold == BatteryHold.crash) {
       return "Yesterday went over budget, so today's starting point is the same as it was before.";
     }
     if (hold == BatteryHold.overnightHr) {
       return "Your resting heart rate ran high overnight, so today's starting point remains consistent.";
-    }
-    if (!hasWatchData && startPercent != null) {
-      return 'No data is available from your watch to update the battery status.';
     }
     if (euSpent <= 0 && scoreValue != null && startPercent != null) {
       return "Your score of $scoreValue set today's start at $startPercent%.";

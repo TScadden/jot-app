@@ -874,9 +874,13 @@ void main() {
         rhrBaseline: 62.0, rhrAboveBaseline: false,
       ), now: now,
     );
-    expect(awaiting.stackState.mode, BatteryStackMode.noData);
-    expect(awaiting.breakdownData.canRetryHistory, isTrue,
-        reason: 'A calibrated owner missing today’s HR must be able to retry.');
+    expect(awaiting.stackState.mode, BatteryStackMode.active,
+        reason: 'The battery shows as soon as the Daily Score sets a start, '
+            'before today’s heart-rate readings have been walked.');
+    expect(awaiting.stackState.remainingPercent,
+        awaiting.breakdownData.startPercent!.toDouble(),
+        reason: 'Nothing is spent yet, so it sits at the starting percent.');
+    expect(awaiting.breakdownData.spentPercent, 0.0);
 
     // The same calendar day, with current Heart data now available.
     final resumed = await _buildCaptureSync(
