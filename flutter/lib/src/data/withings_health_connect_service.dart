@@ -154,7 +154,9 @@ Future<WithingsOwnerStamp?> readWithingsOwner(SessionStore sessions) async {
       final token = await sessions.readToken();
       if (generation == null || owner == null || owner.trim().isEmpty ||
           token == null || token.trim().isEmpty ||
-          await sessions.readEmailVerified() == false) return null;
+          await sessions.readEmailVerified() == false) {
+        return null;
+      }
       return (generation: generation, owner: owner);
     });
   } catch (_) {
