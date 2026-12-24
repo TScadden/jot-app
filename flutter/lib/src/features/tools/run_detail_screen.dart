@@ -302,10 +302,9 @@ class _RunDetailScreenState extends State<RunDetailScreen> {
       padding: const EdgeInsets.fromLTRB(10, 6, 10, 8),
       child: Row(
         children: [
-          _roundButton(
-            icon: Icons.arrow_back,
-            tooltip: 'Back',
-            onPressed: () => Navigator.of(context).maybePop(),
+          // A real BackButton, in the round surface the rest of the bar uses.
+          _roundSurface(
+            child: BackButton(color: NotelColors.textPrimary),
           ),
           Expanded(
             child: Column(
@@ -349,6 +348,13 @@ class _RunDetailScreenState extends State<RunDetailScreen> {
       ),
     );
   }
+
+  Widget _roundSurface({required Widget child}) => Material(
+        color: NotelColors.surface.withValues(alpha: 0.82),
+        shape: CircleBorder(side: BorderSide(color: NotelColors.cardBorder)),
+        clipBehavior: Clip.antiAlias,
+        child: child,
+      );
 
   Widget _roundButton({
     required IconData icon,
