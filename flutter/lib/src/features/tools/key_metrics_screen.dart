@@ -11,6 +11,9 @@ import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_queries.dart';
 import 'package:tabs_lab/src/data/offline_sync.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
+import 'package:tabs_lab/src/data/session_store.dart';
+import 'package:tabs_lab/src/data/withings_health_connect_service.dart';
+import 'package:tabs_lab/src/features/connections/withings_readings_screen.dart';
 import 'package:tabs_lab/src/features/home/vitals_strip.dart';
 import 'package:tabs_lab/src/features/tools/tool_profile_read.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
@@ -65,9 +68,12 @@ class KeyMetricsScreen extends StatefulWidget {
   /// Test seam for the already-warmed account-bound offline store. The
   /// metrics screen never reads or writes profile snapshots.
   final OfflineSyncSnapshot? snapshot;
+  final SessionStore? withingsSessions;
+  final WithingsHealthConnectService? withingsReadingsService;
 
   const KeyMetricsScreen(
-      {super.key, this.backend, this.healthConnect, this.historyQueries, this.snapshot});
+      {super.key, this.backend, this.healthConnect, this.historyQueries, this.snapshot,
+      this.withingsSessions, this.withingsReadingsService});
 
   @override
   State<KeyMetricsScreen> createState() => _KeyMetricsScreenState();
@@ -1055,6 +1061,20 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
     );
   }
 
+  Widget? _buildWithingsSection() {
+    final scope = _scope;
+    final ticket = _loadTicket;
+    if (_hc.isIOS || scope == null) return null;
+    return _WithingsKeyMetricsSection(
+      key: ValueKey('withings_$ticket'),
+      selectedDate: _selectedDate,
+      sessions: widget.withingsSessions,
+      service: widget.withingsReadingsService,
+      healthConnect: _hc,
+      scopeCurrent: () => _current(scope, ticket),
+    );
+  }
+
   Widget _buildBody() {
     // No full-screen skeleton gate: the day selector and the six
     // tiles are laid out straight away and each tile fills in as its
@@ -1064,11 +1084,12 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
     final d = _data.withProfile(_profile, _isTodaySelected);
     if (_error != null && !d.hasValue && _pending.isEmpty &&
         !_restingFallbackLoading) {
-      return Center(
+      final errorCard = Center(
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 32),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
             children: [
               Icon(Icons.cloud_off_outlined,
                   size: 56, color: NotelColors.textSecondary),
@@ -1096,6 +1117,15 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
             ],
           ),
         ),
+      );
+      final withings = _buildWithingsSection();
+      // Generic profile/metrics may all be unavailable while owner-scoped
+      // local Withings records remain readable. Preserve the original retry
+      // and allow explicit read only under the validated current scope.
+      if (withings == null) return errorCard;
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(16, 24, 16, 110),
+        children: [errorCard, const SizedBox(height: 24), withings],
       );
     }
 
@@ -1196,6 +1226,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
                 customNote: nightNote('HRV', d.hrv, _mHrv),
               ),
             ],
+            footer: _buildWithingsSection(),
           ),
         ),
       ],
@@ -1206,7 +1237,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
   // ratio used to clip longer missing-data notes on compact phones.
   // Preserve the original minimum size, but let each row grow to its
   // content (including accessibility text scaling) without cropping.
-  Widget _metricGrid(List<Widget> tiles) {
+  Widget _metricGrid(List<Widget> tiles, {Widget? footer}) {
     return LayoutBuilder(builder: (context, constraints) {
       final minHeight = ((constraints.maxWidth - 48) / 2 / 0.78)
           .clamp(180.0, double.infinity).toDouble();
@@ -1232,6 +1263,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
               ),
             ),
           ],
+          if (footer != null) ...[const SizedBox(height: 24), footer],
         ],
       );
     });
@@ -1316,6 +1348,212 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
       ),
     );
   }
+}
+
+/// Owner-only foreground view; not part of generic metric caches, CSV,
+/// profile fallback, sync, AI or any existing biometric pipeline.
+class _WithingsKeyMetricsSection extends StatefulWidget {
+  const _WithingsKeyMetricsSection({super.key, required this.selectedDate,
+    required this.scopeCurrent, this.sessions, this.service, required this.healthConnect});
+  final DateTime selectedDate;
+  final Future<bool> Function() scopeCurrent;
+  final SessionStore? sessions;
+  final WithingsHealthConnectService? service;
+  final HealthConnectService healthConnect;
+
+  @override
+  State<_WithingsKeyMetricsSection> createState() => _WithingsKeyMetricsSectionState();
+}
+
+class _WithingsKeyMetricsSectionState extends State<_WithingsKeyMetricsSection>
+    with WidgetsBindingObserver {
+  late final _sessions = widget.sessions ?? SessionStore();
+  late final _service = widget.service ?? WithingsHealthConnectService();
+  final _results = <WithingsMetric, WithingsReadResult>{};
+  WithingsOwnerStamp? _owner;
+  int _ticket = 0;
+  bool _busy = false;
+  DateTime? _checkedAt;
+  int? _checkedDays;
+  String? _notice;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    ++_ticket;
+    _results.clear();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed && mounted) _clear();
+  }
+
+  void _clear({String? notice}) {
+    if (!mounted) return;
+    setState(() {
+      ++_ticket;
+      _busy = false;
+      _checkedAt = null;
+      _checkedDays = null;
+      _results.clear();
+      _notice = notice;
+    });
+  }
+
+  Future<WithingsOwnerStamp?> _verify(int ticket) async {
+    final currentScope = await widget.scopeCurrent();
+    if (!mounted || ticket != _ticket) return null;
+    final owner = currentScope ? await readWithingsOwner(_sessions) : null;
+    if (!mounted || ticket != _ticket) return null;
+    if (owner == null || (_owner != null && _owner != owner)) {
+      _clear(notice: 'Account changed or unavailable. Reopen Key Metrics.');
+      return null;
+    }
+    _owner = owner;
+    return owner;
+  }
+
+  int _daysFor(DateTime date) {
+    final now = DateTime.now();
+    final start = DateTime(date.year, date.month, date.day);
+    final elapsed = now.difference(start);
+    return elapsed < const Duration(days: 7) ? 7 : 30;
+  }
+
+  Future<void> _refresh() async {
+    if (_busy) return;
+    final ticket = ++_ticket;
+    final days = _daysFor(widget.selectedDate);
+    final started = DateTime.now();
+    setState(() {
+      _busy = true;
+      _notice = null;
+      _results.clear();
+      _checkedAt = started;
+      _checkedDays = days;
+    });
+    final owner = await _verify(ticket);
+    if (owner == null) return;
+    for (final metric in withingsAdditionalMetrics) {
+      if (await _verify(ticket) != owner) return;
+      final result = await _service.read(metric, days);
+      if (await _verify(ticket) != owner || !mounted) return;
+      setState(() => _results[metric] = result);
+    }
+    if (await _verify(ticket) != owner || !mounted) return;
+    setState(() => _busy = false);
+  }
+
+  Future<void> _open(WithingsMetric metric) async {
+    if (_busy) return;
+    final owner = await _verify(_ticket);
+    if (owner == null || !mounted) return;
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => WithingsMetricDetailScreen(
+        metric: metric, owner: owner, sessions: _sessions,
+        readingsService: _service, healthConnectService: widget.healthConnect,
+      ),
+    ));
+    if (!mounted) return;
+    if (await _verify(_ticket) != owner || !mounted) return;
+    // Detail may have requested one optional permission; update the
+    // current day only after the explicitly opened detail closes.
+    await _refresh();
+  }
+
+  String _dateNote(WithingsReading reading) {
+    final t = DateTime.fromMillisecondsSinceEpoch(reading.timeMs);
+    final l = MaterialLocalizations.of(context);
+    return 'Withings · ${l.formatMediumDate(t)} · ${l.formatTimeOfDay(TimeOfDay.fromDateTime(t))}';
+  }
+
+  bool _onDate(WithingsReading reading) {
+    final t = DateTime.fromMillisecondsSinceEpoch(reading.timeMs);
+    final d = widget.selectedDate;
+    return t.year == d.year && t.month == d.month && t.day == d.day;
+  }
+
+  Widget _tile(WithingsMetric metric) {
+    final result = _results[metric];
+    final readings = result?.readings.where(_onDate).toList() ?? [];
+    final point = readings.isEmpty ? null : readings.first;
+    final day = widget.selectedDate;
+    final dayEnd = DateTime(day.year, day.month, day.day + 1);
+    final outside = _checkedAt != null && _checkedDays != null &&
+        dayEnd.isBefore(_checkedAt!.subtract(Duration(days: _checkedDays!)));
+    final note = result == null ? 'Not checked' : switch (result.status) {
+      WithingsReadStatus.permission => 'Tap to check access',
+      WithingsReadStatus.unavailable => 'Read unavailable',
+      WithingsReadStatus.limit => 'Range too large',
+      WithingsReadStatus.ready => outside ? 'Outside checked range' : 'No Withings reading for this date',
+    };
+    final icon = switch (metric) {
+      WithingsMetric.bodyFat => Icons.percent,
+      WithingsMetric.leanBodyMass => Icons.fitness_center,
+      WithingsMetric.boneMass => Icons.accessibility_new,
+      WithingsMetric.bodyTemperature => Icons.thermostat,
+      _ => Icons.local_fire_department_outlined,
+    };
+    return InkWell(
+      key: ValueKey('key_metrics_withings_${metric.name}'),
+      borderRadius: BorderRadius.circular(20),
+      onTap: _busy ? null : () => _open(metric),
+      child: MetricTile(
+        title: metric.label,
+        value: point == null ? null : withingsNumber(withingsDisplayValue(point.value, metric)),
+        unit: withingsDisplayUnit(metric),
+        icon: icon,
+        color: NotelColors.primary,
+        isLoading: _busy && result == null,
+        subtitle: point == null ? null : _dateNote(point),
+        customNote: point != null || (_busy && result == null) ? null : note,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(builder: (context, constraints) {
+    final columns = constraints.maxWidth < 285 || MediaQuery.textScalerOf(context).scale(14) > 18 ? 1 : 2;
+    final width = (constraints.maxWidth - (columns - 1) * 16) / columns;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Row(children: [
+        Expanded(child: Text('Withings · Health Connect', style: TextStyle(
+          fontSize: 16, fontWeight: FontWeight.w700, color: NotelColors.textPrimary))),
+        TextButton.icon(
+          key: const ValueKey('key_metrics_withings_refresh'),
+          onPressed: _busy ? null : _refresh,
+          icon: const Icon(Icons.refresh),
+          label: Text(_busy ? 'Checking…' : 'Refresh'),
+        ),
+      ]),
+      Text('On-device readings for the selected date. Tap a card for history.',
+          style: TextStyle(fontSize: 12, color: NotelColors.textSecondary)),
+      if (_notice != null) Text(_notice!),
+      const SizedBox(height: 12),
+      for (var i = 0; i < withingsAdditionalMetrics.length; i += columns) ...[
+        if (i != 0) const SizedBox(height: 16),
+        IntrinsicHeight(child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          for (var j = 0; j < columns; j++) ...[
+            if (j > 0) const SizedBox(width: 16),
+            SizedBox(width: width,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 180),
+                child: i+j >= withingsAdditionalMetrics.length ? const SizedBox() :
+                    _tile(withingsAdditionalMetrics[i+j]),
+              )),
+          ],
+        ])),
+      ],
+    ]);
+  });
 }
 
 /// Native `MetricTile` port: fixed-height card with icon, value+unit,
