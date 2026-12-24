@@ -98,10 +98,10 @@ class DailyBiometricsSync {
     this._outcomePoster,
     this._watchHint,
     SpikeCaptureV3Sync? v3,
-    TabsBackend? backend,
+    this._backend,
     required Future<List<DailyBiometrics>> Function() this._fetcher,
     required Future<String?> Function() this._ownerProvider,
-  }) : _backend = backend, _v3Override = v3;
+  }) : _v3Override = v3;
 
   final HealthHistoryStore store;
   final TabsBackend? _backend;
