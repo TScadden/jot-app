@@ -1,0 +1,28 @@
+name: Push-Up and matte tester combined QA
+on:
+  push:
+    branches: [rusty/phone-next-tester-pushup-d9a91cf-qa]
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+      - working-directory: flutter
+        run: flutter pub get
+      - name: Lockfile check
+        working-directory: flutter
+        run: git diff --exit-code pubspec.lock
+      - name: Strict analyzer
+        if: always()
+        working-directory: flutter
+        run: flutter analyze
+      - name: Focused and adjacent tests
+        if: always()
+        working-directory: flutter
+        run: flutter test --reporter expanded test/push_up_view_screen_test.dart test/tools_screen_test.dart test/lean_test_pull_session1_test.dart test/workout_sync_push_up_flip_test.dart test/workout_sync_push_up_merge_test.dart test/energy_battery_start_capture_test.dart test/energy_battery_store_test.dart test/energy_battery_widget_test.dart
