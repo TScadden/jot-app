@@ -1,0 +1,24 @@
+name: Full Flutter regression at Battery candidate
+on:
+  push:
+    branches: [rusty/battery-sync-perf-full-qa]
+permissions:
+  contents: read
+jobs:
+  full-regression:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 1fdf64257ed538848da801ecae0846fa1ab8502a
+      - name: Verify exact candidate
+        run: test "$(git rev-parse HEAD)" = 1fdf64257ed538848da801ecae0846fa1ab8502a
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter test --reporter expanded
