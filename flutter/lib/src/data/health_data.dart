@@ -58,6 +58,7 @@ class HrMinuteBucket {
 /// (minus the event list, which no snapshot UI consumes).
 class DailyHrSummary {
   static const int spikeThresholdBpm = 100;
+  static const int spikeGapMs = 5 * 60 * 1000;
 
   final String date; // "YYYY-MM-DD"
   final int avg;
@@ -274,7 +275,7 @@ DailyHrSummary? computeDailyHrSummary(String date, List<HrSample> samples) {
       } else {
         if (s.bpm > currentEventPeak) currentEventPeak = s.bpm;
       }
-      eventEndMs = s.timeMs + 300000; // 5 minutes
+      eventEndMs = s.timeMs + DailyHrSummary.spikeGapMs;
     }
   }
   if (inEvent) {
@@ -476,7 +477,7 @@ DailyHrSpikeSummary? computeDailyHrSpikeSummary(List<HrSample> samples) {
         eventPeak = s.bpm;
       }
       eventLastHighMs = s.timeMs;
-      eventEndMs = s.timeMs + fiveMinutesMs;
+      eventEndMs = s.timeMs + DailyHrSummary.spikeGapMs;
     }
   }
   if (inEvent) closeEvent();
