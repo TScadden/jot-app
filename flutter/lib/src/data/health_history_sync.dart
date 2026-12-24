@@ -884,6 +884,10 @@ class HealthHistorySync {
   /// A foreground Battery retry uses the due-days pass, not a forced scan.
   /// Its Home caller owns the consent check and bounded backoff.
   Future<bool> captureForBatteryHistory({required bool Function() canStart}) {
+    if (!canStart()) return Future.value(false);
+    // Do not wait behind unrelated historical provider reads when today's
+    // owner-bound Heart cache already satisfies Battery's coverage checks.
+    unawaited(recoverTodayBatteryFromSavedHeart());
     final inFlight = _liveInFlight();
     if (inFlight != null) return inFlight;
     return _startCapture(
@@ -2838,12 +2842,30 @@ class HealthHistorySync {
   /// Reuse Heart's verified contiguous current-day cache, but never samples
   /// beyond its watermark. A bounded retry advances only a proven prefix;
   /// disconnected/missing windows cannot be turned into an active Battery.
-  Future<void> recoverTodayBatteryFromSavedHeart() async {
+  // Cache-only recovery is independent of the full history native flight.
+  // Home, detail and repeated retry taps share one recovery per owner/day.
+  static final _savedBatteryRecoveries = <({
+    HealthHistoryStore store, EnergyBatteryStore? battery,
+    HealthHistoryStoreStamp stamp, String day,
+  }), Future<void>>{};
+
+  Future<void> recoverTodayBatteryFromSavedHeart() {
     final admission = EnergyBatteryStore.sessionFence;
     final stamp = _store.ownerStamp;
-    await _recoverTodayBattery(
-      now: _now(), historyStamp: stamp, admission: admission,
+    final now = _now();
+    final key = (store: _store, battery: _batteryStore, stamp: stamp,
+        day: _historyDateStr(now));
+    final existing = _savedBatteryRecoveries[key];
+    if (existing != null) return existing;
+    final recovery = _recoverTodayBattery(
+      now: now, historyStamp: stamp, admission: admission,
     );
+    _savedBatteryRecoveries[key] = recovery;
+    return recovery.whenComplete(() {
+      if (identical(_savedBatteryRecoveries[key], recovery)) {
+        _savedBatteryRecoveries.remove(key);
+      }
+    });
   }
 
   Future<void> _recoverTodayBattery({
