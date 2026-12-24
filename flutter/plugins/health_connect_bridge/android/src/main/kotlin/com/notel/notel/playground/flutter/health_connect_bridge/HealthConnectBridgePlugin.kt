@@ -61,6 +61,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -1174,6 +1176,9 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     // Official Withings Play package. Source label means writer app, not
     // proof of a particular sensor or a linked Withings cloud account.
     private val withingsPackage = "com.withings.wiscale2"
+    // A screen can close while provider calls are still suspended. Bound
+    // the engine-wide workload across route reopens as well as the UI.
+    private val withingsReadSlots = Semaphore(2)
 
     // The new read-only owner-facing display uses a bounded, selected-type
     // foreground read only. It never goes through HistorySync/Bandit/upload.
@@ -1190,6 +1195,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
             val payload = withContext(Dispatchers.Default) {
                 try {
                 withTimeoutOrNull(12_000L) {
+                    withingsReadSlots.withPermit {
                     val end = Instant.now()
                     val start = end.minus(n.toLong(), ChronoUnit.DAYS)
                     val granted = client.permissionController.getGrantedPermissions()
@@ -1274,6 +1280,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                         "respiratoryRate" -> read(RespiratoryRateRecord::class) { point(it.time, it.rate) }
                         "bmr" -> read(BasalMetabolicRateRecord::class) { point(it.time, it.basalMetabolicRate.inKilocaloriesPerDay) }
                         else -> mapOf("status" to "unavailable")
+                    }
                     }
                 } ?: mapOf("status" to "unavailable")
             } catch (e: CancellationException) {
@@ -2558,13 +2565,16 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                         SystemClock.elapsedRealtime() >= deadline) {
                         throw IllegalStateException("HRV pagination bound exceeded")
                     }
-                    val response = client.readRecords(
-                        ReadRecordsRequest(
-                            recordType = HeartRateVariabilityRmssdRecord::class,
-                            timeRangeFilter = TimeRangeFilter.between(start, end),
-                            pageToken = pageToken
+                    val remaining = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1L)
+                    val response = withTimeoutOrNull(remaining) {
+                        client.readRecords(
+                            ReadRecordsRequest(
+                                recordType = HeartRateVariabilityRmssdRecord::class,
+                                timeRangeFilter = TimeRangeFilter.between(start, end),
+                                pageToken = pageToken
+                            )
                         )
-                    )
+                    } ?: throw IllegalStateException("HRV read deadline exceeded")
                     records.addAll(response.records)
                     pages++
                     pageToken = response.pageToken

@@ -437,10 +437,17 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
           anySufficient: true))
         HistoryMetric.calories,
     };
-    _storedHistory = unionMetrics.isEmpty
+    // HRV is already persisted by the generic history pipeline. Include
+    // it in the local store slice only; the day-specific HRV read above
+    // remains the single live provider request for the selected day.
+    final storedMetrics = <HistoryMetric>{
+      ...unionMetrics,
+      if (hcShouldAttemptRead(hrvPermissions, missing)) HistoryMetric.hrv,
+    };
+    _storedHistory = storedMetrics.isEmpty
         ? null
         : _unionGuarded(() => _queries.loadDays(7,
-            metrics: unionMetrics, fetchFromHealthConnect: false));
+            metrics: storedMetrics, fetchFromHealthConnect: false));
     final dayWork = _startDateWork(scope, ticket);
     final freshWork = dayWork.then((_) async {
       if (unionMetrics.isEmpty || !await _current(scope, ticket)) return null;
@@ -457,7 +464,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
       _storedUnion = stored;
       _datesWithData = _availableDates(stored);
       _localBusy = false;
-      _applyStoredResting();
+      _applyStoredMetrics();
     });
 
     // Let direct date reads get through the provider before starting
@@ -479,11 +486,16 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
     });
   }
 
-  void _applyStoredResting() {
+  void _applyStoredMetrics() {
     final saved = _storedUnion?.restingHr[_selectedKey];
     if (_data.restingHr == null && saved != null && saved > 0) {
       _data = _mergeResolved(_data, _MetricsData(restingHr: saved), {_mResting});
       _pending = _pending.difference({_mResting});
+    }
+    final savedHrv = _storedUnion?.hrv[_selectedKey];
+    if (_data.hrv == null && savedHrv != null && savedHrv > 0) {
+      _data = _mergeResolved(_data, _MetricsData(hrv: savedHrv), {_mHrv});
+      _pending = _pending.difference({_mHrv});
     }
   }
 
@@ -524,7 +536,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
       if (seq != _partialSeq) continue;
       setState(() {
         _data = _mergeResolved(_data, data, _allMetrics.toSet());
-        _applyStoredResting();
+        _applyStoredMetrics();
         _pending = const {};
         _restingFallbackLoading = false;
       });
@@ -536,6 +548,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
     ...?union?.restingHr.keys,
     ...?union?.sleepMinutes.keys,
     ...?union?.calories.keys,
+    ...?union?.hrv.keys,
   };
 
   /// Paints the metrics that have already landed, leaving the rest on
@@ -717,7 +730,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
       _restingFallbackLoading = false;
       _pending = cached != null ? const {} : _allMetrics.toSet();
       _data = cached ?? const _MetricsData();
-      _applyStoredResting();
+      _applyStoredMetrics();
     });
     await _startDateWork(scope, ticket);
   }

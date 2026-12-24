@@ -81,6 +81,13 @@ class _SlowHeartDevice extends _Device {
   }
 }
 
+class _SlowHrvDevice extends _Device {
+  final hrvGate = Completer<double?>();
+
+  @override
+  Future<double?> readHrvRmssd(String date) => hrvGate.future;
+}
+
 class _EmptyGenericDevice extends _Device {
   _EmptyGenericDevice() : super(resting: null);
   @override
@@ -123,11 +130,11 @@ class _PickerHistory extends HealthHistoryQueries {
     return gate.future;
   }
 
-  HistoryUnion _union(Map<String,int> restingHr) => HistoryUnion(
-      startDate:'2026-12-14', endDate:'2026-12-21', restingHr:restingHr);
+  HistoryUnion _union(Map<String,int> restingHr, {Map<String,double> hrv = const {}}) => HistoryUnion(
+      startDate:'2026-12-14', endDate:'2026-12-21', restingHr:restingHr, hrv: hrv);
 
-  void finish({Map<String,int> restingHr=const {}, bool fresh=true}) {
-    gate.complete(_union(restingHr));
+  void finish({Map<String,int> restingHr=const {}, Map<String,double> hrv = const {}, bool fresh=true}) {
+    gate.complete(_union(restingHr, hrv: hrv));
     if (fresh && !freshGate.isCompleted) freshGate.complete(_union(restingHr));
   }
 
@@ -529,6 +536,24 @@ void main() {
     await tester.ensureVisible(fat);
     expect(tester.widget<MetricTile>(find.descendant(of: fat, matching: find.byType(MetricTile))).customNote, 'Read unavailable');
     expect(calls,hasLength(5));
+  });
+
+  testWidgets('saved selected-day HRV paints while its live provider read is suspended', (tester) async {
+    final profile = _profile();
+    final hc = _SlowHrvDevice();
+    final history = _PickerHistory();
+    await _mount(tester, profile, hc, history, await _snapshot());
+    final now = DateTime.now();
+    final today = '${now.year}-${now.month.toString().padLeft(2,'0')}-${now.day.toString().padLeft(2,'0')}';
+    profile.pull.complete(null);
+    history.finish(hrv: {today: 61.0});
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(hc.hrvGate.isCompleted, isFalse);
+    expect(find.text('61'), findsOneWidget);
+    hc.hrvGate.complete(63);
+    await tester.pumpAndSettle();
+    expect(find.text('63'), findsOneWidget);
+    expect(find.text('61'), findsNothing);
   });
 
 }
