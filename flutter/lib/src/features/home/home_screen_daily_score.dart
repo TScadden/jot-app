@@ -18,6 +18,7 @@ extension _HomeDailyScore on _HomeScreenState {
     Map<String, DailyBiometrics>? historyRows,
     EnergyBatteryStoreStamp? expectedBatteryStamp,
     bool isRebind = false,
+    bool recoverSavedHeart = true,
   }) async {
     final batteryStore =
         widget.energyBatteryStore ?? EnergyBatteryStore.instance;
@@ -71,12 +72,26 @@ extension _HomeDailyScore on _HomeScreenState {
           .timeout(const Duration(seconds: 2));
     } catch (_) {}
     if (!mounted || !batteryStore.stampIsCurrent(boundStamp)) return;
-    if (widget.healthHistoryStore == null && widget.energyBatteryStore == null) {
+    if (recoverSavedHeart && widget.healthHistoryStore == null &&
+        widget.energyBatteryStore == null) {
       final sync = HealthHistorySync.withDeps(
         store: historyStore, batteryStore: batteryStore,
       );
-      await sync.recoverTodayBatteryFromSavedHeart()
-          .timeout(const Duration(seconds: 2), onTimeout: () {});
+      final recovery = sync.recoverTodayBatteryFromSavedHeart();
+      try {
+        await recovery.timeout(const Duration(seconds: 2));
+      } on TimeoutException {
+        // A timeout limits foreground waiting, not the actual recovery.
+        // Repaint when it really finishes rather than leaving the open
+        // Battery detail on a stale missing-HR message indefinitely.
+        unawaited(recovery.then((_) async {
+          if (!mounted || !batteryStore.stampIsCurrent(boundStamp) ||
+              expectedOwner != (widget.email ?? historyStore.ownerEmail)
+                  ?.trim().toLowerCase() ||
+              today != historyDateStr(DateTime.now())) return;
+          await _refreshEnergyBattery(recoverSavedHeart: false);
+        }).catchError((Object _) {}));
+      }
       if (!mounted || !batteryStore.stampIsCurrent(boundStamp)) return;
     }
 
@@ -310,6 +325,14 @@ extension _HomeDailyScore on _HomeScreenState {
       final owner = widget.email?.trim().toLowerCase();
       final ownerStamp = store.ownerStamp;
       final today = historyDateStr(DateTime.now());
+      if (mounted && _batteryRetryForeground) {
+        unawaited(sync.recoverTodayBatteryFromSavedHeart().then((_) async {
+          if (!mounted || !store.stampIsCurrent(ownerStamp) ||
+              owner != widget.email?.trim().toLowerCase() ||
+              today != historyDateStr(DateTime.now())) return;
+          await _refreshEnergyBattery(recoverSavedHeart: false);
+        }).catchError((Object _) {}));
+      }
       capture = sync.captureForBatteryHistory(
         canStart: () => mounted &&
             _batteryRetryForeground &&
@@ -356,7 +379,12 @@ extension _HomeDailyScore on _HomeScreenState {
                   message = 'Could not finish checking history. Try again later.';
                 }
               } on TimeoutException {
-                message = 'History is still syncing. Check Battery again shortly.';
+                final sync = HealthHistorySync.withDeps(
+                  store: widget.healthHistoryStore ?? HealthHistoryStore.instance,
+                );
+                message = sync.captureInFlight
+                    ? 'History is still syncing. Battery updates as readings arrive.'
+                    : 'History check timed out. Try again later.';
               } catch (_) {
                 message = 'Could not sync history. Try again later.';
               }
