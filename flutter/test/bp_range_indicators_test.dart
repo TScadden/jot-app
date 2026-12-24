@@ -74,12 +74,13 @@ void main() {
     test('averages and ranges only the last 30 days', () {
       final stats = bpAverageStats([
         rec(130, 85, daysAgo(1)),
+        rec(120, 79, daysAgo(5)),
         rec(110, 70, daysAgo(10)),
         rec(200, 120, daysAgo(40)), // outside the window
       ], nowMs)!;
-      expect(stats.count, 2);
+      expect(stats.count, 3);
       expect(stats.systolic, 120);
-      expect(stats.diastolic, 78); // 77.5 → 78
+      expect(stats.diastolic, 78);
       expect(stats.lowSystolic, 110);
       expect(stats.highSystolic, 130);
       expect(stats.lowDiastolic, 70);
@@ -87,16 +88,26 @@ void main() {
       expect(bpRangeLine(stats), 'Range 110-130 / 70-85 mmHg');
     });
 
-    test('fewer than two readings in the window has no average', () {
+    test('too few readings in the window has no average', () {
       expect(bpAverageStats(const [], nowMs), isNull);
       expect(bpAverageStats([rec(120, 80, daysAgo(1))], nowMs), isNull);
       expect(
         bpAverageStats([
           rec(120, 80, daysAgo(1)),
+          rec(130, 85, daysAgo(2)),
+        ], nowMs),
+        isNull,
+        reason:
+            'two readings only measure each other — no indicator until three',
+      );
+      expect(
+        bpAverageStats([
+          rec(120, 80, daysAgo(1)),
+          rec(130, 85, daysAgo(2)),
           rec(140, 90, daysAgo(31)),
         ], nowMs),
         isNull,
-        reason: 'the second reading is outside the 30-day window',
+        reason: 'the third reading is outside the 30-day window',
       );
     });
   });
@@ -104,7 +115,8 @@ void main() {
   group('bp trend against the average', () {
     final avg = bpAverageStats([
       rec(130, 85, daysAgo(1)),
-      rec(110, 71, daysAgo(2)),
+      rec(120, 78, daysAgo(2)),
+      rec(110, 71, daysAgo(3)),
     ], nowMs)!; // 120 / 78
 
     BpTrend trendOf(int sys, int dia) =>
@@ -123,9 +135,15 @@ void main() {
       expect(trendOf(120, 72), BpTrend.below);
     });
 
-    test('when the two disagree the bigger move decides', () {
-      expect(trendOf(132, 72), BpTrend.above); // +12 sys beats -6 dia
-      expect(trendOf(126, 66), BpTrend.below); // -12 dia beats +6 sys
+    test('when the two disagree the clearly bigger move decides', () {
+      expect(trendOf(138, 72), BpTrend.above); // +18 sys beats -6 dia
+      expect(trendOf(126, 60), BpTrend.below); // -18 dia beats +6 sys
+    });
+
+    test('opposite moves of about the same size read as typical', () {
+      // "+8 / -8" called above would contradict its own numbers.
+      expect(trendOf(128, 70), BpTrend.typical);
+      expect(trendOf(112, 86), BpTrend.typical);
     });
 
     test('labels and deltas', () {
@@ -183,6 +201,47 @@ void main() {
       expect(find.textContaining('Above avg · +17 / +11'), findsOneWidget);
       expect(find.textContaining('Below avg'), findsWidgets);
       expect(find.text('Range 110-140 / 70-92 mmHg'), findsOneWidget);
+    });
+
+    testWidgets('the indicator fits a narrow screen at large text', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(320, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final server = FakeBpServer()
+        ..bpLogs = jsonEncode([
+          {'systolic': 148, 'diastolic': 96, 'timeEpochMs': recentMs(1)},
+          {'systolic': 110, 'diastolic': 70, 'timeEpochMs': recentMs(2)},
+          {'systolic': 120, 'diastolic': 80, 'timeEpochMs': recentMs(3)},
+        ]);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: const MediaQueryData(textScaler: TextScaler.linear(1.6)),
+            child: BloodPressureToolScreen(
+              backend: server.backend(),
+              healthConnect: disconnectedHc(),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      // The chip must shrink to the screen rather than run off it.
+      // (Other rows on this card overflow at this text scale too,
+      // which predates the indicator and is not this test's
+      // business — hence a width check rather than takeException.)
+      final chip = find.textContaining('Above your average');
+      expect(chip, findsOneWidget);
+      expect(tester.getSize(chip).width, lessThanOrEqualTo(320.0));
+      for (final row in tester.widgetList<Text>(
+        find.textContaining('avg ·'),
+      )) {
+        expect(
+          tester.getSize(find.byWidget(row)).width,
+          lessThanOrEqualTo(320.0),
+        );
+      }
     });
 
     testWidgets('a single reading shows no indicator', (tester) async {

@@ -45,17 +45,19 @@ void main() {
     addTearDown(tester.view.reset);
     TabsBackend.debugResetSharedCaches();
 
-    int daysBack(int d, int hour) => DateTime.now()
-        .subtract(Duration(days: d))
-        .copyWith(hour: hour, minute: 14, second: 0, millisecond: 0)
+    // Fixed offsets back from now: a wall-clock hour would put the
+    // newest reading in the future whenever the capture runs before
+    // that hour.
+    int hoursBack(int h) => DateTime.now()
+        .subtract(Duration(hours: h))
         .millisecondsSinceEpoch;
 
     final rows = [
-      {'systolic': 138, 'diastolic': 89, 'timeEpochMs': daysBack(0, 7), 'position': 'standing'},
-      {'systolic': 121, 'diastolic': 79, 'timeEpochMs': daysBack(2, 8)},
-      {'systolic': 109, 'diastolic': 68, 'timeEpochMs': daysBack(4, 21), 'position': 'sitting'},
-      {'systolic': 124, 'diastolic': 82, 'timeEpochMs': daysBack(6, 9)},
-      {'systolic': 118, 'diastolic': 76, 'timeEpochMs': daysBack(9, 20)},
+      {'systolic': 138, 'diastolic': 89, 'timeEpochMs': hoursBack(3), 'position': 'standing'},
+      {'systolic': 121, 'diastolic': 79, 'timeEpochMs': hoursBack(50)},
+      {'systolic': 109, 'diastolic': 68, 'timeEpochMs': hoursBack(99), 'position': 'sitting'},
+      {'systolic': 124, 'diastolic': 82, 'timeEpochMs': hoursBack(147)},
+      {'systolic': 118, 'diastolic': 76, 'timeEpochMs': hoursBack(220)},
     ];
     final client = MockClient((request) async {
       if (request.url.path == '/api/sync/pull') {
