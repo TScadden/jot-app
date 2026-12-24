@@ -107,6 +107,25 @@ void main() {
     expect(find.text('No recent data detected from this source.'), findsOneWidget);
   });
 
+  testWidgets('Withings guide is explicit about export and source evidence',
+      (tester) async {
+    HealthPickerSource? checked;
+    await tester.pumpWidget(app(connected: true, verifier: (source) async {
+      checked = source;
+      return HealthPickerEvidence.noData;
+    }));
+    await tester.scrollUntilVisible(source(HealthPickerSource.withings), 200);
+    await tester.tap(source(HealthPickerSource.withings));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Export health data to Health Connect'), findsOneWidget);
+    expect(find.textContaining('Withings+'), findsOneWidget);
+    expect(find.textContaining('This does not link your vendor account'), findsOneWidget);
+    await tester.tap(find.text('Check for data'));
+    await tester.pumpAndSettle();
+    expect(checked, HealthPickerSource.withings);
+    expect(find.text('No recent data detected from this source.'), findsOneWidget);
+  });
+
   testWidgets('an unavailable phone hub never starts a permission prompt',
       (tester) async {
     await tester.pumpWidget(app(isIOS: true, unavailable: true));
