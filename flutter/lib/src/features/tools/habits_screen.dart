@@ -1563,12 +1563,16 @@ class _HabitsScreenState extends State<HabitsScreen> {
         children: [
           Row(
             children: [
-              Text(
-                'Consistency',
-                style: TextStyle(
-                  color: NotelColors.textPrimary,
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
+              Flexible(
+                child: Text(
+                  'Consistency',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: NotelColors.textPrimary,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
               const SizedBox(width: 6),
@@ -1586,11 +1590,15 @@ class _HabitsScreenState extends State<HabitsScreen> {
                 ),
               ),
               const Spacer(),
-              Text(
-                'Last ${c.weeks} weeks',
-                style: TextStyle(
-                  color: NotelColors.textSecondary,
-                  fontSize: 12,
+              Flexible(
+                child: Text(
+                  'Last ${c.weeks} weeks',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: NotelColors.textSecondary,
+                    fontSize: 12,
+                  ),
                 ),
               ),
             ],
@@ -1623,7 +1631,16 @@ class _HabitsScreenState extends State<HabitsScreen> {
                 ]),
               ),
               const Spacer(),
-              if (delta != null) _consistencyDeltaPill(delta),
+              // Narrow screens scale the pill down rather than
+              // clip its sentence.
+              if (delta != null)
+                Flexible(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerRight,
+                    child: _consistencyDeltaPill(delta),
+                  ),
+                ),
             ],
           ),
           const SizedBox(height: 14),
@@ -1671,6 +1688,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
             flat
                 ? 'Same as last month'
                 : '${delta.abs()}% vs last month',
+            maxLines: 1,
             style: TextStyle(
               color: color,
               fontSize: 11,
@@ -1693,7 +1711,9 @@ class _HabitsScreenState extends State<HabitsScreen> {
     return LayoutBuilder(builder: (context, constraints) {
       final raw =
           (constraints.maxWidth - gutter - gap * (c.weeks - 1)) / c.weeks;
-      final cell = raw.clamp(6.0, 18.0);
+      // On a very narrow screen the squares shrink rather than
+      // overflow the card.
+      final cell = raw.clamp(2.0, 18.0);
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

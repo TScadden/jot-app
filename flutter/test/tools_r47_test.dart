@@ -246,6 +246,21 @@ Map<String, dynamic> _waterRow() => {
       'daysOfWeekConfig': '',
     };
 
+/// Consistency package: the consistency card now sits between the
+/// habit grid and the add button, so the button can start below
+/// the fold on the test viewport. Scroll it in before tapping.
+Future<void> _tapHabitAddButton(WidgetTester tester) async {
+  final finder = find.text('+ Add new routine habit...');
+  if (finder.evaluate().isEmpty) {
+    await tester.scrollUntilVisible(finder, 200,
+        scrollable: find.byType(Scrollable).first);
+  } else {
+    await tester.ensureVisible(finder);
+  }
+  await tester.pump();
+  await tester.tap(finder);
+}
+
 void main() {
   // Oct 26, 2026 perf package: the sync-pull and habits caches are
   // STATIC and session-keyed, and cases in this file reuse one session
@@ -675,7 +690,7 @@ void main() {
       await _pump(tester, screen(server));
       expect(find.text('Drink water'), findsOneWidget);
 
-      await tester.tap(find.text('+ Add new routine habit...'));
+      await _tapHabitAddButton(tester);
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '  Meditate  ');
       await tester.tap(find.text('Add habit'));
@@ -693,7 +708,7 @@ void main() {
     testWidgets('blank add is rejected (no POST)', (tester) async {
       final server = _HabitServer([]);
       await _pump(tester, screen(server));
-      await tester.tap(find.text('+ Add new routine habit...'));
+      await _tapHabitAddButton(tester);
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '   ');
       await tester.tap(find.text('Add habit'));
@@ -1222,7 +1237,7 @@ void main() {
       expect(find.text('Drink water'), findsOneWidget);
 
       // Mosaic package (§2.5): creation goes through the sheet.
-      await tester.tap(find.text('+ Add new routine habit...'));
+      await _tapHabitAddButton(tester);
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), 'Meditate');
       await tester.tap(find.text('Add habit'));

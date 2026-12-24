@@ -166,6 +166,21 @@ Map<String, dynamic> _medRow(String id, String name) => {
       'isDeleted': false,
     };
 
+/// Consistency package: the consistency card now sits between the
+/// habit grid and the add button, so the button can start below
+/// the fold on the test viewport. Scroll it in before tapping.
+Future<void> _tapHabitAddButton(WidgetTester tester) async {
+  final finder = find.text('+ Add new routine habit...');
+  if (finder.evaluate().isEmpty) {
+    await tester.scrollUntilVisible(finder, 200,
+        scrollable: find.byType(Scrollable).first);
+  } else {
+    await tester.ensureVisible(finder);
+  }
+  await tester.pump();
+  await tester.tap(finder);
+}
+
 void main() {
   // Oct 26, 2026 perf package: the habits cache is STATIC and
   // session-keyed, and every case here reuses the token 'tok' —
@@ -272,7 +287,7 @@ void main() {
       // The create will succeed; every GET after it fails.
       server.failGets = true;
       // Mosaic package (§2.5): creation goes through the sheet.
-      await tester.tap(find.text('+ Add new routine habit...'));
+      await _tapHabitAddButton(tester);
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), 'Meditate');
       await tester.tap(find.text('Add habit'));
