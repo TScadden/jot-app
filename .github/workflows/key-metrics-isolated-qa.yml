@@ -1,0 +1,47 @@
+name: Key Metrics isolated QA
+on:
+  push:
+    branches: [rusty/key-metrics-nonblocking-qa]
+permissions:
+  contents: read
+jobs:
+  flutter:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+      - working-directory: flutter
+        run: flutter pub get
+      - name: Strict analyzer
+        working-directory: flutter
+        run: flutter analyze
+      - name: Focused regressions
+        if: always()
+        working-directory: flutter
+        run: flutter test test/key_metrics_offline_test.dart test/withings_readings_test.dart test/tools_team_c_test.dart test/recent_tracker_evidence_test.dart test/tracker_setup_button_test.dart
+      - name: Full regression
+        if: always()
+        working-directory: flutter
+        run: flutter test
+  native:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+      - working-directory: flutter
+        run: flutter pub get
+      - name: Compile only (no signing or release)
+        working-directory: flutter/android
+        run: |
+          printf 'flutter.sdk=%s\nsdk.dir=%s\n' "$FLUTTER_ROOT" "$ANDROID_HOME" > local.properties
+          ./gradlew :health_connect_bridge:compileDebugKotlin --no-daemon
