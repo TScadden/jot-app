@@ -187,14 +187,17 @@ Future<List<HrSample>> _unexpectedSamples(String date) async =>
     throw StateError('Closed day $date requested raw HR');
 
 class _CaptureHc extends HealthConnectService {
-  _CaptureHc({this.samplesByDate = const {}, this.unavailableDates = const {}});
+  _CaptureHc({this.samplesByDate = const {}, this.unavailableDates = const {}, this.nativeGate});
+  final Completer<void>? nativeGate;
 
   final Map<String, List<HrSample>> samplesByDate;
   final Set<String> unavailableDates;
 
   @override
-  Future<List<({String date, int bpm})>> readRestingHrHistory(int days) async =>
-      const [];
+  Future<List<({String date, int bpm})>> readRestingHrHistory(int days) async {
+    await nativeGate?.future;
+    return const [];
+  }
 
   @override
   Future<List<({String date, int mins, int deep})>> readSleepHistory(
@@ -225,6 +228,7 @@ class _CaptureHc extends HealthConnectService {
     int? untilMs,
     bool runToCompletion = false,
   }) async {
+    await nativeGate?.future;
     final dateStr = batteryDateKey(DateTime.utc(day.year, day.month, day.day));
     if (unavailableDates.contains(dateStr)) {
       return const HcReadOutcome(value: [], errorCode: 'SYNTHETIC_HR_TIMEOUT');
@@ -293,6 +297,7 @@ Future<HealthHistorySync> _buildCaptureSync({
   Set<String> unavailableHeartDays = const {},
   Duration todayCacheLag = Duration.zero,
   int baselineDays = 10,
+  Completer<void>? nativeGate,
 }) async {
   final historyDisk = <String, String>{};
   final historyStore = HealthHistoryStore.testInstance();
@@ -391,6 +396,7 @@ Future<HealthHistorySync> _buildCaptureSync({
     hc: _CaptureHc(
       samplesByDate: samplesByDate,
       unavailableDates: unavailableHeartDays,
+      nativeGate: nativeGate,
     ),
     store: historyStore,
     now: () => now,
@@ -887,6 +893,53 @@ void main() {
     );
     expect(display.stackState.mode, BatteryStackMode.active);
     expect(display.stackState.remainingPercent, isNotNull);
+  });
+
+  test('Battery retry joins pending history but independently recovers clean dense Heart cache', () async {
+    HealthHistorySync.debugResetFlight();
+    final clock = DateTime.now();
+    final now = DateTime(clock.year, clock.month, clock.day, 12);
+    final today = historyDateStr(now);
+    final yesterday = historyDateStr(DateTime(now.year, now.month, now.day - 1));
+    final battery = await _seedCalibratedStore(
+      disk: disk, initialB0: 40, setOnDate: today, recentEuSpent: 40,
+      yesterday: _summary(date: yesterday, euSpent: 40, remaining: 25,
+        crash: false, calibrationValid: true),
+    );
+    final start = DateTime(now.year, now.month, now.day, 5).millisecondsSinceEpoch;
+    final samples = [
+      for (var i = 0; i < 21600; i++)
+        HrSample(timeMs: start + i * 1000, bpm: 70 + (i % 40)),
+    ];
+    final gate = Completer<void>();
+    final sync = await _buildCaptureSync(
+      batteryStore: battery, now: now, nativeGate: gate,
+      todayBiometrics: DailyBiometrics(date: today, restingHrBpm: 62,
+        sleepMinutes: 480, hrvRmssdMs: 50),
+      samplesByDate: {today: samples}, cachedHeartDays: {today},
+      unavailableHeartDays: {today}, baselineDays: 18,
+      todayCacheLag: const Duration(minutes: 1),
+    );
+    final flight = sync.capture(force: true);
+    try {
+      expect(sync.captureInFlight, isTrue);
+      expect(sync.captureForBatteryHistory(canStart: () => true), same(flight));
+      expect(sync.captureForBatteryHistory(canStart: () => true), same(flight));
+      await sync.recoverTodayBatteryFromSavedHeart();
+      expect(gate.isCompleted, isFalse);
+      final summary = battery.peekDay(today);
+      expect(summary, isNotNull);
+      expect(summary!.zoneMinutesRest + summary.zoneMinutesSteady +
+        summary.zoneMinutesHigh + summary.zoneMinutesPeak, greaterThan(0));
+      final display = resolveTodayBattery(store: battery, today: today,
+        scoreInputs: (scoreValue: summary.scoreValue, legsPresent: summary.legsPresent,
+          rhrBaseline: summary.rhrBaselineUsed, rhrAboveBaseline: false), now: now);
+      expect(display.stackState.mode, BatteryStackMode.active);
+    } finally {
+      gate.complete();
+      await flight;
+      HealthHistorySync.debugResetFlight();
+    }
   });
 
   test('calibrated Battery recovers usable current Heart cache despite provider failure', () async {
