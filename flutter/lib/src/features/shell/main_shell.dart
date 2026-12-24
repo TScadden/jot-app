@@ -619,6 +619,7 @@ class _MainShellState extends State<MainShell>
           child: ToolsScreen(
             key: const ValueKey('tools_screen'),
             browseState: _toolsBrowseState,
+            clinicalRecordsOwner: widget.email,
             billingService: widget.billingService,
             migraineController: widget.migraineController,
             revenueCatService: widget.revenueCatService,

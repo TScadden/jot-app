@@ -53,34 +53,39 @@ void main() {
     });
 
     test('nullable forScale / sourceLine stay null (never "")', () {
-      final card = WrappedCard.fromJson(_cardJson(extra: {
-        'forScale': null,
-        'sourceLine': null,
-      }));
+      final card = WrappedCard.fromJson(
+        _cardJson(extra: {'forScale': null, 'sourceLine': null}),
+      );
       expect(card.forScale, isNull);
       expect(card.sourceLine, isNull);
     });
 
     test('rows are capped at 4 (the §9 contract)', () {
-      final card = WrappedCard.fromJson(_cardJson(extra: {
-        'rows': [
-          for (var i = 0; i < 7; i++) {'label': 'r$i', 'value': '$i'},
-        ],
-      }));
+      final card = WrappedCard.fromJson(
+        _cardJson(
+          extra: {
+            'rows': [
+              for (var i = 0; i < 7; i++) {'label': 'r$i', 'value': '$i'},
+            ],
+          },
+        ),
+      );
       expect(card.rows, hasLength(4));
     });
 
     test('share variant fields parse and substitute on share', () {
-      final card = WrappedCard.fromJson(_cardJson(
-        cardId: 'regimen',
-        fieldId: 'g9',
-        extra: {
-          'shareBody': '262 doses logged this year.',
-          'shareRows': [
-            {'label': 'Doses logged', 'value': '262'},
-          ],
-        },
-      ));
+      final card = WrappedCard.fromJson(
+        _cardJson(
+          cardId: 'regimen',
+          fieldId: 'g9',
+          extra: {
+            'shareBody': '262 doses logged this year.',
+            'shareRows': [
+              {'label': 'Doses logged', 'value': '262'},
+            ],
+          },
+        ),
+      );
       expect(card.hasShareVariant, isTrue);
       final share = card.shareVariant;
       // The share form carries the payload's redacted variant;
@@ -108,8 +113,7 @@ void main() {
     Map<String, dynamic> redactedJson(
       String cardId, {
       Map<String, dynamic> extra = const {},
-    }) =>
-        _cardJson(cardId: cardId, fieldId: 'g9', extra: extra);
+    }) => _cardJson(cardId: cardId, fieldId: 'g9', extra: extra);
 
     final fullVariant = <String, dynamic>{
       'shareBody': 'Redacted share body.',
@@ -120,7 +124,8 @@ void main() {
 
     test('regimen WITH a complete variant is shareable', () {
       final card = WrappedCard.fromJson(
-          redactedJson('regimen', extra: fullVariant));
+        redactedJson('regimen', extra: fullVariant),
+      );
       expect(card.requiresShareVariant, isTrue);
       expect(card.hasCompleteShareVariant, isTrue);
       expect(card.isShareable, isTrue);
@@ -135,8 +140,9 @@ void main() {
 
     test('regimen with only shareBody (shareRows absent) is NOT '
         'shareable', () {
-      final card = WrappedCard.fromJson(redactedJson('regimen',
-          extra: {'shareBody': 'Redacted share body.'}));
+      final card = WrappedCard.fromJson(
+        redactedJson('regimen', extra: {'shareBody': 'Redacted share body.'}),
+      );
       expect(card.hasShareVariant, isTrue);
       expect(card.hasCompleteShareVariant, isFalse);
       expect(card.isShareable, isFalse);
@@ -144,21 +150,30 @@ void main() {
 
     test('regimen with only shareRows (shareBody absent) is NOT '
         'shareable', () {
-      final card = WrappedCard.fromJson(redactedJson('regimen', extra: {
-        'shareRows': [
-          {'label': 'Total', 'value': '3'},
-        ],
-      }));
+      final card = WrappedCard.fromJson(
+        redactedJson(
+          'regimen',
+          extra: {
+            'shareRows': [
+              {'label': 'Total', 'value': '3'},
+            ],
+          },
+        ),
+      );
       expect(card.hasCompleteShareVariant, isFalse);
       expect(card.isShareable, isFalse);
     });
 
-    test('regimen with an EMPTY shareRows list is NOT shareable',
-        () {
-      final card = WrappedCard.fromJson(redactedJson('regimen', extra: {
-        'shareBody': 'Redacted share body.',
-        'shareRows': <dynamic>[],
-      }));
+    test('regimen with an EMPTY shareRows list is NOT shareable', () {
+      final card = WrappedCard.fromJson(
+        redactedJson(
+          'regimen',
+          extra: {
+            'shareBody': 'Redacted share body.',
+            'shareRows': <dynamic>[],
+          },
+        ),
+      );
       expect(card.hasCompleteShareVariant, isFalse);
       expect(card.isShareable, isFalse);
     });
@@ -174,8 +189,7 @@ void main() {
         final bare = WrappedCard.fromJson(redactedJson(id));
         expect(bare.requiresShareVariant, isTrue, reason: id);
         expect(bare.isShareable, isFalse, reason: id);
-        final full = WrappedCard.fromJson(
-            redactedJson(id, extra: fullVariant));
+        final full = WrappedCard.fromJson(redactedJson(id, extra: fullVariant));
         expect(full.isShareable, isTrue, reason: id);
       }
     });
@@ -188,12 +202,14 @@ void main() {
 
     test('the payload shareable flag still gates redacted cards '
         'with a complete variant', () {
-      final card = WrappedCard.fromJson(_cardJson(
-        cardId: 'regimen',
-        fieldId: 'g9',
-        shareable: false,
-        extra: fullVariant,
-      ));
+      final card = WrappedCard.fromJson(
+        _cardJson(
+          cardId: 'regimen',
+          fieldId: 'g9',
+          shareable: false,
+          extra: fullVariant,
+        ),
+      );
       expect(card.hasCompleteShareVariant, isTrue);
       expect(card.isShareable, isFalse);
     });
@@ -221,16 +237,35 @@ void main() {
       expect(payload.partial, isFalse);
       expect(payload.windowStart, '2026-03-07');
       expect(payload.cards, hasLength(3));
-      expect(payload.cards.map((c) => c.cardId),
-          ['framing', 'heart', 'closing']);
+      expect(payload.cards.map((c) => c.cardId), [
+        'framing',
+        'heart',
+        'closing',
+      ]);
     });
   });
 
   group('uniform Wrapped swirl fields', () {
     test('all original field ids and the labs field resolve', () {
       expect(kWrappedFields.keys.toSet(), {
-        'g1', 'g2', 'g3', 'g4', 'g5', 'g6',
-        'g7', 'g8', 'g9', 'g10', 'g11', 'g12', 'g13', 'g14',
+        'g1',
+        'g2',
+        'g3',
+        'g4',
+        'g5',
+        'g6',
+        'g7',
+        'g8',
+        'g9',
+        'g10',
+        'g11',
+        'g12',
+        'g13',
+        'g14',
+        'g15',
+        'g16',
+        'g17',
+        'g18',
       });
       for (final id in kWrappedFields.keys) {
         expect(wrappedFieldFor(id).id, id);
@@ -261,5 +296,182 @@ void main() {
 
   test('ship marker is the ruled string', () {
     expect(kTabsWrappedMarker, 'tabsWrapped');
+  });
+  test(
+    'clinical deck uses explicit server coverage and preserves exact hero',
+    () {
+      final cards = [
+        _cardJson(
+          cardId: 'labs_enhanced',
+          fieldId: 'g15',
+          extra: {'heroValue': '27', 'heroLabel': 'lab results recorded'},
+        ),
+        _cardJson(
+          cardId: 'healthcare_visits',
+          fieldId: 'g16',
+          extra: {'heroValue': '3'},
+        ),
+        _cardJson(cardId: 'imaging', fieldId: 'g17', extra: {'heroValue': '2'}),
+        _cardJson(
+          cardId: 'appointment_rhythm',
+          fieldId: 'g18',
+          extra: {'heroValue': '8'},
+        ),
+      ];
+      final coverage = {
+        'clinical_events': {
+          'status': 'confirmed',
+          'events_on_record': 5,
+          'first_event_date': '2025-01-02',
+          'last_event_date': '2025-01-12',
+        },
+        'labs_insights': {
+          'status': 'confirmed',
+          'reports_on_record': 2,
+          'first_lab_date': '2025-01-02',
+          'last_lab_date': '2025-02-01',
+        },
+        'logged_events_in_window': 5,
+        'visit_events_in_window': 3,
+      };
+      final deck = WrappedPayload.fromJson({
+        'cards': cards,
+        'clinicalCoverage': coverage,
+      });
+      expect(deck.cards.map((v) => v.field.id), ['g15', 'g16', 'g17', 'g18']);
+      expect(deck.cards.first.heroValue, '27');
+      expect(deck.cards.first.heroLabel, 'lab results recorded');
+      expect(deck.clinicalCoverage?.firstLabDate, '2025-01-02');
+      expect(WrappedPayload.fromJson({'cards': cards}).cards, isEmpty);
+
+      final unavailable = {
+        ...coverage,
+        'clinical_events': {'status': 'unavailable'},
+        'labs_insights': {'status': 'unavailable'},
+      };
+      expect(
+        WrappedPayload.fromJson({
+          'cards': cards,
+          'clinicalCoverage': unavailable,
+        }).cards,
+        isEmpty,
+      );
+      final zero = {
+        ...coverage,
+        'logged_events_in_window': 0,
+        'visit_events_in_window': 0,
+      };
+      final zeroDeck = WrappedPayload.fromJson({
+        'cards': cards,
+        'clinicalCoverage': zero,
+      });
+      expect(zeroDeck.cards.map((v) => v.cardId), ['labs_enhanced']);
+      expect(
+        WrappedPayload.fromJson({
+          'cards': [
+            _cardJson(
+              cardId: 'labs_enhanced',
+              fieldId: 'g15',
+              extra: {'heroValue': '0'},
+            ),
+          ],
+          'clinicalCoverage': coverage,
+        }).cards,
+        isEmpty,
+      );
+    },
+  );
+  test('clinical cards never fall back to private face for sharing', () {
+    for (final (index, cardId) in [
+      'labs_enhanced',
+      'healthcare_visits',
+      'imaging',
+      'appointment_rhythm',
+    ].indexed) {
+      final fieldId = 'g${15 + index}';
+      final raw = _cardJson(
+        cardId: cardId,
+        fieldId: fieldId,
+        extra: {
+          'body': 'Synthetic private face',
+          'rows': [
+            {'label': 'Private test detail', 'value': 'fixture only'},
+          ],
+        },
+      );
+      final missing = WrappedCard.fromJson(raw);
+      expect(missing.isShareable, isFalse);
+      expect(missing.shareVariant.body, isEmpty);
+      expect(missing.shareVariant.rows, isEmpty);
+      expect(
+        WrappedCard.fromJson({...raw, 'shareBody': 'Count only'}).isShareable,
+        isFalse,
+      );
+      expect(
+        WrappedCard.fromJson({
+          ...raw,
+          'shareRows': [
+            {'label': 'Events', 'value': '3'},
+          ],
+        }).isShareable,
+        isFalse,
+      );
+      final share = WrappedCard.fromJson({
+        ...raw,
+        'shareBody': 'Count only',
+        'shareRows': [
+          {'label': 'Events', 'value': '3'},
+        ],
+      });
+      expect(share.isShareable, isTrue);
+      expect(share.shareVariant.body, 'Count only');
+      expect(share.shareVariant.rows.single.label, 'Events');
+      expect(share.shareVariant.rows.single.value, '3');
+      expect(
+        share.shareVariant.rows.any((r) => r.label.contains('Private')),
+        isFalse,
+      );
+    }
+  });
+  test('clinical card identifiers and glyph fields must match before show or share', () {
+    final coverage = {
+      'clinical_events': {'status': 'confirmed', 'events_on_record': 3},
+      'labs_insights': {'status': 'confirmed', 'reports_on_record': 2},
+      'logged_events_in_window': 3,
+      'visit_events_in_window': 1,
+    };
+    final wrongField = _cardJson(
+      cardId: 'labs_enhanced',
+      fieldId: 'g2',
+      extra: {
+        'shareBody': 'Count only',
+        'shareRows': [
+          {'label': 'Events', 'value': '3'},
+        ],
+      },
+    );
+    final unknownId = _cardJson(
+      cardId: 'unknown_clinical',
+      fieldId: 'g16',
+      extra: {
+        'shareBody': 'Count only',
+        'shareRows': [
+          {'label': 'Events', 'value': '3'},
+        ],
+      },
+    );
+    for (final raw in [wrongField, unknownId]) {
+      final card = WrappedCard.fromJson(raw);
+      expect(card.isShareable, isFalse);
+      expect(card.shareVariant.body, isEmpty);
+      expect(card.shareVariant.rows, isEmpty);
+    }
+    expect(
+      WrappedPayload.fromJson({
+        'cards': [wrongField, unknownId],
+        'clinicalCoverage': coverage,
+      }).cards,
+      isEmpty,
+    );
   });
 }

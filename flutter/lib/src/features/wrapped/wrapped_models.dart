@@ -72,6 +72,10 @@ const Map<String, WrappedField> kWrappedFields = {
   'g12': WrappedField('g12'),
   'g13': WrappedField('g13'),
   'g14': WrappedField('g14'),
+  'g15': WrappedField('g15'),
+  'g16': WrappedField('g16'),
+  'g17': WrappedField('g17'),
+  'g18': WrappedField('g18'),
 };
 
 /// Resolves a payload fieldId to its field; an unknown id falls
@@ -131,10 +135,13 @@ class WrappedCard {
 
   /// J-1.2: the cards whose share form DIFFERS from the in-app
   /// form — the regimen card (J-2 redacted form) and the five
-  /// mined cards (J-3 count-only form). For these, a populated
-  /// share variant is a hard precondition of sharing.
+  /// mined cards (J-3 count-only form), plus the clinical deck cards
+  /// (server-provided counts-only share rows may omit private details).
+  /// A populated share variant is a hard precondition of sharing.
   bool get requiresShareVariant =>
-      cardId == 'regimen' || cardId.startsWith('mined_');
+      cardId == 'regimen' ||
+      cardId.startsWith('mined_') ||
+      WrappedClinicalCoverage.isClinical(this);
 
   /// Both variant fields populated (J-1.2: "populated
   /// `shareBody` and `shareRows`" — either one missing or empty
@@ -150,27 +157,52 @@ class WrappedCard {
   /// in-app form. A missing variant is a server bug, not an app
   /// decision.
   bool get isShareable =>
-      shareable && (!requiresShareVariant || hasCompleteShareVariant);
+      shareable &&
+      WrappedClinicalCoverage.matchesField(this) &&
+      (!requiresShareVariant || hasCompleteShareVariant) &&
+      (!WrappedClinicalCoverage.isClinical(this) ||
+          (shareBody?.trim().isNotEmpty == true &&
+              shareRows?.every(
+                    (row) =>
+                        row.label.trim().isNotEmpty &&
+                        row.value.trim().isNotEmpty,
+                  ) ==
+                  true));
 
   /// The card as it renders on a SHARED image: share-variant fields
   /// substituted where the payload carries them, everything else
   /// identical. The app never edits the content itself (D-3).
-  WrappedCard get shareVariant => !hasShareVariant
-      ? this
-      : WrappedCard(
-          cardId: cardId,
-          streamId: streamId,
-          fieldId: fieldId,
-          kicker: kicker,
-          heroValue: heroValue,
-          heroUnit: heroUnit,
-          heroLabel: heroLabel,
-          body: shareBody ?? body,
-          rows: shareRows ?? rows,
-          forScale: forScale,
-          sourceLine: sourceLine,
-          shareable: shareable,
-        );
+  WrappedCard get shareVariant {
+    // Clinical cards have a separate privacy-approved face. Even a caller
+    // bypassing the share-button guard must never receive an in-app fallback.
+    if (WrappedClinicalCoverage.isClinical(this) && !isShareable) {
+      return WrappedCard(
+        cardId: cardId,
+        streamId: streamId,
+        fieldId: fieldId,
+        kicker: '',
+        heroValue: '',
+        heroLabel: '',
+        body: '',
+      );
+    }
+    return !hasShareVariant
+        ? this
+        : WrappedCard(
+            cardId: cardId,
+            streamId: streamId,
+            fieldId: fieldId,
+            kicker: kicker,
+            heroValue: heroValue,
+            heroUnit: heroUnit,
+            heroLabel: heroLabel,
+            body: shareBody ?? body,
+            rows: shareRows ?? rows,
+            forScale: forScale,
+            sourceLine: sourceLine,
+            shareable: shareable,
+          );
+  }
 
   factory WrappedCard.fromJson(Map<String, dynamic> json) {
     List<WrappedRow> parseRows(dynamic raw) {
@@ -210,6 +242,87 @@ class WrappedCard {
 }
 
 /// The full deck payload (§9): one user's Wrapped for one year.
+/// Counts-only coverage carried by the generated clinical deck, never
+/// inferred from local records or MCP preview totals.
+class WrappedClinicalCoverage {
+  final String? clinicalStatus;
+  final String? labsStatus;
+  final int? eventsOnRecord;
+  final int? reportsOnRecord;
+  final int? loggedEventsInWindow;
+  final int? visitEventsInWindow;
+  final String? firstEventDate;
+  final String? lastEventDate;
+  final String? firstLabDate;
+  final String? lastLabDate;
+
+  const WrappedClinicalCoverage({
+    this.clinicalStatus,
+    this.labsStatus,
+    this.eventsOnRecord,
+    this.reportsOnRecord,
+    this.loggedEventsInWindow,
+    this.visitEventsInWindow,
+    this.firstEventDate,
+    this.lastEventDate,
+    this.firstLabDate,
+    this.lastLabDate,
+  });
+
+  static WrappedClinicalCoverage? parse(Object? raw) {
+    if (raw is! Map) return null;
+    final events = raw['clinical_events'];
+    final labs = raw['labs_insights'];
+    int? count(Object? value) => value is int && value >= 0 ? value : null;
+    String? date(Object? value) =>
+        value is String && RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(value)
+        ? value
+        : null;
+    String? status(Object? value) =>
+        value == 'confirmed' || value == 'unavailable' ? value as String : null;
+    return WrappedClinicalCoverage(
+      clinicalStatus: events is Map ? status(events['status']) : null,
+      labsStatus: labs is Map ? status(labs['status']) : null,
+      eventsOnRecord: events is Map ? count(events['events_on_record']) : null,
+      reportsOnRecord: labs is Map ? count(labs['reports_on_record']) : null,
+      loggedEventsInWindow: count(raw['logged_events_in_window']),
+      visitEventsInWindow: count(raw['visit_events_in_window']),
+      firstEventDate: events is Map ? date(events['first_event_date']) : null,
+      lastEventDate: events is Map ? date(events['last_event_date']) : null,
+      firstLabDate: labs is Map ? date(labs['first_lab_date']) : null,
+      lastLabDate: labs is Map ? date(labs['last_lab_date']) : null,
+    );
+  }
+
+  static const clinicalCardFields = {
+    'labs_enhanced': 'g15',
+    'healthcare_visits': 'g16',
+    'imaging': 'g17',
+    'appointment_rhythm': 'g18',
+  };
+
+  static bool isClinical(WrappedCard card) =>
+      clinicalCardFields.containsKey(card.cardId) ||
+      clinicalCardFields.containsValue(card.fieldId);
+
+  static bool matchesField(WrappedCard card) =>
+      !isClinical(card) || clinicalCardFields[card.cardId] == card.fieldId;
+
+  bool permits(WrappedCard card) {
+    if (!matchesField(card)) return false;
+    final headline = int.tryParse(card.heroValue.replaceAll(',', ''));
+    if (headline == null || headline <= 0) return false;
+    if (card.cardId == 'labs_enhanced') {
+      return labsStatus == 'confirmed' && (reportsOnRecord ?? 0) > 0;
+    }
+    if (clinicalStatus != 'confirmed') return false;
+    if (card.cardId == 'healthcare_visits' && (visitEventsInWindow ?? 0) <= 0) {
+      return false;
+    }
+    return (loggedEventsInWindow ?? 0) > 0;
+  }
+}
+
 class WrappedPayload {
   final String userId;
   final int year;
@@ -219,6 +332,7 @@ class WrappedPayload {
   final String windowStart;
   final String windowEnd;
   final List<WrappedCard> cards;
+  final WrappedClinicalCoverage? clinicalCoverage;
 
   const WrappedPayload({
     required this.userId,
@@ -229,6 +343,7 @@ class WrappedPayload {
     required this.windowStart,
     required this.windowEnd,
     required this.cards,
+    this.clinicalCoverage,
   });
 
   static const closingPlaceholderRows = [
@@ -257,7 +372,9 @@ class WrappedPayload {
     final hours = RegExp(r'^(\d[\d,]*(?:\.\d+)?) hours across\b');
     final logs = faces['logs']?.heroValue ?? rowValue('framing', 'Log entries');
     final heart = faces['heart']?.heroValue;
-    final streak = days.firstMatch(rowValue('streaks', 'Best streak') ?? '')?.group(1);
+    final streak = days
+        .firstMatch(rowValue('streaks', 'Best streak') ?? '')
+        ?.group(1);
     final sleep = faces['sleep'];
     // The legacy sleep hero is in full days. Its ruled body opens with
     // the exact total hours, which avoids rounding up a tile from days.
@@ -275,11 +392,18 @@ class WrappedPayload {
   }
 
   factory WrappedPayload.fromJson(Map<String, dynamic> json) {
+    final coverage = WrappedClinicalCoverage.parse(json['clinicalCoverage']);
     final cardsRaw = json['cards'];
     final cards = <WrappedCard>[];
     if (cardsRaw is List) {
       for (final c in cardsRaw) {
-        if (c is Map<String, dynamic>) cards.add(WrappedCard.fromJson(c));
+        if (c is Map<String, dynamic>) {
+          final card = WrappedCard.fromJson(c);
+          if (!WrappedClinicalCoverage.isClinical(card) ||
+              coverage?.permits(card) == true) {
+            cards.add(card);
+          }
+        }
       }
     }
     int asInt(dynamic v, int fallback) {
@@ -297,6 +421,7 @@ class WrappedPayload {
       windowStart: json['windowStart']?.toString() ?? '',
       windowEnd: json['windowEnd']?.toString() ?? '',
       cards: cards,
+      clinicalCoverage: coverage,
     );
   }
 }
