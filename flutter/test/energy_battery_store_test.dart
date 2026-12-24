@@ -290,6 +290,7 @@ Future<HealthHistorySync> _buildCaptureSync({
   Map<String, List<HrSample>> samplesByDate = const {},
   Set<String> cachedHeartDays = const {},
   Set<String> unavailableHeartDays = const {},
+  Duration todayCacheLag = Duration.zero,
   int baselineDays = 10,
 }) async {
   final historyDisk = <String, String>{};
@@ -376,8 +377,10 @@ Future<HealthHistorySync> _buildCaptureSync({
     await seriesStore.writeDay(
       dateStr: date,
       samples: samplesByDate[date]!,
-      coveredThroughMs: nextMidnight.millisecondsSinceEpoch,
-      complete: true,
+      coveredThroughMs: date == historyDateStr(now)
+          ? now.subtract(todayCacheLag).millisecondsSinceEpoch
+          : nextMidnight.millisecondsSinceEpoch,
+      complete: date != historyDateStr(now),
       ownerEmail: _owner,
     );
   }
@@ -832,6 +835,46 @@ void main() {
     );
     expect(display.stackState.mode, BatteryStackMode.active);
     expect(display.stackState.remainingPercent, isNotNull);
+  });
+
+  test('calibrated Battery recovers usable current Heart cache despite provider failure', () async {
+    final clock = DateTime.now();
+    final now = DateTime(clock.year, clock.month, clock.day, 12);
+    final today = historyDateStr(now);
+    final yesterday = historyDateStr(DateTime(now.year, now.month, now.day - 1));
+    final battery = await _seedCalibratedStore(
+      disk: disk, initialB0: 40, setOnDate: today, recentEuSpent: 40,
+      yesterday: _summary(date: yesterday, euSpent: 40, remaining: 25,
+        crash: false, calibrationValid: true),
+    );
+    final samples = [
+      for (var i = 0; i <= 30; i += 5)
+        HrSample(timeMs: DateTime(now.year, now.month, now.day, 8, i)
+          .millisecondsSinceEpoch, bpm: 90),
+    ];
+    Future<HealthHistorySync> build(Duration lag) => _buildCaptureSync(
+      batteryStore: battery, now: now,
+      todayBiometrics: DailyBiometrics(date: today, restingHrBpm: 62,
+        sleepMinutes: 480, hrvRmssdMs: 50),
+      samplesByDate: {today: samples}, cachedHeartDays: {today},
+      unavailableHeartDays: {today}, baselineDays: 18, todayCacheLag: lag,
+    );
+    final incomplete = await build(const Duration(hours: 3));
+    await incomplete.captureInBackground();
+    expect(battery.peekDay(today), isNull,
+        reason: 'An older contiguous prefix cannot masquerade as current.');
+    final recovered = await build(const Duration(minutes: 1));
+    await recovered.captureInBackground();
+    final summary = battery.peekDay(today);
+    expect(summary, isNotNull);
+    expect(summary!.zoneMinutesRest + summary.zoneMinutesSteady +
+        summary.zoneMinutesHigh + summary.zoneMinutesPeak, greaterThan(0));
+    expect(summary.computedAtMs, now.subtract(const Duration(minutes: 1))
+        .millisecondsSinceEpoch);
+    final display = resolveTodayBattery(store: battery, today: today,
+      scoreInputs: (scoreValue: summary.scoreValue, legsPresent: summary.legsPresent,
+        rhrBaseline: summary.rhrBaselineUsed, rhrAboveBaseline: false), now: now);
+    expect(display.stackState.mode, BatteryStackMode.active);
   });
 
   test(

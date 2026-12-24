@@ -934,6 +934,10 @@ class EnergyBatteryStore {
     }),
   );
 
+  /// Adopt a background isolate's committed state without persisting anything.
+  Future<void> adoptCommitted(EnergyBatteryStoreStamp stamp) =>
+      _mutate(stamp, () => false);
+
   /// Seeds aggregate-derived summaries for past dates that have neither a
   /// persisted/live summary nor stored sample pairs. Idempotent: never
   /// duplicates an existing summary or downgrades a walked summary.

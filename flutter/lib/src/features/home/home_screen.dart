@@ -517,6 +517,7 @@ class _HomeScreenState extends State<HomeScreen>
   bool _todayScoreProvisional = false;
 
   BatteryResolvedToday? _batteryToday;
+  VoidCallback? _refreshOpenBatteryDetail;
   Timer? _batteryRetryTimer;
   bool _batteryRetryInProgress = false;
   bool _batteryRetryPermissionBlocked = false;

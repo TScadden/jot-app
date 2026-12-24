@@ -822,7 +822,7 @@ String homeBatteryDetail(BatteryStackState? s) {
     BatteryStackMode.learning =>
       s.historyStatus ?? 'Learning · Day ${(s.validDays ?? 0) + 1}',
     BatteryStackMode.preStart => 'Starts with your day',
-    BatteryStackMode.noData => 'No data yet',
+    BatteryStackMode.noData => s.historyStatus ?? 'No data yet',
   };
 }
 
