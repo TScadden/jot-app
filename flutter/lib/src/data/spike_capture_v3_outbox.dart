@@ -222,22 +222,3 @@ class SpikeCaptureV3Outbox {
   }
 }
 
-/// Legacy spike fields must not rewrite a day already known to have an
-/// observed atomic server floor. Other daily metrics stay exactly as before.
-List<Map<String,dynamic>> stripAcknowledgedLegacySpikes(
-    List<Map<String,dynamic>> rows,Set<String> verifiedDates) {
-  if(verifiedDates.isEmpty) return rows;
-  const fields={'spikeCount','maxHrBpm','maxHrAtMs','maxHrAt','minutesOver100',
-    'minutesOver120','spikeEvents','spikeHighMs'};
-  final result=<Map<String,dynamic>>[];
-  for(final row in rows) {
-    if(!verifiedDates.contains(row['date'])) {
-      result.add(row);
-      continue;
-    }
-    final next={...row}..removeWhere((key,value)=>fields.contains(key));
-    // Avoid all-null input-only rows on legacy servers.
-    if(next.entries.any((entry)=>entry.key!='date' && entry.value!=null)) result.add(next);
-  }
-  return result;
-}
