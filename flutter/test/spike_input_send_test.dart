@@ -1,6 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:tabs_lab/src/data/patterns_cache_session.dart';
+import 'package:tabs_lab/src/data/session_store.dart';
+import 'package:tabs_lab/src/data/spike_capture_v3_sync.dart';
+import 'package:tabs_lab/src/data/spike_capture_v3_outbox.dart';
 import 'package:tabs_lab/src/data/daily_biometrics_sync.dart';
 import 'package:tabs_lab/src/data/daily_score_background.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
@@ -61,6 +66,46 @@ HcReadOutcome<List<HrSample>> _cleanDay(List<HrSample> samples) =>
     );
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  test('actual today sync queues verified zero from examined data but not partial read', () async {
+    const owner='capture-hook@example.invalid';
+    PatternsCacheSession.debugInProcessLocks=true;
+    PatternsCacheSession.debugResetInProcessLocks();
+    FlutterSecureStorage.setMockInitialValues({});
+    addTearDown(() {
+      FlutterSecureStorage.setMockInitialValues({});
+      PatternsCacheSession.debugResetInProcessLocks();
+      PatternsCacheSession.debugInProcessLocks=false;
+    });
+    await SessionStore().saveSession(token:'synthetic',refreshToken:'synthetic',email:owner);
+    final epoch=(await PatternsCacheSession.capture())!;
+    final store=_memStore();
+    await store.warmFromDisk(currentEmail:owner);
+    final now=DateTime(2026,11,20,12);
+    final box=SpikeCaptureV3Outbox();
+    final sidecar=SpikeCaptureV3Sync.withDeps(outbox:box,enabled:true,
+      zoneReader:() async=>'UTC',clock:()=>now,
+      post:(b,e) async => (acks:null,capability:false));
+    final biometrics=DailyBiometricsSync.withDeps(store:store,
+      rowPoster:(rows) async=>true,fetcher:() async=>const [],
+      ownerProvider:() async=>owner,v3:sidecar);
+    final end=DateTime(2026,11,21).millisecondsSinceEpoch;
+    final hc=_DayHc({_day:HcReadOutcome(value:[_s(0,90),_s(1,92)],
+      windowsTotal:12,windowsLanded:11,windowsMissing:1,coveredThroughMs:end)});
+    final sync=HealthHistorySync.withDeps(hc:hc,store:store,now:()=>now,
+      biometricsSync:biometrics);
+    expect(await sync.sendTodaySpikeInput(),isFalse);
+    expect(await box.pending(epoch,nowMs:now.millisecondsSinceEpoch),isNull);
+    hc.days[_day]=HcReadOutcome(value:[_s(0,90),_s(1,92)],
+      windowsTotal:12,windowsLanded:12,windowsMissing:0,coveredThroughMs:end);
+    expect(await sync.sendTodaySpikeInput(),isFalse); // legacy omits no-high raw input
+    final queued=(await box.pending(epoch,nowMs:now.millisecondsSinceEpoch))!;
+    expect(queued.captures.single.spikeCount,0);
+    expect(queued.captures.single.coverageMinutes,1);
+    expect(queued.captures.single.toWire()['dailyPeakBpm'],92);
+    expect(hc.reads,[_day,_day]);
+  });
+
   group('T2 — extraction + payload absence semantics', () {
     test('no-data day: extraction is absent and the payload OMITS the '
         'key (not null, not [])', () {
