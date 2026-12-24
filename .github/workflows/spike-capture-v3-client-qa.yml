@@ -1,0 +1,38 @@
+name: Spike capture v3 client QA
+on:
+  push:
+    branches: [rusty/spike-capture-v3-client-qa2]
+permissions:
+  contents: read
+jobs:
+  qa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      TZ: UTC
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Analyze
+        run: flutter analyze
+      - name: Focused synthetic tests
+        run: flutter test test/spike_capture_v3_test.dart test/spike_capture_v3_outbox_test.dart test/spike_input_send_test.dart test/hr_spike_summary_test.dart test/biometrics_post_outcome_test.dart test/heart_today_salvage_test.dart
+      - name: DST focused
+        env:
+          TZ: America/Denver
+        run: flutter test test/spike_capture_v3_test.dart
+      - name: Full baseline
+        run: |
+          set +e
+          flutter test --machine > test-machine.json
+          export TEST_EXIT_CODE=$?
+          set -e
+          python3 ../.github/scripts/baseline_gate.py test-machine.json
