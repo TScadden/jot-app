@@ -47,7 +47,8 @@ class SpikeCaptureV3Sync {
     required this.outbox,required SpikeCaptureV3Post post,
     required this.enabled,Future<String?> Function()? zoneReader,
     DateTime Function()? clock,
-  }): _post=post,_zoneReader=zoneReader??_deviceZone,_clock=clock??DateTime.now;
+  }): // ignore: prefer_initializing_formals
+      _post=post,_zoneReader=zoneReader??_deviceZone,_clock=clock??DateTime.now;
 
   static Future<String?> _deviceZone() async {
     try {
@@ -98,7 +99,7 @@ class SpikeCaptureV3Sync {
       // association. DST inside that unchanged IANA location is fine.
       if(await _zoneReader()!=observation.day.tzId ||
           !observation.day.matchesDeviceLocalBounds(observation.civilDay) ||
-          await PatternsCacheSession.capture()!=observation.epoch) return false;
+          await PatternsCacheSession.capture()!=observation.epoch) { return false; }
       final candidate=deriveSpikeCaptureV3(
         day:observation.day,
         evidence:SpikeCaptureReadEvidence(
@@ -152,7 +153,7 @@ class SpikeCaptureV3Sync {
         return <String>{};
       }
       if(!await outbox.acknowledge(epoch,batch,acks) ||
-          await PatternsCacheSession.capture()!=epoch) return <String>{};
+          await PatternsCacheSession.capture()!=epoch) { return <String>{}; }
       return {for(final ack in acks.values)if(ack.landed && ack.floor.coverageMinutes>0)ack.date};
     } catch (_) {
       await outbox.delay(epoch,_clock().add(const Duration(minutes:2)).millisecondsSinceEpoch);
