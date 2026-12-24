@@ -108,7 +108,7 @@ class DailyBiometricsSync {
   final SpikeCaptureV3Sync? _v3Override;
   late final SpikeCaptureV3Sync? _v3 = _v3Override ??
       (_backend != null && spikeCaptureV3Enabled
-          ? SpikeCaptureV3Sync(backend:_backend!) : null);
+          ? SpikeCaptureV3Sync(backend:_backend) : null);
   Future<bool> Function(List<DailyBiometrics> days)? _poster;
   Future<bool> Function(List<Map<String, dynamic>> rows)? _rowPoster;
   final Future<DailyBiometricsPostOutcome> Function(
@@ -147,7 +147,7 @@ class DailyBiometricsSync {
       DateTime day, HealthHistoryStoreStamp stamp) async {
     final v3=_v3;
     if(v3==null || !store.stampIsCurrent(stamp) || stamp.email==null ||
-        store.warmLoadedUnownedData) return null;
+        store.warmLoadedUnownedData) { return null; }
     final owner=_normalizeEmail(await _sessionEmail());
     if (owner!=stamp.email || !store.stampIsCurrent(stamp)) return null;
     return v3.begin(day:day,owner:owner);
@@ -163,7 +163,7 @@ class DailyBiometricsSync {
     if(v3==null || observation==null || !store.stampIsCurrent(stamp) ||
         stamp.email==null || observation.epoch.owner!=stamp.email ||
         _normalizeEmail(await _sessionEmail())!=stamp.email ||
-        !store.stampIsCurrent(stamp)) return;
+        !store.stampIsCurrent(stamp)) { return; }
     final queued=await v3.record(observation:observation,outcome:outcome,finishedAtMs:finishedAtMs);
     if(queued && store.stampIsCurrent(stamp) &&
         observation.day.date==DateTime.now().toIso8601String().substring(0,10)) {
@@ -180,7 +180,7 @@ class DailyBiometricsSync {
       final stamp=store.ownerStamp;
       final owner=_normalizeEmail(await _sessionEmail());
       if(owner==null || stamp.email!=owner || store.warmLoadedUnownedData ||
-          !store.stampIsCurrent(stamp)) return;
+          !store.stampIsCurrent(stamp)) { return; }
       final dates=await v3.flush(owner);
       if (!store.stampIsCurrent(stamp) || _normalizeEmail(await _sessionEmail())!=owner) return;
       final today=DateTime.now().toIso8601String().substring(0,10);
