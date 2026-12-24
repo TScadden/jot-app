@@ -266,17 +266,36 @@ class _WithingsReadingsScreenState extends State<WithingsReadingsScreen>
             : '${result.readings.length} readings from Withings',
       };
 
-  String _format(WithingsReading reading, WithingsMetric metric) {
-    String number(double value) {
-      if (value == value.truncateToDouble()) return value.toStringAsFixed(0);
-      return value.toStringAsFixed(2);
-    }
+  // Keep canonical HC SI values intact; follow existing Tabs profile and
+  // Key Metrics display convention (lb, ft/in) without inventing a setting.
+  double _displayValue(double value, WithingsMetric metric) => switch (metric) {
+    WithingsMetric.weight || WithingsMetric.boneMass || WithingsMetric.leanBodyMass =>
+      value / 0.45359237,
+    WithingsMetric.height => value / 2.54,
+    _ => value,
+  };
 
+  String _displayUnit(WithingsMetric metric) => switch (metric) {
+    WithingsMetric.weight || WithingsMetric.boneMass || WithingsMetric.leanBodyMass => 'lb',
+    WithingsMetric.height => 'in',
+    _ => metric.unit,
+  };
+
+  String _number(double value) => value == value.truncateToDouble()
+      ? value.toStringAsFixed(0) : value.toStringAsFixed(2);
+
+  String _format(WithingsReading reading, WithingsMetric metric) {
+    final value = _displayValue(reading.value, metric);
     final second = reading.second;
     if (second != null) {
-      return '${number(reading.value)}/${number(second)} ${metric.unit}';
+      return '${_number(value)}/${_number(second)} ${_displayUnit(metric)}';
     }
-    return '${number(reading.value)} ${metric.unit}';
+    if (metric == WithingsMetric.height) {
+      final rounded = double.parse(value.toStringAsFixed(2));
+      final feet = (rounded / 12).floor();
+      return '$feet ft ${_number(rounded - feet * 12)} in';
+    }
+    return '${_number(value)} ${_displayUnit(metric)}';
   }
 
   String _readingDate(WithingsReading reading) {
@@ -536,8 +555,8 @@ class _WithingsReadingsScreenState extends State<WithingsReadingsScreen>
                   if (result.readings.length > 1 && _metric != WithingsMetric.bloodPressure &&
                       result.readings.first.timeMs != result.readings.last.timeMs)
                     Text('Change, oldest to latest: '
-                        '${(result.readings.first.value - result.readings.last.value).toStringAsFixed(2)} '
-                        '${_metric.unit}'),
+                        '${_displayValue(result.readings.first.value - result.readings.last.value, _metric).toStringAsFixed(2)} '
+                        '${_displayUnit(_metric)}'),
                 ]),
               ),
             ),
@@ -551,7 +570,7 @@ class _WithingsReadingsScreenState extends State<WithingsReadingsScreen>
                     Text('Each dot is a recorded measurement. No estimated points.', style: text.bodySmall),
                     if (_metric == WithingsMetric.bloodPressure)
                       Text('Purple: systolic · secondary color: diastolic', style: text.bodySmall),
-                    Text('Units: ${_metric.unit}', style: text.bodySmall),
+                    Text('Units: ${_displayUnit(_metric)}', style: text.bodySmall),
                     const SizedBox(height: 12),
                     Semantics(
                       label: 'Chart of ${result.readings.length} recorded observations, see reading history for exact values.',
@@ -563,8 +582,8 @@ class _WithingsReadingsScreenState extends State<WithingsReadingsScreen>
                             child: Column(mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               crossAxisAlignment: CrossAxisAlignment.end,
                               children: [
-                                Text(chartMax?.toStringAsFixed(2) ?? '', style: text.bodySmall),
-                                Text(chartMin?.toStringAsFixed(2) ?? '', style: text.bodySmall),
+                                Text(chartMax == null ? '' : _displayValue(chartMax, _metric).toStringAsFixed(2), style: text.bodySmall),
+                                Text(chartMin == null ? '' : _displayValue(chartMin, _metric).toStringAsFixed(2), style: text.bodySmall),
                               ]),
                           ),
                           Expanded(child: CustomPaint(painter: _ObservedPoints(
