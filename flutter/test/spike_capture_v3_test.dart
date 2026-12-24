@@ -129,6 +129,43 @@ void main() {
     expect(ints(c,'hourlyCoverageMinutes')[2],1);
   });
 
+  test('Santiago midnight gap starts at first real hour, not preceding local date', () {
+    final d=zone('2026-09-06','America/Santiago');
+    expect(d.startMs,utc(2026,9,6,4,0));
+    expect(d.endMs,utc(2026,9,7,3,0));
+    expect((d.endMs-d.startMs)~/60000,1380);
+    expect(d.hourAt(d.startMs),1);
+    expect(d.completedHourCapacity(d.endMs)[0],0);
+    expect(deriveSpikeCaptureV3(day:d,evidence:clean(d),
+      samples:[at(utc(2026,9,6,3,15),110),at(d.startMs,70)],
+      finishedAtMs:d.endMs),isNull);
+    final c=capture(d,[at(d.startMs,120),at(d.startMs+60000,70)]);
+    expect(ints(c,'hourlyEventCounts')[1],1);
+    expect(d.matchesDeviceLocalBounds(DateTime(2026,9,6)),isFalse);
+  });
+
+  test('Havana repeated midnight chooses first instant and both passes', () {
+    final d=zone('2026-11-01','America/Havana');
+    expect(d.startMs,utc(2026,11,1,4,0));
+    expect(d.endMs,utc(2026,11,2,5,0));
+    expect(d.completedHourCapacity(d.endMs)[0],120);
+    final c=capture(d,[
+      at(utc(2026,11,1,4,10),120),at(utc(2026,11,1,4,11),70),
+      at(utc(2026,11,1,5,10),130),at(utc(2026,11,1,5,11),70),
+    ]);
+    expect(ints(c,'hourlyEventCounts')[0],2);
+    expect(ints(c,'hourlyCoverageMinutes')[0],3);
+  });
+
+  test('Apia skipped date refused; adjacent actual date ends at date-line jump', () {
+    expect(SpikeCaptureZoneDay.parse('2011-12-30','Pacific/Apia'),isNull);
+    final before=zone('2011-12-29','Pacific/Apia');
+    expect(before.startMs,utc(2011,12,29,10,0));
+    expect(before.endMs,utc(2011,12,30,10,0));
+    expect((before.endMs-before.startMs)~/60000,1440);
+    expect(zone('2011-12-31','Pacific/Apia').startMs,before.endMs);
+  });
+
   test('strict normalized payload validation and ack semantics', () {
     final d=zone('2026-12-20');
     final t=d.startMs+3600000;
