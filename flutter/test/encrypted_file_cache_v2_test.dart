@@ -370,6 +370,7 @@ void main() {
         delete: cache.delete,
         fenceFor: cache.fenceFor,
         writeFenced: cache.writeFenced,
+        snapshotFor: cache.readSnapshot,
       );
       store.debugReset();
       return store;

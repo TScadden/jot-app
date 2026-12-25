@@ -82,15 +82,50 @@ class HomeDataCache {
   Future<void> Function(String key) _delete =
       (key) => EncryptedFileCache.instance.delete(key);
 
+  /// Generation fencing over the disk blob, mirroring
+  /// HealthHistoryStore (Dec 25, 2026 hotfix): warm takes the
+  /// payload and its fence from ONE cache snapshot, persist
+  /// commits through the fenced write with that fence, so a
+  /// persist built from pre-wipe state in another engine (or
+  /// this one) is refused after a logout/account-switch delete
+  /// instead of resurrecting the wiped blob. Injected test
+  /// stores have no fence concept: debugSetStore nulls the seams
+  /// and persist uses the plain write exactly as before.
+  Future<({String? value, CacheFence fence})?> Function(String key)?
+      _snapshotFor =
+      (key) => EncryptedFileCache.instance.readSnapshot(key);
+  Future<CacheFence?> Function(String key, String value, CacheFence fence)?
+      _writeFenced = (key, value, fence) =>
+          EncryptedFileCache.instance.writeFenced(key, value, fence);
+  CacheFence _diskFence = const CacheFence.absent();
+
+  /// Re-snapshots the disk fence after THIS cache's own delete,
+  /// so its next persist carries the post-delete fence instead of
+  /// being refused as a stranger's stale write.
+  Future<void> _refreshFenceAfterDelete() async {
+    final s = _snapshotFor;
+    if (s == null) return;
+    try {
+      final snap = await s(storageKey);
+      if (snap != null) _diskFence = snap.fence;
+    } catch (_) {}
+  }
+
   @visibleForTesting
   void debugSetStore({
     required Future<String?> Function(String key) read,
     required Future<void> Function(String key, String value) write,
     Future<void> Function(String key)? delete,
+    Future<({String? value, CacheFence fence})?> Function(String key)?
+        snapshotFor,
+    Future<CacheFence?> Function(String key, String value, CacheFence fence)?
+        writeFenced,
   }) {
     _read = read;
     _write = write;
     if (delete != null) _delete = delete;
+    _snapshotFor = snapshotFor;
+    _writeFenced = writeFenced;
   }
 
   @visibleForTesting
@@ -113,6 +148,7 @@ class HomeDataCache {
     _ownerEmail = null;
     _expectedOwnerEmail = null;
     _warmed = false;
+    _diskFence = const CacheFence.absent();
   }
 
   /// The session account an owner-bound warm has been ATTEMPTED for
@@ -283,6 +319,7 @@ class HomeDataCache {
     try {
       await _delete(storageKey);
     } catch (_) {}
+    await _refreshFenceAfterDelete();
     // Round 50 — every cache clear is also a widget clear: logout,
     // account delete, session expiry, and owner-mismatch all funnel
     // through here, and the home-screen widget must never keep a
@@ -436,8 +473,24 @@ class HomeDataCache {
       // section (reset+delete): do not resurrect a write over it.
       if (!_hasLoaded) return;
     }
+    var landed = false;
     try {
-      await _write(storageKey, jsonEncode(_toJson()));
+      final payload = jsonEncode(_toJson());
+      final wf = _writeFenced;
+      if (wf != null) {
+        final committed = await wf(storageKey, payload, _diskFence);
+        if (committed != null) {
+          _diskFence = committed;
+          landed = true;
+        }
+        // Refused: the disk blob moved (another engine committed,
+        // or a wipe deleted it) since our snapshot. The disk
+        // truth stands; this stale snapshot does not land and is
+        // not pushed to the widget either.
+      } else {
+        await _write(storageKey, payload);
+        landed = true;
+      }
     } catch (_) {
       // Memory cache stays; disk just won't have this refresh.
     }
@@ -449,8 +502,11 @@ class HomeDataCache {
     // session (Home mounts post-login only), so the payload is
     // signed-in; the signed-out widget state is owned exclusively
     // by clear(). Fire-and-forget; WidgetSync never throws and
-    // never blocks Home.
-    if (publishWidget) unawaited(WidgetSync.pushSnapshot(snapshot, signedIn: true));
+    // never blocks Home. The push follows the write: a persist the
+    // fence refused pushes nothing.
+    if (publishWidget && landed) {
+      unawaited(WidgetSync.pushSnapshot(snapshot, signedIn: true));
+    }
   }
 
   /// Cold-start warm: reads the disk blob into memory, applying the
@@ -486,10 +542,26 @@ class HomeDataCache {
     // partial apply. The next warm (or [persist]'s ensure-warm)
     // retries the read.
     String? raw;
-    try {
-      raw = await _read(storageKey);
-    } catch (_) {
-      return;
+    final snapshotFor = _snapshotFor;
+    if (snapshotFor != null) {
+      // Payload + fence from ONE snapshot. A null snapshot (the
+      // disk state could not be determined) is a READ failure in
+      // the C-02b sense below: the warm does not complete.
+      ({String? value, CacheFence fence})? snap;
+      try {
+        snap = await snapshotFor(storageKey);
+      } catch (_) {
+        snap = null;
+      }
+      if (snap == null) return;
+      raw = snap.value;
+      _diskFence = snap.fence;
+    } else {
+      try {
+        raw = await _read(storageKey);
+      } catch (_) {
+        return;
+      }
     }
     if (raw == null || raw.isEmpty) {
       // Missing blob: a completed warm over an empty disk.
@@ -515,6 +587,7 @@ class HomeDataCache {
         try {
           await _delete(storageKey);
         } catch (_) {}
+        await _refreshFenceAfterDelete();
         // Round 52 — this mismatch path bypasses clear() (it resets
         // memory inline), so it must clear the widget explicitly:
         // otherwise a dropped previous-account blob leaves that
