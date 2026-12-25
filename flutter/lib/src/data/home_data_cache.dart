@@ -101,13 +101,18 @@ class HomeDataCache {
 
   /// Re-snapshots the disk fence after THIS cache's own delete,
   /// so its next persist carries the post-delete fence instead of
-  /// being refused as a stranger's stale write.
+  /// being refused as a stranger's stale write. The fence is
+  /// adopted ONLY when the snapshot shows the post-delete state
+  /// (no value): if another engine committed after our delete,
+  /// that commit's fence is NOT adopted — the stale fence stays,
+  /// and the next persist is refused until a warm validates the
+  /// new state.
   Future<void> _refreshFenceAfterDelete() async {
     final s = _snapshotFor;
     if (s == null) return;
     try {
       final snap = await s(storageKey);
-      if (snap != null) _diskFence = snap.fence;
+      if (snap != null && snap.value == null) _diskFence = snap.fence;
     } catch (_) {}
   }
 

@@ -63,13 +63,19 @@ class HeartDataCache {
 
   /// Re-snapshots the disk fence after THIS cache's own delete,
   /// so its next persist carries the post-delete fence instead of
-  /// being refused as a stranger's stale write.
+  /// being refused as a stranger's stale write. The fence is
+  /// adopted ONLY when the snapshot shows the post-delete state
+  /// (no value): if another engine committed after our delete,
+  /// that commit's fence is NOT adopted — adopting it would hand
+  /// this session a foreign fence, so the fence stays
+  /// unestablished and the next persist refuses until a warm
+  /// validates the new state.
   Future<void> _refreshFenceAfterDelete() async {
     final s = _snapshotFor;
     if (s == null) return;
     try {
       final snap = await s(storageKey);
-      if (snap != null) {
+      if (snap != null && snap.value == null) {
         _diskFence = snap.fence;
         _fenceEstablished = true;
       }
@@ -336,18 +342,17 @@ class HeartDataCache {
       final wf = _writeFenced;
       if (wf != null) {
         if (!_fenceEstablished) {
-          // No warm happened in this instance (defensive path —
-          // the Heart screen warms on mount): establish the fence
-          // from a snapshot now. The payload was built from live
-          // loads in this session, never from a stale disk read,
-          // so committing against the current fence is right.
-          final s = _snapshotFor;
-          if (s != null) {
-            final snap = await s(storageKey);
-            if (snap == null) return;
-            _diskFence = snap.fence;
-            _fenceEstablished = true;
-          }
+          // No owner-validated snapshot fence exists for this
+          // payload: no warm validated a blob for the bound
+          // session, and no commit of ours has landed. Querying
+          // the CURRENT fence now — after the payload was built —
+          // could hand this session's stale payload a fence the
+          // NEXT owner just created (their logout wipe or first
+          // commit landing in between), and the write would land
+          // over their state. Refuse instead: the persist is
+          // dropped, and the next warm establishes a validated
+          // fence for the then-current session.
+          return;
         }
         final committed = await wf(storageKey, payload, _diskFence);
         if (committed == null) {
