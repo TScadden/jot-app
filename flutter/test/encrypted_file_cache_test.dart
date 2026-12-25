@@ -63,7 +63,7 @@ void main() {
       sb.write(unit);
     }
     final out = sb.toString();
-    return out.substring(0, bytes - 1) + ']';
+    return '${out.substring(0, bytes - 1)}]';
   }
 
   group('round trips', () {

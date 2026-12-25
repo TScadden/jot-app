@@ -177,13 +177,14 @@ class EncryptedFileCache {
   static final EncryptedFileCache instance = EncryptedFileCache._();
 
   EncryptedFileCache._()
-      : _legacyRead = ((key) => const FlutterSecureStorage().read(key: key)),
-        _legacyWrite = ((key, value) =>
-            const FlutterSecureStorage().write(key: key, value: value)),
-        _legacyDelete =
-            ((key) => const FlutterSecureStorage().delete(key: key)),
-        _directoryProvider = _defaultDirectory,
-        maxValueBytesLimit = maxValueBytes;
+      : this._deps(
+          (key) => const FlutterSecureStorage().read(key: key),
+          (key, value) =>
+              const FlutterSecureStorage().write(key: key, value: value),
+          (key) => const FlutterSecureStorage().delete(key: key),
+          _defaultDirectory,
+          maxValueBytes,
+        );
 
   /// Test seam: in-memory legacy store + a temp directory. Two
   /// forTesting instances that share one legacy backing map and one
@@ -195,11 +196,16 @@ class EncryptedFileCache {
     required Future<void> Function(String key) legacyDelete,
     required Future<Directory> Function() directoryProvider,
     int maxValueBytesOverride = maxValueBytes,
-  })  : _legacyRead = legacyRead,
-        _legacyWrite = legacyWrite,
-        _legacyDelete = legacyDelete,
-        _directoryProvider = directoryProvider,
-        maxValueBytesLimit = maxValueBytesOverride;
+  }) : this._deps(legacyRead, legacyWrite, legacyDelete, directoryProvider,
+            maxValueBytesOverride);
+
+  EncryptedFileCache._deps(
+    this._legacyRead,
+    this._legacyWrite,
+    this._legacyDelete,
+    this._directoryProvider,
+    this.maxValueBytesLimit,
+  );
 
   final Future<String?> Function(String key) _legacyRead;
   final Future<void> Function(String key, String value) _legacyWrite;
