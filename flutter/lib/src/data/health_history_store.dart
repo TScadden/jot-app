@@ -891,15 +891,49 @@ class HealthHistoryStore {
   Future<void> Function(String key) _delete =
       (key) => EncryptedFileCache.instance.delete(key);
 
+  /// Generation fence over the disk blob (Dec 25, 2026 hotfix v2):
+  /// the fence of the blob this isolate last READ from disk,
+  /// refreshed on every warm/adoption read and after every
+  /// committed save. save() writes through [_writeFenced] with
+  /// this fence, so if another engine (a background capture
+  /// worker) committed — or a logout wipe deleted — the blob
+  /// since our read, our save is refused instead of overwriting
+  /// newer data or resurrecting the wipe, and the store adopts
+  /// the disk truth. Injected test stores have no fence concept:
+  /// debugSetStore nulls both seams and save() uses the plain
+  /// write exactly as before.
+  Future<CacheFence> Function(String key)? _fenceFor =
+      (key) => EncryptedFileCache.instance.fenceFor(key);
+  Future<CacheFence?> Function(String key, String value, CacheFence fence)?
+      _writeFenced = (key, value, fence) =>
+          EncryptedFileCache.instance.writeFenced(key, value, fence);
+  CacheFence _diskFence = const CacheFence.absent();
+
+  Future<void> _refreshDiskFence() async {
+    final f = _fenceFor;
+    if (f == null) return;
+    try {
+      _diskFence = await f(storageKey);
+    } catch (_) {}
+  }
+
   @visibleForTesting
   void debugSetStore({
     required Future<String?> Function(String key) read,
     required Future<void> Function(String key, String value) write,
     Future<void> Function(String key)? delete,
+    Future<CacheFence> Function(String key)? fenceFor,
+    Future<CacheFence?> Function(String key, String value, CacheFence fence)?
+        writeFenced,
   }) {
     _read = read;
     _write = write;
     if (delete != null) _delete = delete;
+    // Fence seams follow the storage seam: a test that wires a
+    // real cache in also wires its fence API; a test that injects
+    // plain functions gets the historical unfenced behavior.
+    _fenceFor = fenceFor;
+    _writeFenced = writeFenced;
   }
 
   @visibleForTesting
@@ -922,6 +956,7 @@ class HealthHistoryStore {
     _spikeWalkTimeoutCount = 0;
     _warmed = false;
     _warmLoadedUnownedData = false;
+    _diskFence = const CacheFence.absent();
   }
 
   final Map<String, DailyBiometrics> _days = {};
@@ -1347,6 +1382,12 @@ class HealthHistoryStore {
       _chainDisk(() => _delete(_captureCompletionKey)),
       _chainDisk(() => _delete(storageKey)),
     ]);
+    // The wipe moved the disk fence (a delete bumps the cache's
+    // generation floor): re-snapshot it, so this isolate's next
+    // save — which legitimately follows its own wipe — carries
+    // the post-delete fence instead of a stale absent one and is
+    // not refused as a stranger's stale write.
+    await _refreshDiskFence();
   }
 
   // ── Warm / persist ─────────────────────────────────────────────
@@ -1415,6 +1456,7 @@ class HealthHistoryStore {
       // older history. Leave everything untouched and unwarmed.
       return;
     }
+    await _refreshDiskFence();
     // The effective expected owner is resolved NOW, at
     // decision time: a requirement set while this warm was
     // in flight (a restore claim, a bind) governs adoption.
@@ -1640,6 +1682,7 @@ class HealthHistoryStore {
       return HistoryDiskAdoption.rejected;
     }
     if (raw == null || raw.isEmpty) return HistoryDiskAdoption.rejected;
+    await _refreshDiskFence();
     // Decode and FULLY validate before any mutation: one
     // invalid row, a non-map days body, a non-numeric
     // capture stamp or invalid score metadata poisons the
@@ -1922,7 +1965,23 @@ class HealthHistoryStore {
             ? _encodeHistorySnapshot(snapshot)
             : await compute(_encodeHistorySnapshot, snapshot,
                 debugLabel: 'encode-health-history');
-        await _write(storageKey, payload);
+        final wf = _writeFenced;
+        if (wf != null) {
+          final committed = await wf(storageKey, payload, _diskFence);
+          if (committed == null) {
+            // Fenced out: the disk blob moved under this isolate
+            // (another engine committed, or a wipe deleted it)
+            // since our last read. Adopt the disk truth and drop
+            // this stale snapshot — overwriting would destroy the
+            // newer commit or resurrect the wipe. `written` stays
+            // false, so the caller knows the persist did not land.
+            await refreshFromDiskIfChanged();
+            return;
+          }
+          _diskFence = committed;
+        } else {
+          await _write(storageKey, payload);
+        }
         written = true;
       });
       return written;
