@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:tabs_lab/src/data/daily_biometrics_sync.dart';
+import 'package:tabs_lab/src/data/encrypted_file_cache.dart';
 import 'package:tabs_lab/src/data/daily_score_background.dart';
 import 'package:tabs_lab/src/data/hc_coverage_store.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
@@ -897,13 +898,16 @@ void main() {
             posted.add(rows.map((row) => row['restingHrBpm']).toList());
             if (replacement != null) {
               // Replace exactly one field after the old rows reached HTTP.
-              final raw = (await storage.read(key: completionKey))!;
+              // The completion record lives in the encrypted file
+              // cache since the Dec 25, 2026 hotfix (in tests, its
+              // in-memory record map), so the behind-the-store's-back
+              // tamper goes through that backend, not secure storage.
+              final raw = (await EncryptedFileCache.instance
+                  .read(completionKey))!;
               final completion = jsonDecode(raw) as Map<String, dynamic>;
               completion[replacement.key] = replacement.value;
-              await storage.write(
-                key: completionKey,
-                value: jsonEncode(completion),
-              );
+              await EncryptedFileCache.instance
+                  .write(completionKey, jsonEncode(completion));
             }
             return http.Response('{"synced":1}', 200);
           };
