@@ -910,6 +910,28 @@ class EncryptedFileCache {
     // outright — never a permissive zero (see _readGenFloorStrict).
     final floor = await _readGenFloorStrict(dir, key);
     if (floor == null) return null;
+    // Marker/floor consistency, fail-closed — the same rule
+    // _diskState applies to snapshots, enforced here for
+    // mutations: a marker with no durable floor beneath it is a
+    // SPLIT tombstone (a delete wrote its marker first and its
+    // floor write failed or was interrupted; a directory or an
+    // IO error at the floor path masquerades as "missing" the
+    // same way). Without this check, a writer holding a
+    // pre-delete ABSENT fence — the first-ever legacy migration
+    // that captured its fence before the logout — would pass
+    // the fence check below (floor reads as 0, no record) and
+    // commit the stale value over the marker-only tombstone.
+    final marker = await _markerExists(dir, key);
+    if (marker == null) return null;
+    if (marker) {
+      var floorDurable = false;
+      try {
+        floorDurable = await _genFileIn(dir, key).exists() && floor >= 1;
+      } catch (_) {
+        floorDurable = false;
+      }
+      if (!floorDurable) return null;
+    }
     var currentGen = floor;
     if (await recordFile.exists()) {
       final header = await _readHeaderOf(recordFile, cap);
