@@ -899,17 +899,40 @@ class HealthHistoryStore {
   /// worker) committed — or a logout wipe deleted — the blob
   /// since our read, our save is refused instead of overwriting
   /// newer data or resurrecting the wipe, and the store adopts
-  /// the disk truth. Injected test stores have no fence concept:
-  /// debugSetStore nulls both seams and save() uses the plain
-  /// write exactly as before.
+  /// the disk truth. Warm/adoption take the payload and the fence
+  /// from ONE cache snapshot ([_snapshotFor]) — a read followed
+  /// by a separate fence query could pair a payload with another
+  /// generation's fence. Injected test stores have no fence
+  /// concept: debugSetStore nulls the seams and save() uses the
+  /// plain write exactly as before.
   Future<CacheFence> Function(String key)? _fenceFor =
       (key) => EncryptedFileCache.instance.fenceFor(key);
   Future<CacheFence?> Function(String key, String value, CacheFence fence)?
       _writeFenced = (key, value, fence) =>
           EncryptedFileCache.instance.writeFenced(key, value, fence);
+
+  /// One consistent (value, fence) snapshot of the disk blob:
+  /// warm and adoption read the payload and its generation from
+  /// the SAME scan, never a read followed by a racing fence
+  /// query. A null snapshot means the disk state could not be
+  /// determined; warm treats it exactly like a storage READ
+  /// failure (H1-04 part B — stays unwarmed, binds nothing,
+  /// persist stays gated) and adoption rejects. An indeterminate
+  /// fence is never treated as an absent one.
+  Future<({String? value, CacheFence fence})?> Function(String key)?
+      _snapshotFor =
+      (key) => EncryptedFileCache.instance.readSnapshot(key);
   CacheFence _diskFence = const CacheFence.absent();
 
   Future<void> _refreshDiskFence() async {
+    final s = _snapshotFor;
+    if (s != null) {
+      try {
+        final snap = await s(storageKey);
+        if (snap != null) _diskFence = snap.fence;
+      } catch (_) {}
+      return;
+    }
     final f = _fenceFor;
     if (f == null) return;
     try {
@@ -925,6 +948,8 @@ class HealthHistoryStore {
     Future<CacheFence> Function(String key)? fenceFor,
     Future<CacheFence?> Function(String key, String value, CacheFence fence)?
         writeFenced,
+    Future<({String? value, CacheFence fence})?> Function(String key)?
+        snapshotFor,
   }) {
     _read = read;
     _write = write;
@@ -934,6 +959,7 @@ class HealthHistoryStore {
     // plain functions gets the historical unfenced behavior.
     _fenceFor = fenceFor;
     _writeFenced = writeFenced;
+    _snapshotFor = snapshotFor;
   }
 
   @visibleForTesting
@@ -1446,17 +1472,33 @@ class HealthHistoryStore {
       return;
     }
     String? raw;
-    try {
-      raw = await _read(storageKey);
-    } catch (_) {
-      // H1-04 part B — transient storage/transport failure. The
-      // on-disk blob may be perfectly valid; treating this like a
-      // corrupt blob (warmed, empty) would let the next capture's
-      // persist overwrite it with only the new window, erasing
-      // older history. Leave everything untouched and unwarmed.
-      return;
+    final snapshotFor = _snapshotFor;
+    if (snapshotFor != null) {
+      // Payload + fence from ONE snapshot. A null snapshot (the
+      // disk state could not be determined) is a READ failure
+      // for warm purposes — H1-04 part B below.
+      ({String? value, CacheFence fence})? snap;
+      try {
+        snap = await snapshotFor(storageKey);
+      } catch (_) {
+        snap = null;
+      }
+      if (snap == null) return;
+      raw = snap.value;
+      _diskFence = snap.fence;
+    } else {
+      try {
+        raw = await _read(storageKey);
+      } catch (_) {
+        // H1-04 part B — transient storage/transport failure. The
+        // on-disk blob may be perfectly valid; treating this like a
+        // corrupt blob (warmed, empty) would let the next capture's
+        // persist overwrite it with only the new window, erasing
+        // older history. Leave everything untouched and unwarmed.
+        return;
+      }
+      await _refreshDiskFence();
     }
-    await _refreshDiskFence();
     // The effective expected owner is resolved NOW, at
     // decision time: a requirement set while this warm was
     // in flight (a restore claim, a bind) governs adoption.
@@ -1673,16 +1715,41 @@ class HealthHistoryStore {
     // whole, so cleared rows can never resurrect.
     final stampAtEntry = ownerStamp;
     final String? raw;
-    try {
-      // Bounded: a wedged secure-storage read must never
-      // stall the resume chain behind it.
-      raw = await _read(storageKey)
-          .timeout(const Duration(seconds: 2));
-    } catch (_) {
-      return HistoryDiskAdoption.rejected;
+    // The snapshot's fence is adopted only after the blob's
+    // owner validates (below): adopting a FOREIGN blob's fence
+    // on a rejected adoption would hand this store's stale
+    // in-memory data a current fence, and its next persist would
+    // commit over the new owner's blob. A rejected adoption
+    // leaves _diskFence exactly as it was, so that persist is
+    // refused instead.
+    CacheFence? snapshotFence;
+    final snapshotFor = _snapshotFor;
+    if (snapshotFor != null) {
+      // Payload + fence from ONE snapshot, bounded like the read
+      // it replaces. A null snapshot (indeterminate disk state)
+      // rejects the adoption whole, like a failed read.
+      ({String? value, CacheFence fence})? snap;
+      try {
+        snap = await snapshotFor(storageKey)
+            .timeout(const Duration(seconds: 2));
+      } catch (_) {
+        return HistoryDiskAdoption.rejected;
+      }
+      if (snap == null) return HistoryDiskAdoption.rejected;
+      raw = snap.value;
+      snapshotFence = snap.fence;
+    } else {
+      try {
+        // Bounded: a wedged secure-storage read must never
+        // stall the resume chain behind it.
+        raw = await _read(storageKey)
+            .timeout(const Duration(seconds: 2));
+      } catch (_) {
+        return HistoryDiskAdoption.rejected;
+      }
+      await _refreshDiskFence();
     }
     if (raw == null || raw.isEmpty) return HistoryDiskAdoption.rejected;
-    await _refreshDiskFence();
     // Decode and FULLY validate before any mutation: one
     // invalid row, a non-map days body, a non-numeric
     // capture stamp or invalid score metadata poisons the
@@ -1700,6 +1767,8 @@ class HealthHistoryStore {
       if (blobOwner == null || blobOwner != stampAtEntry.email) {
         return HistoryDiskAdoption.rejected;
       }
+      // Owner validated: the snapshot's fence is ours now.
+      if (snapshotFence != null) _diskFence = snapshotFence;
       final rawStamp = decoded['lastCaptureMs'];
       if (rawStamp != null && rawStamp is! num) {
         return HistoryDiskAdoption.rejected;

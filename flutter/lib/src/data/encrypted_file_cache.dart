@@ -11,6 +11,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'posix_file_lock.dart';
+
 /// A point-in-time identity of a cache record: its generation and
 /// the SHA-256 of its plaintext. A fenced write
 /// ([EncryptedFileCache.writeFenced]) commits only when the record
@@ -70,15 +72,23 @@ class CacheFence {
 /// - Cross-engine safety. Two app engines (foreground + worker) can
 ///   hold cache instances at once, so per-instance state is never
 ///   trusted for coordination: key creation, writes, deletes, and
-///   migrations serialize across engines on an OS file lock
-///   (RandomAccessFile.lock on a lock file in the cache directory).
-///   Key creation additionally settles by re-reading secure storage
-///   under that lock and adopting whatever key actually landed, and
-///   every record header carries the key's id, so a record sealed
-///   under a key that lost a first-run race is detected (and the
-///   settled key re-fetched once) instead of silently garbling.
-///   A failed key load is never cached: the next operation retries,
-///   so a transient secure-storage failure recovers.
+///   migrations serialize across engines on a flock(2) file lock
+///   (posix_file_lock.dart — the helper PatternsCacheSession proved
+///   first). Dart's own File.lock is process-owned fcntl on
+///   Android/Linux: isolates inside one process (the engines share
+///   a process) can each hold an "exclusive" lock at once, and one
+///   descriptor closing drops everyone's locks. flock locks the
+///   open file description, so separate handles genuinely contend
+///   even within one process. There is NO unlocked fallback: if
+///   the lock cannot be opened or acquired, the operation fails
+///   and nothing executes. Key creation additionally settles by
+///   re-reading secure storage under that lock and adopting
+///   whatever key actually landed, and every record header carries
+///   the key's id, so a record sealed under a key that lost a
+///   first-run race is detected (and the settled key re-fetched
+///   once) instead of silently garbling. A failed key load is
+///   never cached: the next operation retries, so a transient
+///   secure-storage failure recovers.
 /// - Generation fencing. Every record carries a monotonically
 ///   increasing generation; the generation floor survives deletion
 ///   in a tiny sidecar file. [fenceFor] snapshots a record's fence
@@ -117,23 +127,44 @@ class CacheFence {
 ///   renamed over the record. Readers only ever open the committed
 ///   record, so a concurrent reader sees the old complete value or
 ///   the new complete value, never a torn one.
-/// - Safe migration. Legacy secure-storage values migrate lazily:
-///   a read that finds no record falls back to the legacy value,
-///   commits it through this cache, and only then is the legacy
-///   copy deleted. A per-key "migrated" marker is created at every
-///   verified commit, BEFORE the legacy delete is attempted: if
-///   that delete ever fails, the marker stops a later read (after
-///   the record itself is wiped at logout, say) from resurrecting
-///   the stale legacy copy. An oversize legacy value (past the
-///   cap) is served in place and never migrated or deleted — this
-///   layer never destroys history it cannot re-commit. Migration
-///   failure keeps and serves the legacy value.
-/// - Honest deletion. [deleteChecked] removes the record under
-///   the lock, verifies the file is actually gone (one retry),
-///   bumps the generation floor, sweeps the key's abandoned temp
-///   files, and reports whether the record is gone. While the
-///   lock is held, any temp file for the key is by definition
-///   abandoned, so the sweep is unconditional there.
+/// - Safe migration. Legacy secure-storage values migrate lazily,
+///   and the migration commit is FENCED: the reader captures the
+///   record's fence before it reads the legacy value, and commits
+///   through [writeFenced] with that fence, so a commit or a
+///   logout wipe that lands while the (slow, platform-channel)
+///   legacy read is in flight makes the migration refuse — the
+///   reader then returns the current truth (the newer record, or
+///   a miss), never the stale legacy value it was holding. A
+///   per-key "migrated" marker is written (atomically, verified)
+///   at every verified commit, BEFORE the legacy delete is
+///   attempted: if that delete ever fails, the marker stops a
+///   later read (after the record itself is wiped at logout, say)
+///   from resurrecting the stale legacy copy. An oversize legacy
+///   value (past the cap) is served in place and never migrated
+///   or deleted — this layer never destroys history it cannot
+///   re-commit. A migration that fails while the disk state is
+///   provably unchanged (same fence) still serves the legacy
+///   value for that read.
+/// - Consistent snapshots. [readSnapshot] returns a record's
+///   value and its fence from ONE scan — the fence is derived
+///   from the same header the value was authenticated against,
+///   never from a second racing query. A state that cannot be
+///   determined (unreadable floor/marker, unparseable header
+///   with an unreadable floor) yields a null snapshot, never a
+///   fabricated absent fence; callers treat that like a read
+///   failure and stay unwarmed rather than persisting blind.
+/// - Honest deletion. [deleteChecked] never reads the legacy
+///   value at all (a logout must not pay — or risk — a full
+///   legacy decode). Under the lock it FIRST persists the
+///   tombstone — generation floor and migration marker, each
+///   written atomically (temp + rename) and read back — even
+///   when no record exists; if the tombstone cannot be
+///   persisted, the delete fails and the record stays. Only
+///   then is the record removed and verified gone (one retry),
+///   the key's abandoned temp files swept, and the legacy copy
+///   deleted (its failure is harmless behind the tombstone).
+///   While the lock is held, any temp file for the key is by
+///   definition abandoned, so the sweep is unconditional there.
 /// - Nonfatal reads/writes. Corrupt, tampered, oversize, missing,
 ///   or IO-failed records read as a cache miss (null) and never
 ///   throw into callers' load paths; failed writes leave the
@@ -317,10 +348,37 @@ class EncryptedFileCache {
     }
   }
 
+  /// One consistent snapshot of a record: its value AND the fence
+  /// of the exact record the value was authenticated from,
+  /// derived from a single scan — never a read followed by a
+  /// separate fence query that a racing commit could split.
+  /// Returns null when the on-disk state cannot be determined
+  /// (IO failure, an unreadable floor or marker, an unparseable
+  /// header over an unreadable floor): an indeterminate state is
+  /// reported as NO snapshot, never as an absent fence, and
+  /// callers treat it like a read failure. A legacy value served
+  /// by the snapshot was migrated through a fenced commit (see
+  /// the class doc): the fence returned is the one that value's
+  /// migration committed under, or the pre-read fence when the
+  /// value is served in place (oversize) or uncommitted (the
+  /// commit failed against a provably unchanged disk).
+  Future<({String? value, CacheFence fence})?> readSnapshot(
+      String key) async {
+    try {
+      return await _serialize(key, () => _snapshotInternal(key));
+    } catch (_) {
+      return null;
+    }
+  }
+
   // ------------------------------------------------------------------
-  // Serialization: per-key in-process chain, plus an OS file lock
-  // that serializes key creation, writes, deletes, and migrations
-  // across engines (isolates/processes sharing the directory).
+  // Serialization: per-key in-process chain, plus a flock(2) file
+  // lock that serializes key creation, writes, deletes, and
+  // migrations across engines — including isolates inside one
+  // process, which Dart's process-owned fcntl File.lock cannot
+  // separate (see posix_file_lock.dart). There is NO fallback:
+  // when the lock cannot be opened or acquired, the operation
+  // throws here and fails; it never executes unlocked.
   // ------------------------------------------------------------------
 
   Future<T> _serialize<T>(String key, Future<T> Function() op) {
@@ -330,32 +388,10 @@ class EncryptedFileCache {
     return result;
   }
 
-  Future<T> _withLock<T>(Directory dir, Future<T> Function() op) async {
-    RandomAccessFile? raf;
-    var locked = false;
-    try {
-      raf = await File('${dir.path}/.efc-lock').open(mode: FileMode.append);
-      try {
-        await raf.lock(FileLock.exclusive);
-        locked = true;
-      } catch (_) {
-        // Filesystem without lock support: proceed under the
-        // in-process chain only. The key protocol below still
-        // converges (settle-by-reread), and record commits stay
-        // atomic via rename; only cross-engine mutual exclusion
-        // degrades.
-        locked = false;
-      }
-      return await op();
-    } finally {
-      try {
-        if (locked) await raf?.unlock();
-      } catch (_) {}
-      try {
-        await raf?.close();
-      } catch (_) {}
-    }
-  }
+  static File _lockFileIn(Directory dir) => File('${dir.path}/.efc-lock');
+
+  Future<T> _withLock<T>(Directory dir, Future<T> Function() op) =>
+      runWithFileLock(_lockFileIn(dir), op);
 
   // ------------------------------------------------------------------
   // Key + directory management.
@@ -625,11 +661,18 @@ class EncryptedFileCache {
     required bool collect,
   }) async {
     RandomAccessFile? raf;
+    // The parsed header survives a failed scan: snapshot callers
+    // derive the record's fence from it (an unauthenticated but
+    // generation-bearing identity — exactly what the commit
+    // path's fence check computes from the same bytes), so a
+    // corrupt record still reports WHICH generation it claims.
+    _Header? parsedHeader;
     try {
       raf = await file.open();
       final fileLength = await raf.length();
       final header = await _readHeader(raf, cap);
       if (header == null) return (ok: false, header: null, value: null);
+      parsedHeader = header;
       if (header.kid != _keyId(keyBytes)) {
         return (ok: false, header: header, value: null);
       }
@@ -727,8 +770,9 @@ class EncryptedFileCache {
       return (ok: true, header: header, value: value);
     } catch (_) {
       // Tamper, truncation, wrong key, IO failure: a cache miss,
-      // never an exception in a load path.
-      return (ok: false, header: null, value: null);
+      // never an exception in a load path. The parsed header (if
+      // the failure came after it) still rides along.
+      return (ok: false, header: parsedHeader, value: null);
     } finally {
       try {
         await raf?.close();
@@ -745,10 +789,66 @@ class EncryptedFileCache {
     }
   }
 
-  static Future<void> _writeGenFloor(Directory dir, String key, int gen) async {
+  /// Strict floor read for snapshot/delete paths: a missing file
+  /// is a determinate 0, but an unreadable or unparseable floor is
+  /// INDETERMINATE (null) — never silently treated as absent.
+  static Future<int?> _readGenFloorStrict(Directory dir, String key) async {
+    final file = _genFileIn(dir, key);
     try {
-      await _genFileIn(dir, key).writeAsString('$gen', flush: true);
-    } catch (_) {}
+      if (!await file.exists()) return 0;
+      return int.tryParse((await file.readAsString()).trim());
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Atomic, verified sidecar write: temp file in the same
+  /// directory, flush, rename over the target, then read back and
+  /// compare. Returns whether the exact content is durably in
+  /// place. Sidecars (generation floor, migration marker) are the
+  /// resurrection guards, so their persistence is never assumed.
+  static Future<bool> _writeSidecarChecked(File target, String content) async {
+    final tmp = File(
+        '${target.path}.tmp-${DateTime.now().microsecondsSinceEpoch}-${Random.secure().nextInt(1 << 30)}');
+    try {
+      await tmp.writeAsString(content, flush: true);
+      try {
+        await tmp.rename(target.path);
+      } catch (_) {
+        // Platforms whose rename cannot replace an existing file:
+        // remove and rename again. The read-back below is what
+        // makes the result trustworthy either way.
+        try {
+          await target.delete();
+        } catch (_) {}
+        await tmp.rename(target.path);
+      }
+      return await target.readAsString() == content;
+    } catch (_) {
+      try {
+        if (await tmp.exists()) await tmp.delete();
+      } catch (_) {}
+      return false;
+    }
+  }
+
+  static Future<bool> _writeGenFloorChecked(
+          Directory dir, String key, int gen) =>
+      _writeSidecarChecked(_genFileIn(dir, key), '$gen');
+
+  /// The migration marker carries the generation it was written
+  /// for; existence is what readers test, the content is what
+  /// this checked write verifies.
+  static Future<bool> _ensureMarkerChecked(
+          Directory dir, String key, int gen) =>
+      _writeSidecarChecked(_migFileIn(dir, key), '$gen');
+
+  static Future<bool?> _markerExists(Directory dir, String key) async {
+    try {
+      return await _migFileIn(dir, key).exists();
+    } catch (_) {
+      return null;
+    }
   }
 
   /// The fence the record on disk currently carries: the header's
@@ -919,13 +1019,21 @@ class EncryptedFileCache {
       } catch (_) {}
       return null;
     }
-    await _writeGenFloor(dir, key, newGen);
-    // The migration marker lands at every verified commit, before
-    // the caller attempts the legacy delete: even if that delete
-    // fails, no future read may fall back to the stale legacy copy.
-    try {
-      await _migFileIn(dir, key).create();
-    } catch (_) {}
+    // The generation floor and the migration marker land at every
+    // verified commit, before the caller attempts the legacy
+    // delete: even if that delete fails, no future read may fall
+    // back to the stale legacy copy. Both are written atomically
+    // and read back. If either cannot be persisted, the commit
+    // REPORTS failure (the record itself stays — it is valid and
+    // authenticated, and the delete path persists its own
+    // tombstone before removing any record, so no resurrection
+    // vector opens) — but the caller does not treat the write as
+    // committed and does not delete the legacy copy, so the
+    // pre-commit fallback state remains fully intact.
+    if (!await _writeGenFloorChecked(dir, key, newGen) ||
+        !await _ensureMarkerChecked(dir, key, newGen)) {
+      return null;
+    }
     await _sweepTemps(dir, stem);
     return CacheFence(newGen, totals.sha);
   }
@@ -959,7 +1067,11 @@ class EncryptedFileCache {
     });
   }
 
-  static Future<String?> _readJob(Map<String, Object?> args) async {
+  /// Returns the value AND the header identity it was
+  /// authenticated against, so a snapshot's fence always describes
+  /// the exact record the value came from.
+  static Future<Map<String, Object?>?> _readJob(
+      Map<String, Object?> args) async {
     final scan = await _scanRecord(
       file: File(args['path'] as String),
       key: args['key'] as String,
@@ -967,7 +1079,12 @@ class EncryptedFileCache {
       cap: args['cap'] as int,
       collect: true,
     );
-    return scan.ok ? scan.value : null;
+    if (!scan.ok || scan.header == null) return null;
+    return {
+      'value': scan.value,
+      'gen': scan.header!.generation,
+      'sha': scan.header!.sha256,
+    };
   }
 
   // ------------------------------------------------------------------
@@ -1028,29 +1145,29 @@ class EncryptedFileCache {
     } catch (_) {}
   }
 
-  Future<String?> _readInternal(String key) async {
+  Future<String?> _readInternal(String key) async =>
+      (await _snapshotInternal(key))?.value;
+
+  // ------------------------------------------------------------------
+  // Snapshots. A snapshot is ONE consistent pass: the value and
+  // the fence that describes the exact record the value came
+  // from. The legacy migration inside a snapshot is fenced (the
+  // fence is captured before the legacy read and the commit is a
+  // writeFenced against it), so a racing commit or logout wipe
+  // can never be overwritten by — or resurrected through — the
+  // stale legacy value the reader was holding.
+  // ------------------------------------------------------------------
+
+  Future<({String? value, CacheFence fence})?> _snapshotInternal(
+      String key) async {
     final mem = _inMemoryDisk;
-    if (mem != null) {
-      final hit = mem.records[key];
-      if (hit != null) return hit;
-      if (mem.legacyConsumed.contains(key)) return null;
-      String? legacy;
-      try {
-        legacy = await _legacyRead(key);
-      } catch (_) {
-        legacy = null;
-      }
-      if (legacy == null) return null;
-      if (legacy.length <= maxValueBytesLimit) {
-        await _memWrite(mem, key, legacy, null);
-      }
-      return legacy;
-    }
+    if (mem != null) return _memSnapshot(mem, key);
     final dir = await _directory();
-    final file = _recordFileIn(dir, key);
-    if (await file.exists()) {
-      final value = await _readRecordWithKeyHeal(file, key);
-      if (value != null) return value;
+    final keyBytes = await _keyBytes();
+    final state = await _diskState(dir, key, keyBytes);
+    if (state == null) return null;
+    if (state.headerPresent && state.value != null) {
+      return (value: state.value, fence: state.fence);
     }
     // No usable record. The legacy copy may be served (and
     // migrated) only when no migration marker exists: once any
@@ -1058,28 +1175,113 @@ class EncryptedFileCache {
     // definition the stale pre-migration one — whether the record
     // is corrupt or was deleted in a logout wipe, it must never
     // be resurrected.
-    if (await _migFileIn(dir, key).exists()) return null;
+    if (state.markerPresent) return (value: null, fence: state.fence);
+    // The fence is captured BEFORE the legacy read. (With a
+    // corrupt record and no marker, this is the corrupt header's
+    // fence, and the migration below commits over that record
+    // only if it is still exactly that record.)
+    final fenceBefore = state.fence;
     String? legacy;
     try {
       legacy = await _legacyRead(key);
     } catch (_) {
-      legacy = null;
+      return (value: null, fence: fenceBefore);
     }
-    if (legacy == null) return null;
+    if (legacy == null) return (value: null, fence: fenceBefore);
     // Oversize legacy: serve it in place. Migrating would require
     // re-committing past the cap, and deleting it without a
     // verified commit would destroy history — neither happens.
-    if (legacy.length > maxValueBytesLimit) return legacy;
-    // Migrate lazily. The commit verifies itself before renaming
-    // and cleans the legacy copy up on success; on any failure the
-    // legacy copy stays and still serves this read.
-    await _writeInternal(key, legacy);
-    return legacy;
+    if (legacy.length > maxValueBytesLimit) {
+      return (value: legacy, fence: fenceBefore);
+    }
+    final committed = await _writeInternal(key, legacy, fence: fenceBefore);
+    if (committed != null) return (value: legacy, fence: committed);
+    // Refused or failed. If the disk state is PROVABLY unchanged
+    // (no value, the identical fence), the commit simply failed
+    // and the legacy value is still this read's truth — serve it,
+    // uncommitted. Anything else — a newer record landed, a wipe
+    // moved the floor — is the current truth, and the stale
+    // legacy value is never served.
+    final now = await _diskState(dir, key, keyBytes);
+    if (now == null) return null;
+    if (now.value == null && now.fence == fenceBefore) {
+      return (value: legacy, fence: fenceBefore);
+    }
+    return (value: now.value, fence: now.fence);
   }
 
-  Future<String?> _readRecordWithKeyHeal(File file, String key) async {
-    var keyBytes = await _keyBytes();
-    final size = await file.length();
+  /// One pass over the on-disk state for [key]: the authenticated
+  /// record value when one reads, the header identity when a
+  /// record file is present, the deletion floor, and the marker.
+  /// Returns null when the state is INDETERMINATE (an IO error or
+  /// an unparseable floor) — no fence is ever fabricated for it.
+  /// The returned fence is exactly what [_commitRecordLocked]'s
+  /// under-lock check computes from the same bytes.
+  Future<
+      ({
+        String? value,
+        CacheFence fence,
+        bool headerPresent,
+        bool markerPresent
+      })?> _diskState(Directory dir, String key, Uint8List keyBytes) async {
+    final file = _recordFileIn(dir, key);
+    final bool exists;
+    try {
+      exists = await file.exists();
+    } catch (_) {
+      return null;
+    }
+    final marker = await _markerExists(dir, key);
+    if (marker == null) return null;
+    if (exists) {
+      final scan = await _scanWithHeal(file, key, keyBytes);
+      if (scan.generation != null) {
+        return (
+          value: scan.value,
+          fence: CacheFence(scan.generation!, scan.sha256),
+          headerPresent: true,
+          markerPresent: marker,
+        );
+      }
+      // A record file exists but even its header is unreadable:
+      // the commit path computes the current fence from the
+      // floor alone for exactly this case, so the snapshot does
+      // the same — and an unreadable floor is indeterminate.
+      final floor = await _readGenFloorStrict(dir, key);
+      if (floor == null) return null;
+      return (
+        value: null,
+        fence: floor > 0
+            ? CacheFence(floor, null)
+            : const CacheFence.absent(),
+        headerPresent: false,
+        markerPresent: marker,
+      );
+    }
+    final floor = await _readGenFloorStrict(dir, key);
+    if (floor == null) return null;
+    return (
+      value: null,
+      fence: floor > 0 ? CacheFence(floor, null) : const CacheFence.absent(),
+      headerPresent: false,
+      markerPresent: marker,
+    );
+  }
+
+  /// Scans the record at [file], healing once against a
+  /// re-settled key when the header's key id does not match ours
+  /// (another engine settled a different key after we cached
+  /// ours). Returns the value (null on any failure) together with
+  /// the header identity the scan established — null generation
+  /// when no header could be parsed at all.
+  Future<({String? value, int? generation, String? sha256})> _scanWithHeal(
+      File file, String key, Uint8List keyBytes) async {
+    int size;
+    try {
+      size = await file.length();
+    } catch (_) {
+      size = 0;
+    }
     if (size >= isolateThresholdBytes) {
       try {
         final viaIsolate = await Isolate.run(() => _readJob({
@@ -1088,7 +1290,13 @@ class EncryptedFileCache {
               'keyBytes': keyBytes,
               'cap': maxValueBytesLimit,
             }));
-        if (viaIsolate != null) return viaIsolate;
+        if (viaIsolate != null) {
+          return (
+            value: viaIsolate['value'] as String?,
+            generation: viaIsolate['gen'] as int,
+            sha256: viaIsolate['sha'] as String,
+          );
+        }
       } catch (_) {
         // Fall through to the inline scan.
       }
@@ -1100,13 +1308,15 @@ class EncryptedFileCache {
       cap: maxValueBytesLimit,
       collect: true,
     );
-    if (scan.ok) return scan.value;
-    // Key-id mismatch self-heal: if the record was sealed under a
-    // different key than the one we cached, another engine settled
-    // a different key after we loaded ours. Re-read secure storage
-    // once and retry with the settled key.
-    final header = scan.header ??
-        await _readHeaderOf(file, maxValueBytesLimit);
+    if (scan.ok) {
+      return (
+        value: scan.value,
+        generation: scan.header!.generation,
+        sha256: scan.header!.sha256,
+      );
+    }
+    final header =
+        scan.header ?? await _readHeaderOf(file, maxValueBytesLimit);
     if (header != null && header.kid != _keyId(keyBytes)) {
       final refreshed = await _refreshKeyBytes();
       if (refreshed != null && header.kid == _keyId(refreshed)) {
@@ -1117,10 +1327,29 @@ class EncryptedFileCache {
           cap: maxValueBytesLimit,
           collect: true,
         );
-        if (scan.ok) return scan.value;
+        if (scan.ok) {
+          return (
+            value: scan.value,
+            generation: scan.header!.generation,
+            sha256: scan.header!.sha256,
+          );
+        }
+        final healed = scan.header ?? header;
+        return (
+          value: null,
+          generation: healed.generation,
+          sha256: healed.sha256,
+        );
       }
     }
-    return null;
+    if (header == null) {
+      return (value: null, generation: null, sha256: null);
+    }
+    return (
+      value: null,
+      generation: header.generation,
+      sha256: header.sha256,
+    );
   }
 
   Future<bool> _deleteInternal(String key) async {
@@ -1136,15 +1365,8 @@ class EncryptedFileCache {
       return true;
     }
     final dir = await _directory();
-    // Check for a legacy copy BEFORE taking the lock (platform
-    // channel calls stay out of the locked section); if one is
-    // present, the migration marker is created inside the lock
-    // before the record is removed, so the stale copy can never
-    // be resurrected by a later read.
-    var legacyPresent = false;
-    try {
-      legacyPresent = (await _legacyRead(key)) != null;
-    } catch (_) {}
+    // The legacy value is never READ here: a logout must not pay
+    // (or risk) a full legacy decode to delete a record.
     return _withLock(dir, () async {
       final file = _recordFileIn(dir, key);
       final existed = await file.exists();
@@ -1155,10 +1377,17 @@ class EncryptedFileCache {
           floor = header.generation;
         }
       }
-      if (legacyPresent) {
-        try {
-          await _migFileIn(dir, key).create();
-        } catch (_) {}
+      // The tombstone lands FIRST — generation floor and
+      // migration marker, each atomic and read back — and it
+      // lands even when no record exists, so an initially absent
+      // record still fences off the legacy copy forever. If the
+      // tombstone cannot be persisted, the delete FAILS and the
+      // record stays: a record is never removed without a
+      // durable tombstone ahead of it.
+      final tombstone = floor + 1;
+      if (!await _writeGenFloorChecked(dir, key, tombstone) ||
+          !await _ensureMarkerChecked(dir, key, tombstone)) {
+        return false;
       }
       var gone = true;
       if (existed) {
@@ -1172,10 +1401,9 @@ class EncryptedFileCache {
         }
         gone = !await file.exists();
       }
-      if (existed || floor > 0) {
-        await _writeGenFloor(dir, key, floor + 1);
-      }
       await _sweepTemps(dir, _stemFor(key));
+      // The legacy copy is deleted last; its failure is harmless
+      // because the tombstone's marker already forbids serving it.
       try {
         await _legacyDelete(key);
       } catch (_) {}
@@ -1203,35 +1431,49 @@ class EncryptedFileCache {
     } catch (_) {}
     return next;
   }
+
+  /// The in-memory disk's snapshot, mirroring the file backend's
+  /// observable semantics (record + fence from one state, the
+  /// legacy-consumed rule, migration through the fenced write).
+  /// The mem disk has no IO indeterminacy, so it never returns
+  /// null.
+  Future<({String? value, CacheFence fence})?> _memSnapshot(
+      _MemDisk mem, String key) async {
+    final fence = mem.fences[key] ?? const CacheFence.absent();
+    final hit = mem.records[key];
+    if (hit != null) return (value: hit, fence: fence);
+    if (mem.legacyConsumed.contains(key)) {
+      return (value: null, fence: fence);
+    }
+    String? legacy;
+    try {
+      legacy = await _legacyRead(key);
+    } catch (_) {
+      return (value: null, fence: fence);
+    }
+    if (legacy == null) return (value: null, fence: fence);
+    if (legacy.length <= maxValueBytesLimit) {
+      final committed = await _memWrite(mem, key, legacy, fence);
+      if (committed != null) return (value: legacy, fence: committed);
+    }
+    return (value: legacy, fence: fence);
+  }
 }
 
 /// Minimal lock runner for worker isolates (no instance state).
+/// Same flock discipline as the inline path: when the lock cannot
+/// be acquired the job reports failure (null) and [op] never runs.
 class _JobLock {
   _JobLock(this.dir);
 
   final Directory dir;
 
   Future<T?> run<T>(Future<T?> Function() op) async {
-    RandomAccessFile? raf;
-    var locked = false;
     try {
-      raf = await File('${dir.path}/.efc-lock').open(mode: FileMode.append);
-      try {
-        await raf.lock(FileLock.exclusive);
-        locked = true;
-      } catch (_) {
-        locked = false;
-      }
-      return await op();
+      return await runWithFileLock(
+          EncryptedFileCache._lockFileIn(dir), op);
     } catch (_) {
       return null;
-    } finally {
-      try {
-        if (locked) await raf?.unlock();
-      } catch (_) {}
-      try {
-        await raf?.close();
-      } catch (_) {}
     }
   }
 }

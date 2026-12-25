@@ -129,6 +129,21 @@ class _EncryptedFileCacheStore implements SecureStore {
 
   @override
   Future<void> delete(String key) => EncryptedFileCache.instance.delete(key);
+
+  /// Snapshot + fenced write over the cache, used by the import
+  /// path for the history blob: the import captures the record's
+  /// fence when it validates and commits against exactly that
+  /// fence, so a session change that lands mid-import (a logout
+  /// wipe or another engine's commit in a concurrent isolate)
+  /// refuses the history write instead of being overwritten by
+  /// it. The refusal surfaces as WRITE_FAILED and the import can
+  /// simply be retried in the settled session.
+  Future<({String? value, CacheFence fence})?> snapshot(String key) =>
+      EncryptedFileCache.instance.readSnapshot(key);
+
+  Future<CacheFence?> writeFenced(
+          String key, String value, CacheFence fence) =>
+      EncryptedFileCache.instance.writeFenced(key, value, fence);
 }
 
 /// Builds and consumes migration bundles against an injectable
@@ -440,11 +455,43 @@ class MigrationBundleService {
       }
     }
 
+    // When the history blob's home is the encrypted file cache
+    // (production), capture its fence NOW — after all validation,
+    // before the first write — and commit the history entry
+    // against it. A session change landing mid-import (a logout
+    // wipe, another engine's commit) then refuses that write
+    // instead of being overwritten by a restore whose session is
+    // gone; the refusal surfaces as WRITE_FAILED below, with the
+    // keys that did land invalidated as usual. An indeterminate
+    // snapshot fails the import before anything is written.
+    final largeStore = _largeStore;
+    CacheFence? historyFence;
+    if (largeStore is _EncryptedFileCacheStore &&
+        toWrite.containsKey(healthHistoryKey)) {
+      final snap = await largeStore.snapshot(healthHistoryKey);
+      if (snap == null) {
+        throw const MigrationException(
+          'WRITE_FAILED',
+          'Your saved data could not be checked just now, so '
+          'nothing was imported. Try the import again.',
+        );
+      }
+      historyFence = snap.fence;
+    }
+
     final written = <String>[];
     try {
       for (final entry in toWrite.entries) {
-        await (entry.key == healthHistoryKey ? _largeStore : _store)
-            .write(entry.key, entry.value);
+        if (entry.key == healthHistoryKey && historyFence != null) {
+          final committed = await (largeStore as _EncryptedFileCacheStore)
+              .writeFenced(entry.key, entry.value, historyFence);
+          if (committed == null) {
+            throw StateError('history import fenced out');
+          }
+        } else {
+          await (entry.key == healthHistoryKey ? _largeStore : _store)
+              .write(entry.key, entry.value);
+        }
         written.add(entry.key);
       }
       // Vera F3 (Oct 28, 2026): the no-seeds package owner-bound two
