@@ -789,14 +789,19 @@ class EncryptedFileCache {
     }
   }
 
-  /// Strict floor read for snapshot/delete paths: a missing file
-  /// is a determinate 0, but an unreadable or unparseable floor is
-  /// INDETERMINATE (null) — never silently treated as absent.
+  /// Strict floor read for snapshot and MUTATION paths: a missing
+  /// file is a determinate 0, but an unreadable, unparseable, or
+  /// negative floor is INDETERMINATE (null) — never silently
+  /// treated as absent. Every mutation (commit, delete) goes
+  /// through this reader: computing a generation from a permissive
+  /// zero could let a stale absent fence commit over a damaged
+  /// tombstone.
   static Future<int?> _readGenFloorStrict(Directory dir, String key) async {
     final file = _genFileIn(dir, key);
     try {
       if (!await file.exists()) return 0;
-      return int.tryParse((await file.readAsString()).trim());
+      final parsed = int.tryParse((await file.readAsString()).trim());
+      return (parsed == null || parsed < 0) ? null : parsed;
     } catch (_) {
       return null;
     }
@@ -901,16 +906,27 @@ class EncryptedFileCache {
     if (totals.bytes > cap) return null;
     final stem = _stemFor(key);
     final recordFile = _recordFileIn(dir, key);
-    var currentGen = await _readGenFloor(dir, key);
+    // STRICT floor: an indeterminate floor refuses the commit
+    // outright — never a permissive zero (see _readGenFloorStrict).
+    final floor = await _readGenFloorStrict(dir, key);
+    if (floor == null) return null;
+    var currentGen = floor;
     if (await recordFile.exists()) {
       final header = await _readHeaderOf(recordFile, cap);
       if (header != null && header.generation > currentGen) {
         currentGen = header.generation;
       }
       if (fence != null) {
-        final current = header != null
+        // The fence this commit is checked against: the record's
+        // own, unless the deletion floor has moved past the
+        // header — then the record is logically deleted and the
+        // floor fence is the only current truth, so a writer
+        // holding the dead record's fence is refused.
+        final current = (header != null && header.generation >= floor)
             ? CacheFence(header.generation, header.sha256)
-            : CacheFence(currentGen, null);
+            : floor > 0
+                ? CacheFence(floor, null)
+                : const CacheFence.absent();
         if (fence != current) return null;
       }
     } else if (fence != null) {
@@ -1191,7 +1207,17 @@ class EncryptedFileCache {
     // Oversize legacy: serve it in place. Migrating would require
     // re-committing past the cap, and deleting it without a
     // verified commit would destroy history — neither happens.
+    // But serving is re-validated first: the legacy value was in
+    // flight unbounded, and a commit or a logout may have landed
+    // while it was being read — if the fence moved or a marker
+    // appeared, the current truth wins and the stale oversize
+    // value is never served.
     if (legacy.length > maxValueBytesLimit) {
+      final now = await _diskState(dir, key, keyBytes);
+      if (now == null) return null;
+      if (now.fence != fenceBefore || now.markerPresent) {
+        return (value: now.value, fence: now.fence);
+      }
       return (value: legacy, fence: fenceBefore);
     }
     final committed = await _writeInternal(key, legacy, fence: fenceBefore);
@@ -1204,7 +1230,9 @@ class EncryptedFileCache {
     // legacy value is never served.
     final now = await _diskState(dir, key, keyBytes);
     if (now == null) return null;
-    if (now.value == null && now.fence == fenceBefore) {
+    if (now.value == null &&
+        now.fence == fenceBefore &&
+        !now.markerPresent) {
       return (value: legacy, fence: fenceBefore);
     }
     return (value: now.value, fence: now.fence);
@@ -1233,9 +1261,31 @@ class EncryptedFileCache {
     }
     final marker = await _markerExists(dir, key);
     if (marker == null) return null;
+    // The floor is ALWAYS read, strictly — even when a record is
+    // present: it decides whether a surviving record is still
+    // live or was logically deleted by a tombstone whose unlink
+    // never landed. An indeterminate floor makes the whole state
+    // indeterminate (fail closed, never a fabricated fence).
+    final floor = await _readGenFloorStrict(dir, key);
+    if (floor == null) return null;
     if (exists) {
       final scan = await _scanWithHeal(file, key, keyBytes);
       if (scan.generation != null) {
+        if (floor > scan.generation!) {
+          // A durable deletion floor sits over a surviving record
+          // (the delete's unlink failed, or the process died
+          // between the tombstone and the unlink). The record is
+          // logically deleted: its value is never served and its
+          // fence is never granted — the floor fence is the
+          // current truth, and the legacy gate stays closed
+          // whether or not the marker write survived.
+          return (
+            value: null,
+            fence: CacheFence(floor, null),
+            headerPresent: false,
+            markerPresent: true,
+          );
+        }
         return (
           value: scan.value,
           fence: CacheFence(scan.generation!, scan.sha256),
@@ -1246,9 +1296,7 @@ class EncryptedFileCache {
       // A record file exists but even its header is unreadable:
       // the commit path computes the current fence from the
       // floor alone for exactly this case, so the snapshot does
-      // the same — and an unreadable floor is indeterminate.
-      final floor = await _readGenFloorStrict(dir, key);
-      if (floor == null) return null;
+      // the same.
       return (
         value: null,
         fence: floor > 0
@@ -1258,8 +1306,12 @@ class EncryptedFileCache {
         markerPresent: marker,
       );
     }
-    final floor = await _readGenFloorStrict(dir, key);
-    if (floor == null) return null;
+    // No record. A marker with no floor is inconsistent metadata
+    // — every commit and every delete writes the floor BEFORE
+    // the marker, so the pair is never legitimately split this
+    // way. Fail closed rather than fabricate an absent fence
+    // over a key that demonstrably had a commit or a delete.
+    if (marker && floor == 0) return null;
     return (
       value: null,
       fence: floor > 0 ? CacheFence(floor, null) : const CacheFence.absent(),
@@ -1370,23 +1422,33 @@ class EncryptedFileCache {
     return _withLock(dir, () async {
       final file = _recordFileIn(dir, key);
       final existed = await file.exists();
-      var floor = await _readGenFloor(dir, key);
+      // STRICT floor: a tombstone is never built on a permissive
+      // zero. An indeterminate floor fails the delete with the
+      // record intact.
+      final floorStrict = await _readGenFloorStrict(dir, key);
+      if (floorStrict == null) return false;
+      var floor = floorStrict;
       if (existed) {
         final header = await _readHeaderOf(file, maxValueBytesLimit);
         if (header != null && header.generation > floor) {
           floor = header.generation;
         }
       }
-      // The tombstone lands FIRST — generation floor and
-      // migration marker, each atomic and read back — and it
+      // The tombstone lands FIRST — migration marker, then
+      // generation floor, each atomic and read back — and it
       // lands even when no record exists, so an initially absent
-      // record still fences off the legacy copy forever. If the
-      // tombstone cannot be persisted, the delete FAILS and the
-      // record stays: a record is never removed without a
-      // durable tombstone ahead of it.
+      // record still fences off the legacy copy forever. The
+      // marker goes first on purpose: if the marker cannot
+      // persist, nothing has changed and the record stays fully
+      // authoritative; if the floor cannot persist after the
+      // marker landed, the marker still guards the legacy copy
+      // and the state fails closed. If either cannot be
+      // persisted, the delete FAILS and the record stays: a
+      // record is never removed without a durable tombstone
+      // ahead of it.
       final tombstone = floor + 1;
-      if (!await _writeGenFloorChecked(dir, key, tombstone) ||
-          !await _ensureMarkerChecked(dir, key, tombstone)) {
+      if (!await _ensureMarkerChecked(dir, key, tombstone) ||
+          !await _writeGenFloorChecked(dir, key, tombstone)) {
         return false;
       }
       var gone = true;

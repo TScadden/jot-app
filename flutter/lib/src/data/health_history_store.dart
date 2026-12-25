@@ -929,7 +929,15 @@ class HealthHistoryStore {
     if (s != null) {
       try {
         final snap = await s(storageKey);
-        if (snap != null) _diskFence = snap.fence;
+        // With the snapshot seam wired, this refresh runs after
+        // THIS store's own delete (the warm/adopt snapshot
+        // branches take their fences directly). Adopt the fence
+        // ONLY when the snapshot shows the post-delete state (no
+        // value): if another engine committed after our delete,
+        // that commit's fence is NOT adopted — the stale fence
+        // stays, and the next persist is refused until a
+        // validated read reconciles.
+        if (snap != null && snap.value == null) _diskFence = snap.fence;
       } catch (_) {}
       return;
     }
@@ -1716,12 +1724,13 @@ class HealthHistoryStore {
     final stampAtEntry = ownerStamp;
     final String? raw;
     // The snapshot's fence is adopted only after the blob's
-    // owner validates (below): adopting a FOREIGN blob's fence
-    // on a rejected adoption would hand this store's stale
-    // in-memory data a current fence, and its next persist would
-    // commit over the new owner's blob. A rejected adoption
-    // leaves _diskFence exactly as it was, so that persist is
-    // refused instead.
+    // owner validates AND the final stamp check passes (below):
+    // adopting a fence on any rejected adoption — foreign blob,
+    // or a session switch while the snapshot was in flight —
+    // would hand this store's stale in-memory data a current
+    // fence, and its next persist would commit over the new
+    // owner's blob. A rejected adoption leaves _diskFence
+    // exactly as it was, so that persist is refused instead.
     CacheFence? snapshotFence;
     final snapshotFor = _snapshotFor;
     if (snapshotFor != null) {
@@ -1767,8 +1776,15 @@ class HealthHistoryStore {
       if (blobOwner == null || blobOwner != stampAtEntry.email) {
         return HistoryDiskAdoption.rejected;
       }
-      // Owner validated: the snapshot's fence is ours now.
-      if (snapshotFence != null) _diskFence = snapshotFence;
+      // The snapshot's fence is deliberately NOT assigned here:
+      // the adoption can still be rejected by the final stamp
+      // check below (the session switched while the snapshot was
+      // in flight), and a rejected adoption must leave the fence
+      // exactly as it was — otherwise the rejected blob's current
+      // fence would arm this store's next persist to commit its
+      // stale payload over the new session's state. The
+      // assignment happens after the stamp check, in the atomic
+      // apply section.
       final rawStamp = decoded['lastCaptureMs'];
       if (rawStamp != null && rawStamp is! num) {
         return HistoryDiskAdoption.rejected;
@@ -1794,6 +1810,10 @@ class HealthHistoryStore {
       return HistoryDiskAdoption.rejected;
     }
     if (!stampIsCurrent(stampAtEntry)) return HistoryDiskAdoption.rejected;
+    // The adoption is accepted and the stamp is current: the
+    // snapshot's fence is ours now (see the note at the owner
+    // check for why it is assigned only here).
+    if (snapshotFence != null) _diskFence = snapshotFence;
     // Apply per field (see the doc above). (No awaits from
     // here to the end — the generation check above and the
     // mutation are atomic.)
