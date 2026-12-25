@@ -41,7 +41,7 @@ jobs:
           test -s verified-phone/app-prod-release.aab
           SIGNER="$(keytool -printcert -jarfile verified-phone/app-prod-release.aab | awk '/SHA256:/ {print $2}')"
           test "$SIGNER" = "3E:6A:0B:3B:0B:95:DD:4D:09:34:C0:04:CA:A9:43:6D:E4:52:62:6F:1D:3A:B8:73:A0:39:FA:06:E3:BA:AD:CE"
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - run: pip install google-auth requests
