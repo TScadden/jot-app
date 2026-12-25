@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:tabs_lab/src/data/encrypted_file_cache.dart';
 import 'package:tabs_lab/src/data/hc_coverage_store.dart';
 import 'package:tabs_lab/src/data/health_data.dart' show HrSpikeEvent;
 
@@ -39,8 +39,9 @@ int dailyScoreLegCount(num? sleep, num? hrv, num? restingHr) =>
 /// spikes) and is stored.
 ///
 /// Persistence mirrors the sibling stores (HeartDataCache /
-/// HomeDataCache / CoachMemoryStore): one JSON blob in
-/// FlutterSecureStorage (Android Keystore-backed), an in-memory map
+/// HomeDataCache / CoachMemoryStore): one JSON blob in the encrypted
+/// file cache (AES-256-GCM chunks, data key in Keystore-backed
+/// secure storage — see encrypted_file_cache.dart), an in-memory map
 /// warmed lazily, `debugSetStore`/`debugReset` test hooks, and
 /// account binding by normalized owner email — a snapshot owned by a
 /// different account is guarded/dropped exactly as the sibling caches
@@ -884,12 +885,11 @@ class HealthHistoryStore {
   factory HealthHistoryStore.testInstance() => HealthHistoryStore._internal();
 
   Future<String?> Function(String key) _read =
-      (key) => const FlutterSecureStorage().read(key: key);
+      (key) => EncryptedFileCache.instance.read(key);
   Future<void> Function(String key, String value) _write =
-      (key, value) =>
-          const FlutterSecureStorage().write(key: key, value: value);
+      (key, value) => EncryptedFileCache.instance.write(key, value);
   Future<void> Function(String key) _delete =
-      (key) => const FlutterSecureStorage().delete(key: key);
+      (key) => EncryptedFileCache.instance.delete(key);
 
   @visibleForTesting
   void debugSetStore({

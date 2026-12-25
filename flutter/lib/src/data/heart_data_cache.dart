@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:tabs_lab/src/data/encrypted_file_cache.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/heart_data.dart';
 
@@ -11,7 +11,7 @@ import 'package:tabs_lab/src/data/heart_data.dart';
 /// - **Memory** (process lifetime): per-date sample series, so tab
 ///   switches and date re-picks render instantly while a quiet
 ///   background refresh runs.
-/// - **Disk** (flutter_secure_storage, one JSON blob): the most
+/// - **Disk** (encrypted file cache, one JSON blob): the most
 ///   recently loaded date's series, so a cold start shows last-known
 ///   values instead of "--" everywhere. Warmed before first paint via
 ///   [warmFromDisk] when the Heart screen first mounts (the screen
@@ -37,11 +37,11 @@ class HeartDataCache {
   HeartDataCache._internal();
 
   Future<String?> Function(String key) _read =
-      (key) => const FlutterSecureStorage().read(key: key);
+      (key) => EncryptedFileCache.instance.read(key);
   Future<void> Function(String key, String value) _write =
-      (key, value) => const FlutterSecureStorage().write(key: key, value: value);
+      (key, value) => EncryptedFileCache.instance.write(key, value);
   Future<void> Function(String key) _delete =
-      (key) => const FlutterSecureStorage().delete(key: key);
+      (key) => EncryptedFileCache.instance.delete(key);
 
   @visibleForTesting
   void debugSetStore({

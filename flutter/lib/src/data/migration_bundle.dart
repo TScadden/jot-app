@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 
 import 'package:tabs_lab/src/data/coach_memory_store.dart';
+import 'package:tabs_lab/src/data/encrypted_file_cache.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/knowledge_documents.dart';
 
@@ -113,6 +114,23 @@ class MigrationImportResult {
   });
 }
 
+/// [SecureStore] over the encrypted file cache — the production
+/// home of the health-history blob since the Dec 25, 2026 OOM
+/// hotfix (see encrypted_file_cache.dart).
+class _EncryptedFileCacheStore implements SecureStore {
+  const _EncryptedFileCacheStore();
+
+  @override
+  Future<String?> read(String key) => EncryptedFileCache.instance.read(key);
+
+  @override
+  Future<void> write(String key, String value) =>
+      EncryptedFileCache.instance.write(key, value);
+
+  @override
+  Future<void> delete(String key) => EncryptedFileCache.instance.delete(key);
+}
+
 /// Builds and consumes migration bundles against an injectable
 /// [SecureStore] (the app's flutter_secure_storage seam — see
 /// health_connect_service.dart). Tests drive it with in-memory maps;
@@ -189,6 +207,13 @@ class MigrationBundleService {
   ];
 
   final SecureStore _store;
+
+  /// The health-history blob outgrew secure storage (Dec 25, 2026
+  /// OOM hotfix): it now lives in the encrypted file cache, so this
+  /// one bundle key reads and writes through that seam instead of
+  /// the raw secure store. The VERBATIM RULE is unchanged — the
+  /// cache returns and accepts the exact stored string.
+  final SecureStore _largeStore;
   final DateTime Function() _now;
 
   /// The mirrored bundle stores whose in-memory state a successful
@@ -200,10 +225,17 @@ class MigrationBundleService {
 
   MigrationBundleService({
     SecureStore? store,
+    SecureStore? largeStore,
     DateTime Function()? now,
     CoachMemoryStore? coachStore,
     KnowledgeExtractionStore? knowledgeStore,
   })  : _store = store ?? const FlutterSecureStore(),
+        // With no explicit large-store seam, an injected secure
+        // store (tests) serves every key exactly as before; only
+        // the production default splits the history blob out to
+        // the encrypted file cache.
+        _largeStore =
+            largeStore ?? store ?? const _EncryptedFileCacheStore(),
         _now = now ?? DateTime.now,
         _coachStoreOverride = coachStore,
         _knowledgeStoreOverride = knowledgeStore;
@@ -244,7 +276,8 @@ class MigrationBundleService {
     final today = dateStrOf(now);
     final stores = <String, String>{};
     for (final key in importOrder) {
-      final raw = await _store.read(key);
+      final raw =
+          await (key == healthHistoryKey ? _largeStore : _store).read(key);
       if (raw == null) continue;
       if (key == todayPlanKey && !_isSameDayPlan(raw, today)) continue;
       stores[key] = raw;
@@ -410,7 +443,8 @@ class MigrationBundleService {
     final written = <String>[];
     try {
       for (final entry in toWrite.entries) {
-        await _store.write(entry.key, entry.value);
+        await (entry.key == healthHistoryKey ? _largeStore : _store)
+            .write(entry.key, entry.value);
         written.add(entry.key);
       }
       // Vera F3 (Oct 28, 2026): the no-seeds package owner-bound two

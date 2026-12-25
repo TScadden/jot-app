@@ -301,8 +301,7 @@ class PatternsCacheSession {
         PatternSurfaceStore.instance.deleteForSession,
     CorrelationInsightStore.storageKey:
         CorrelationInsightStore.instance.deleteForSession,
-    LabsOfflineCache.storageKey:
-        () => _storage.delete(key: LabsOfflineCache.storageKey),
+    LabsOfflineCache.storageKey: LabsOfflineCache.deleteForSession,
     SettingsStore.intakeTargetsKey:
         () => _storage.delete(key: SettingsStore.intakeTargetsKey),
     SpikeCaptureTimingStore.storageKey:

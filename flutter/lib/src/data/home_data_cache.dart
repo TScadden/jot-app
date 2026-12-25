@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:tabs_lab/src/data/encrypted_file_cache.dart';
 import 'package:tabs_lab/src/data/health_repository.dart';
 import 'package:tabs_lab/src/data/weekly_snapshot.dart';
 import 'package:tabs_lab/src/data/widget_sync.dart';
@@ -23,7 +23,7 @@ typedef HomeRingReading = ({int? value, bool canonical});
 /// - **Memory** (process lifetime): synchronous first-frame render on
 ///   tab switches. Outlives the `HomeScreen` widget, which is disposed
 ///   on every tab switch.
-/// - **Disk** (flutter_secure_storage, one JSON blob): cold starts show
+/// - **Disk** (encrypted file cache, one JSON blob): cold starts show
 ///   last-known numbers instead of "--" everywhere. Warmed before the
 ///   first frame in `main()` via [warmFromDisk].
 ///
@@ -46,12 +46,13 @@ typedef HomeRingReading = ({int? value, bool canonical});
 /// the last completed load. A failed refresh keeps the old cache; it
 /// never invents numbers.
 ///
-/// Privacy (Juno-reviewed): cached health values live in
-/// flutter_secure_storage — Android Keystore-backed
-/// EncryptedSharedPreferences, the same encrypted-at-rest store as the
-/// auth session (see `session_store.dart`). The values are the user's
-/// own on-device data (already readable by any code in this process)
-/// and this cache adds no new transmission path.
+/// Privacy (Juno-reviewed): cached health values live in the
+/// encrypted file cache — AES-256-GCM encrypted records whose data
+/// key sits in Android Keystore-backed secure storage, the same
+/// encrypted-at-rest protection as the auth session (see
+/// `session_store.dart` and `encrypted_file_cache.dart`). The values
+/// are the user's own on-device data (already readable by any code
+/// in this process) and this cache adds no new transmission path.
 ///
 /// Account binding (Round 19c fix, Vera BLOCKING 1 — parity with
 /// [QuickLogCache]): the snapshot is owned by exactly one account.
@@ -75,11 +76,11 @@ class HomeDataCache {
   // CountUpGate-style injectable storage: unit tests pass in-memory
   // fakes so no test touches platform channels.
   Future<String?> Function(String key) _read =
-      (key) => const FlutterSecureStorage().read(key: key);
+      (key) => EncryptedFileCache.instance.read(key);
   Future<void> Function(String key, String value) _write =
-      (key, value) => const FlutterSecureStorage().write(key: key, value: value);
+      (key, value) => EncryptedFileCache.instance.write(key, value);
   Future<void> Function(String key) _delete =
-      (key) => const FlutterSecureStorage().delete(key: key);
+      (key) => EncryptedFileCache.instance.delete(key);
 
   @visibleForTesting
   void debugSetStore({
