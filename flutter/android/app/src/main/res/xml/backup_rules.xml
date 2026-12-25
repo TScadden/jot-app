@@ -3,4 +3,5 @@
     <exclude domain="sharedpref" path="FlutterSecureStorage.xml" />
     <exclude domain="sharedpref" path="FlutterSecureKeyStorage.xml" />
     <exclude domain="file" path="offline-run-maps/" />
+    <exclude domain="file" path="encrypted-file-cache-v1/" />
 </full-backup-content>

@@ -51,6 +51,9 @@ dependencies:
   # the lock as a transitive dep; promoted to direct, no version
   # change.
   crypto: ^3.0.8
+  # AES-256-GCM for the encrypted file cache (large derived payloads);
+  # see lib/src/data/encrypted_file_cache.dart.
+  cryptography: ^2.7.0
   # Runs tool (Nov 29, 2026) — GPX/TCX parsing in
   # lib/src/data/run_file_parser.dart. Already resolved in the
   # lock as a transitive dep; promoted to direct, no version

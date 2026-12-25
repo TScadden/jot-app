@@ -1,6 +1,7 @@
 import 'dart:convert';
 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter/foundation.dart';
+import 'package:tabs_lab/src/data/encrypted_file_cache.dart';
 import 'package:tabs_lab/src/data/patterns_cache_session.dart';
 
 /// Encrypted display snapshots of successful own-account Labs reads.
@@ -8,7 +9,33 @@ import 'package:tabs_lab/src/data/patterns_cache_session.dart';
 /// A cache entry is valid only for the current authenticated generation.
 class LabsOfflineCache {
   static const storageKey = 'labs_offline_cache_v1';
-  static const _storage = FlutterSecureStorage();
+
+  // Storage seam (the encrypted file cache since the Dec 25, 2026
+  // OOM hotfix), injectable for tests like the sibling stores.
+  static Future<String?> Function(String key) _readFn =
+      (key) => EncryptedFileCache.instance.read(key);
+  static Future<void> Function(String key, String value) _writeFn =
+      (key, value) => EncryptedFileCache.instance.write(key, value);
+  static Future<void> Function(String key) _deleteFn =
+      (key) => EncryptedFileCache.instance.delete(key);
+
+  @visibleForTesting
+  static void debugSetStorage({
+    required Future<String?> Function(String key) read,
+    required Future<void> Function(String key, String value) write,
+    required Future<void> Function(String key) delete,
+  }) {
+    _readFn = read;
+    _writeFn = write;
+    _deleteFn = delete;
+  }
+
+  @visibleForTesting
+  static void debugResetStorage() {
+    _readFn = (key) => EncryptedFileCache.instance.read(key);
+    _writeFn = (key, value) => EncryptedFileCache.instance.write(key, value);
+    _deleteFn = (key) => EncryptedFileCache.instance.delete(key);
+  }
   static const _listKey = '/api/labs/reports';
   static const _maxBytes = 512 * 1024;
   static const _maxEntries = 32;
@@ -36,7 +63,7 @@ class LabsOfflineCache {
 
   static Future<Map<String, dynamic>> _readEntries(
       PatternsCacheEpoch epoch) async {
-    final raw = await _storage.read(key: storageKey);
+    final raw = await _readFn(storageKey);
     if (raw == null || raw.isEmpty) return {};
     final body = jsonDecode(raw);
     if (body is! Map ||
@@ -96,18 +123,22 @@ class LabsOfflineCache {
           raw = encode();
         }
         if (!isLatest()) return;
-        await _storage.write(key: storageKey, value: raw);
+        await _writeFn(storageKey, raw);
       });
     } catch (_) {
       // Optional display cache; never make a successful API read fail.
     }
   }
 
+  /// Unconditional record delete for session teardown (the
+  /// PatternsCacheSession wipe table), through the same seam.
+  static Future<void> deleteForSession() => _deleteFn(storageKey);
+
   static Future<void> invalidate(PatternsCacheEpoch? epoch) async {
     if (epoch == null) return;
     try {
       await PatternsCacheSession.runIfCurrent(
-          epoch, () => _storage.delete(key: storageKey));
+          epoch, () => _deleteFn(storageKey));
     } catch (_) {}
   }
 }
