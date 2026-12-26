@@ -44,14 +44,24 @@ class WalkthroughAnchors {
   /// it is not mounted or has no size yet.
   static Rect? rectOf(WalkthroughSpot spot) {
     final context = _keys[spot]?.currentContext;
-    if (context == null) return null;
+    if (context == null ||
+        context.findAncestorWidgetOfExactType<WalkthroughAnchor>()?.visible ==
+            false) {
+      return null;
+    }
     final object = context.findRenderObject();
     if (object is! RenderBox || !object.hasSize) return null;
     if (!object.attached) return null;
     final origin = object.localToGlobal(Offset.zero);
     final size = object.size;
     if (size.isEmpty) return null;
-    return origin & size;
+    final rect = origin & size;
+    final media = MediaQuery.maybeOf(context);
+    if (media == null) return rect;
+    // On short or scrolled Home, off-screen anchors still have
+    // layout. Never spotlight a rectangle outside the visible view.
+    final visibleRect = rect.intersect(Offset.zero & media.size);
+    return visibleRect.isEmpty ? null : visibleRect;
   }
 
   /// Test seam: forget every registered key.
@@ -64,11 +74,13 @@ class WalkthroughAnchors {
 class WalkthroughAnchor extends StatelessWidget {
   final WalkthroughSpot spot;
   final Widget child;
+  final bool visible;
 
   const WalkthroughAnchor({
     super.key,
     required this.spot,
     required this.child,
+    this.visible = true,
   });
 
   @override

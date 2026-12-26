@@ -100,6 +100,7 @@ void main() {
           ),
           settingsStore: _fakeStore(<String, String>{}),
           notificationService: FakeReminderNotificationService(),
+          allowOnboardingReplay: true,
           urlLauncher: (uri) async => true,
         ),
       ));
@@ -116,6 +117,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(entry);
       await tester.pumpAndSettle();
+      expect(find.text('Replay onboarding walkthrough'), findsOneWidget);
       // The SIM (Juno §8 label + caption) renders on the page.
       expect(
         find.text('Preview celebration — streak +1 [SIM]'),
@@ -135,6 +137,7 @@ void main() {
         findsNothing,
       );
       expect(find.text('Developer Terminal Options'), findsNothing);
+      expect(find.text('Replay onboarding walkthrough'), findsNothing);
       expect(find.text('Preview celebration — streak +1 [SIM]'),
           findsNothing);
     });
@@ -147,6 +150,7 @@ void main() {
         findsNothing,
       );
       expect(find.text('Developer Terminal Options'), findsNothing);
+      expect(find.text('Replay onboarding walkthrough'), findsNothing);
     });
 
     testWidgets('(b) dev_access explicitly false → no dev area entry',

@@ -247,6 +247,10 @@ class SettingsScreen extends StatefulWidget {
   /// medications and conditions keep exactly one home.
   final bool openUserProfile;
 
+  /// Home's Settings route can return a dev-only tour replay request.
+  /// Other Settings hosts cannot guarantee Home anchors.
+  final bool allowOnboardingReplay;
+
   const SettingsScreen({
     super.key,
     this.email,
@@ -275,11 +279,16 @@ class SettingsScreen extends StatefulWidget {
     this.openProgressReports = false,
     this.openMembership = false,
     this.openUserProfile = false,
+    this.allowOnboardingReplay = false,
   });
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
+
+/// A deliberate result from the full-screen Settings route. Never
+/// changes onboarding completion or notification preferences.
+enum SettingsResult { replayOnboardingWalkthrough }
 
 enum _Page {
   main,
@@ -1699,6 +1708,30 @@ class _SettingsScreenState extends State<SettingsScreen>
           ? 0
           : streakCurrent(streakState, tabsDayAnchor(now));
       widgets.addAll([
+        if (widget.allowOnboardingReplay) ...[
+          const SizedBox(height: 24),
+          _sectionLabel('ONBOARDING'),
+          _card([
+            ListTile(
+              key: const ValueKey('dev_replay_onboarding_walkthrough'),
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.play_circle_outline),
+              title: const Text('Replay onboarding walkthrough'),
+              subtitle: const Text('Preview the tour without resetting setup.'),
+              onTap: () {
+                if (!_data.devAccess ||
+                    !widget.allowOnboardingReplay ||
+                    ModalRoute.of(context)?.isCurrent != true ||
+                    !Navigator.of(context).canPop()) {
+                  return;
+                }
+                Navigator.of(context).pop(
+                  SettingsResult.replayOnboardingWalkthrough,
+                );
+              },
+            ),
+          ]),
+        ],
         const SizedBox(height: 24),
         _sectionLabel('STREAK'),
         _card([

@@ -15,11 +15,15 @@ import 'package:tabs_lab/src/data/health_history_queries.dart'
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/health_repository.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
+import 'package:tabs_lab/src/data/onboarding_store.dart';
+import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/data/weather_api.dart';
 import 'package:tabs_lab/src/features/badges/badges_screen.dart';
 import 'package:tabs_lab/src/features/home/home_screen.dart';
+import 'package:tabs_lab/src/features/settings/settings_screen.dart';
+import 'package:tabs_lab/src/features/shell/nav_dock.dart';
 import 'package:tabs_lab/src/features/onboarding/walkthrough/walkthrough_anchors.dart';
 import 'package:tabs_lab/src/features/onboarding/walkthrough/walkthrough_overlay.dart';
 
@@ -104,7 +108,7 @@ MockClient _mockWeather() => MockClient((request) async {
           200);
     });
 
-MockClient _mockBackend({required bool checked}) {
+MockClient _mockBackend({required bool checked, bool devAccess = false}) {
   final now = DateTime.now().millisecondsSinceEpoch;
   Map<String, dynamic> entry(
           int id, int categoryId, String body, String chips) =>
@@ -136,6 +140,7 @@ MockClient _mockBackend({required bool checked}) {
           'profile': {
             'currentStreak': 18,
             'bestStreak': 68,
+            if (devAccess) 'dev_access': true,
             'medications': '[]',
             'reminders': '[]',
           },
@@ -408,5 +413,180 @@ void main() {
     await capture('walk_${frame.toString().padLeft(2, '0')}_done', 1170, 2532);
     await tester.tap(find.byKey(const ValueKey('walkthrough_start')));
     await tester.pumpAndSettle();
+  });
+
+  testWidgets('dev Settings replays on real Home and preserves onboarding flags',
+      (tester) async {
+    const owner = 'dev@example.com';
+    final flags = <String, String>{
+      OnboardingStore.onboardingCompleteKey: 'true',
+      OnboardingStore.flow3CompletedKey: 'true',
+      OnboardingStore.flow3NotifPromptShownKey: 'true',
+      OnboardingStore.walkthroughShownKey: 'true',
+    };
+    final originalFlags = Map<String, String>.of(flags);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('plugins.it_nomads.com/flutter_secure_storage'),
+      (call) async {
+        if (call.method == 'readAll') return Map<String, String>.of(flags);
+        final args = call.arguments;
+        if (args is Map && flags.containsKey(args['key'])) {
+          final key = args['key'] as String;
+          if (call.method == 'read') return flags[key];
+          if (call.method == 'write') flags[key] = args['value'] as String;
+          if (call.method == 'delete') flags.remove(key);
+        }
+        return null;
+      },
+    );
+
+    final disk = <String, String>{};
+    Future<String?> read(String k) async => disk[k];
+    Future<void> write(String k, String v) async => disk[k] = v;
+    Future<void> delete(String k) async => disk.remove(k);
+    LogEntryOutbox.instance.debugSetStore(
+      read: read, write: write, delete: delete,
+    );
+    LogEntryOutbox.instance.debugReset();
+    final scoreStore = HealthHistoryStore.testInstance();
+    scoreStore.debugSetStore(read: read, write: write, delete: delete);
+    scoreStore.debugReset();
+    final session = FakeSessionStore()
+      ..token = 'tok'
+      ..email = owner;
+    final backend = TabsBackend(
+      client: _mockBackend(checked: true, devAccess: true),
+      sessionStore: session,
+    );
+    final hc = _FakeHc();
+    final settings = SettingsStore.withStorage(
+      read: read, write: write, delete: delete,
+    );
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    WalkthroughAnchors.reset();
+    var dockTaps = 0;
+    await tester.pumpWidget(MaterialApp(
+      home: Stack(
+        children: [
+          HomeScreen(
+            email: owner,
+            weatherApi: WeatherApiClient(client: _mockWeather()),
+            tabsBackend: backend,
+            healthRepository: HealthRepository(hc: hc, backend: backend),
+            healthConnectService: hc,
+            healthHistoryStore: scoreStore,
+            dailyScoreSnapshotCapture: ({bool force = false}) async => true,
+            settingsStore: settings,
+          ),
+          Positioned(
+            left: 0, right: 0, bottom: 0,
+            child: WalkthroughAnchor(
+              spot: WalkthroughSpot.dock,
+              child: NavDock(
+                selected: DockTab.home,
+                onSelect: (_) => dockTaps++,
+              ),
+            ),
+          ),
+        ],
+      ),
+    ));
+    await _bridge(tester);
+    await _dismissCelebrationIfShown(tester);
+    if (find.byType(BadgeUnlockDialog).evaluate().isNotEmpty) {
+      await tester.tap(find.descendant(
+        of: find.byType(BadgeUnlockDialog), matching: find.text('Done'),
+      ));
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+
+    Future<void> openDevOptions() async {
+      await tester.tap(find.byKey(const ValueKey('home_settings_gear')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
+      expect(find.byType(SettingsScreen), findsOneWidget);
+      final settingsScroll = find.descendant(
+        of: find.byType(SettingsScreen), matching: find.byType(Scrollable),
+      ).first;
+      final dev = find.byKey(const ValueKey('developer_terminal_entry'));
+      await tester.scrollUntilVisible(dev, 400, scrollable: settingsScroll);
+      await tester.tap(dev);
+      await tester.pump();
+      final replay = find.byKey(
+        const ValueKey('dev_replay_onboarding_walkthrough'),
+      );
+      // Settings' sub-pages reuse the ListView; the old menu offset
+      // can still be near the bottom of the Developer Terminal.
+      await tester.scrollUntilVisible(replay, -400, scrollable: settingsScroll);
+      expect(replay, findsOneWidget);
+    }
+
+    Future<void> requestReplay() async {
+      await tester.tap(find.byKey(
+        const ValueKey('dev_replay_onboarding_walkthrough'),
+      ));
+      // The result of Navigator.push resolves before the reverse
+      // transition. Replay must not surface over the closing Settings.
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text("You're all set up"), findsNothing);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+    }
+
+    await openDevOptions();
+    await requestReplay();
+    expect(find.byType(SettingsScreen), findsNothing);
+    expect(find.text("You're all set up"), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('walkthrough_start')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('How are you feeling?'), findsNothing);
+    expect(find.text('Your day at a glance'), findsOneWidget);
+    // Walk to the dock using actual Home's currently visible anchors.
+    for (var i = 0; i < kWalkthroughSteps.length; i++) {
+      if (find.text('Getting around').evaluate().isNotEmpty) break;
+      await tester.tap(find.byKey(const ValueKey('walkthrough_next')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+    }
+    expect(find.text('Getting around'), findsOneWidget);
+    final dockRect = WalkthroughAnchors.rectOf(WalkthroughSpot.dock)!;
+    await tester.tapAt(dockRect.centerRight - const Offset(20, 0));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(dockTaps, 0);
+    await tester.tap(find.byKey(const ValueKey('walkthrough_skip')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.byKey(const ValueKey('walkthrough_coach_card')), findsNothing);
+
+    await openDevOptions();
+    await requestReplay();
+    expect(find.text("You're all set up"), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text("You're all set up"), findsNothing);
+    expect(find.byKey(const ValueKey('home_settings_gear')), findsOneWidget);
+
+    // A stale Developer Terminal must never replay on a new auth epoch,
+    // even if the replacement account is the same email.
+    await openDevOptions();
+    await session.saveSession(
+      token: 'replacement',
+      refreshToken: 'refresh',
+      email: owner,
+    );
+    await requestReplay();
+    expect(find.text("You're all set up"), findsNothing);
+    expect(flags, originalFlags);
+    await _bridge(tester);
   });
 }

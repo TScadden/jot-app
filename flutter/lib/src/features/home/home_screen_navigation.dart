@@ -183,26 +183,77 @@ extension _HomeNavigation on _HomeScreenState {
     bool openProgressReports = false,
     bool openMembership = false,
   }) async {
-    await Navigator.of(context).push(
-      SlidePageRoute(
-        reducedMotion: animationsDisabled(context),
-        builder: (_) => SettingsScreen(
-          email: widget.email,
-          onLogout: widget.onLogout,
-          backend: _backend,
-          settingsStore: widget.settingsStore,
-          healthConnectService: widget.healthConnectService,
-          billingService: widget.billingService,
-          revenueCatService: widget.revenueCatService,
-          openAiKnowledge: openAiKnowledge,
-          openProgressReports: openProgressReports,
-          openMembership: openMembership,
-        ),
+    final owner = widget.email?.trim().toLowerCase();
+    // Capture the auth epoch at entry without delaying the Settings
+    // transition. A replay cannot cross a sign-out/sign-in.
+    final session = owner == null || owner.isEmpty
+        ? Future<({String owner, int generation})?>.value()
+        : _captureWalkthroughSession();
+    final route = SlidePageRoute<SettingsResult>(
+      reducedMotion: animationsDisabled(context),
+      builder: (_) => SettingsScreen(
+        email: widget.email,
+        onLogout: widget.onLogout,
+        backend: _backend,
+        settingsStore: widget.settingsStore,
+        healthConnectService: widget.healthConnectService,
+        billingService: widget.billingService,
+        revenueCatService: widget.revenueCatService,
+        openAiKnowledge: openAiKnowledge,
+        openProgressReports: openProgressReports,
+        openMembership: openMembership,
+        allowOnboardingReplay: owner != null && owner.isNotEmpty,
       ),
     );
+    final result = await Navigator.of(context).push(route);
     if (!mounted) return;
     _backend.invalidateSyncPull();
     unawaited(_loadCounters());
+    if (result != SettingsResult.replayOnboardingWalkthrough) return;
+
+    // A push result arrives before the reverse slide completes.
+    // Only the fully visible, still-current Home can present a tour.
+    await route.completed;
+    final captured = await session;
+    if (!mounted ||
+        captured == null ||
+        captured.owner != owner ||
+        captured != await _captureWalkthroughSession() ||
+        !mounted ||
+        widget.email?.trim().toLowerCase() != owner ||
+        ModalRoute.of(context)?.isCurrent != true ||
+        _replayRoute != null) {
+      return;
+    }
+    if (_homeScrollController.hasClients) {
+      _homeScrollController.jumpTo(
+        _homeScrollController.position.minScrollExtent,
+      );
+    }
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted ||
+        captured != await _captureWalkthroughSession() ||
+        !mounted ||
+        widget.email?.trim().toLowerCase() != owner ||
+        ModalRoute.of(context)?.isCurrent != true ||
+        _replayRoute != null) {
+      return;
+    }
+    final replay = WalkthroughReplayRoute();
+    _replayRoute = replay;
+    try {
+      await Navigator.of(context, rootNavigator: true).push(replay);
+    } finally {
+      if (identical(_replayRoute, replay)) _replayRoute = null;
+    }
+  }
+
+  Future<({String owner, int generation})?> _captureWalkthroughSession() async {
+    try {
+      return await _backend.captureCoachActionSession();
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<void> _openWrappedFromBanner() async {

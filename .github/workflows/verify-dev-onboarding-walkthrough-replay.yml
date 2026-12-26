@@ -1,0 +1,50 @@
+name: Verify onboarding walkthrough replay
+
+on:
+  push:
+    branches: [rusty/dev-onboarding-walkthrough-replay]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-dev-onboarding-walkthrough-replay-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - name: Install dependencies
+        working-directory: flutter
+        run: flutter pub get
+      - name: Analyze changed Dart surfaces
+        working-directory: flutter
+        run: >
+          flutter analyze
+          lib/src/features/settings/settings_screen.dart
+          lib/src/features/home/home_screen.dart
+          lib/src/features/home/home_screen_navigation.dart
+          lib/src/features/home/home_screen_layout.dart
+          lib/src/features/onboarding/walkthrough/walkthrough_anchors.dart
+          lib/src/features/onboarding/walkthrough/walkthrough_overlay.dart
+          test/walkthrough_test.dart
+          test/walkthrough_capture_test.dart
+          test/streak_dev_access_test.dart
+      - name: Verify replay, dev gate, existing tour and navigation
+        working-directory: flutter
+        run: >
+          flutter test
+          test/walkthrough_test.dart
+          test/walkthrough_capture_test.dart
+          test/streak_dev_access_test.dart
+          test/lab_settingsgear_test.dart
+          test/settings_system_back_test.dart
+          test/onboarding_r32_test.dart
