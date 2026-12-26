@@ -2170,8 +2170,17 @@ class HealthHistorySync {
       // failed.
       final spikeWalkAttemptedDates = <String>{};
       final spikeWalkFailedDates = <String>{};
-      final batteryWalkDays =
-          <({String dateStr, List<HrSample> samples, int? spikeCount})>[];
+      // Crash fix (Dec 26, 2026): the staged days carry their
+      // DATE, never their samples. This list used to hold every
+      // clean day's full raw sample list for the whole pass — up
+      // to 180 days on a backfill — alongside the series store's
+      // own copy, so one pass over a dataset with tens of
+      // thousands of samples a day marched hundreds of megabytes
+      // of live objects into RAM and Android killed the process.
+      // Each day's series is written to the series store as it
+      // lands (just above), so the battery phase reads the one
+      // day it is working on back and holds nothing else.
+      final batteryWalkDays = <({String dateStr, int? spikeCount})>[];
       {
         // Intraday heart-read fix (Dec 4, 2026) — the leg is
         // DAY-GRANULAR: each due day is read with the chunked
@@ -2491,7 +2500,6 @@ class HealthHistorySync {
           // score-write phase of this same pass.
           batteryWalkDays.add((
             dateStr: dateStr,
-            samples: dayOutcome.value,
             spikeCount: summary?.spikeCount,
           ));
         }
@@ -2725,10 +2733,12 @@ class HealthHistorySync {
         final todayStr = _historyDateStr(now);
         for (final walked in batteryWalkDays) {
           if (walked.dateStr == todayStr) continue;
+          final samples = await _walkedDaySamples(walked.dateStr);
+          if (samples == null) continue;
           await _updateBatteryForDay(
             dateStr: walked.dateStr,
             todayStr: todayStr,
-            samples: walked.samples,
+            samples: samples,
             nowMs: nowMs,
             historyStamp: stamp,
             admission: batteryAdmission,
@@ -2797,10 +2807,12 @@ class HealthHistorySync {
         );
         for (final walked in batteryWalkDays) {
           if (walked.dateStr != todayStr) continue;
+          final samples = await _walkedDaySamples(walked.dateStr);
+          if (samples == null) continue;
           await _updateBatteryForDay(
             dateStr: walked.dateStr,
             todayStr: todayStr,
-            samples: walked.samples,
+            samples: samples,
             nowMs: nowMs,
             historyStamp: stamp,
             admission: batteryAdmission,
@@ -3118,6 +3130,24 @@ class HealthHistorySync {
       );
     } catch (_) {
       // Optional recovery must not fail capture or block Home.
+    }
+  }
+
+  /// The samples of a day the spike walk just wrote, read back
+  /// from the series store for the battery phase (crash fix,
+  /// Dec 26, 2026 — the walk no longer carries them in memory).
+  ///
+  /// Null when the day cannot be read back: the battery update
+  /// for that day is skipped and the day stays as it was, which
+  /// is what happened before this pass ran. The walk writes
+  /// every clean day it stages, so a null here means the write
+  /// or the read failed, not that the data was never had.
+  Future<List<HrSample>?> _walkedDaySamples(String dateStr) async {
+    try {
+      final day = await _seriesStore.readDay(dateStr);
+      return day?.samples;
+    } catch (_) {
+      return null;
     }
   }
 

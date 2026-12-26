@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/heart_day_series_store.dart';
@@ -297,6 +299,92 @@ void main() {
       expect(b.peekDay('2026-12-01'), isNull);
       expect(await b.readDay('2026-12-01'), isNotNull);
       expect(b.peekDay('2026-12-01'), isNotNull);
+    });
+
+    // Crash fix (Dec 26, 2026): residency is bounded. A capture
+    // pass writes every clean day it walks — up to 180 on a
+    // backfill — and each day's raw series is tens of thousands
+    // of samples on a real dataset. Holding them all cost the
+    // process its life (an Android memory kill: no Dart error,
+    // only an unclean exit). Disk stays the source of truth, so
+    // an evicted day must still read back whole.
+    test('residency is bounded: a long walk keeps only the last '
+        'few days in memory, and every evicted day reads back '
+        'from disk', () async {
+      final fs = _MemFs();
+      final a = fs.newStore();
+      final written = <String>[];
+      for (var i = 1; i <= 40; i++) {
+        final dateStr = '2026-11-${i.toString().padLeft(2, '0')}';
+        written.add(dateStr);
+        await a.writeDay(
+          dateStr: dateStr,
+          samples: [_s(1000 + i, 60 + i)],
+          coveredThroughMs: 9999,
+          complete: true,
+          ownerEmail: 'a@b.c',
+        );
+        await _flush(a);
+      }
+      final resident =
+          written.where((d) => a.peekDay(d) != null).toList();
+      expect(resident.length,
+          lessThanOrEqualTo(HeartDaySeriesStore.residentDays),
+          reason: 'every walked day stayed in memory');
+      // The most recent write is one of the survivors, and the
+      // first days are gone.
+      expect(a.peekDay(written.last), isNotNull);
+      expect(a.peekDay(written.first), isNull);
+      // Eviction is not loss: each day is on disk, known to the
+      // store, and reads back with its own samples.
+      for (final d in written) {
+        expect(a.hasDay(d), isTrue, reason: '$d left the index');
+        final back = await a.readDay(d);
+        expect(back, isNotNull, reason: '$d did not read back');
+        expect(back!.samples.single.bpm,
+            60 + written.indexOf(d) + 1,
+            reason: '$d read back the wrong day');
+      }
+    });
+
+    test('a day whose write has not landed yet is never evicted',
+        () async {
+      final fs = _MemFs();
+      final a = fs.newStore();
+      // Hold every disk write open, so each day's persist stays
+      // queued on the write chain while the next days arrive.
+      final gate = Completer<void>();
+      a.debugSetIO(
+        readDay: (d) async => fs.dayFiles[d],
+        writeDay: (d, j) async {
+          await gate.future;
+          fs.dayFiles[d] = j;
+        },
+        deleteDay: (d) async => fs.dayFiles.remove(d),
+        readIndex: () async => fs.indexJson,
+        writeIndex: (j) async => fs.indexJson = j,
+      );
+      final written = <String>[];
+      for (var i = 1; i <= 12; i++) {
+        final dateStr = '2026-11-${i.toString().padLeft(2, '0')}';
+        written.add(dateStr);
+        await a.writeDay(
+          dateStr: dateStr,
+          samples: [_s(1000 + i, 60 + i)],
+          coveredThroughMs: 9999,
+          complete: true,
+          ownerEmail: 'a@b.c',
+        );
+      }
+      for (final d in written) {
+        expect(a.peekDay(d), isNotNull,
+            reason: '$d was evicted before its write landed');
+      }
+      gate.complete();
+      await _flush(a);
+      for (final d in written) {
+        expect(fs.dayFiles[d], isNotNull, reason: '$d never reached disk');
+      }
     });
   });
 }
