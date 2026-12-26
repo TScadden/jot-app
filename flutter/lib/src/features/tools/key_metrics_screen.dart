@@ -18,6 +18,7 @@ import 'package:tabs_lab/src/features/home/vitals_strip.dart';
 import 'package:tabs_lab/src/features/tools/tool_profile_read.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/notel_glass.dart';
+import 'package:tabs_lab/src/theme/skeleton.dart';
 import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
 /// Key Metrics — Flutter port of the native `KeyMetricsScreen.kt`.
@@ -1799,12 +1800,15 @@ class MetricTile extends StatelessWidget {
                                         color: NotelColors.textSecondary)),
                             ],
                           )
+                        else if (customNote == null && isLoading)
+                          // An unobtrusive status replaces the blank value
+                          // skeleton. Keep the app's reduced-motion-aware
+                          // pulse only while this actual read is pending.
+                          SkeletonGroup(
+                            child: Text('Syncing…', style: noteStyle),
+                          )
                         else
-                          Text(
-                            customNote ??
-                                (isLoading ? 'Syncing…' : 'No Data Recorded'),
-                            style: noteStyle,
-                          ),
+                          Text(customNote ?? 'No Data Recorded', style: noteStyle),
                         if (subtitle != null && hasValue && customNote == null)
                           Padding(
                             padding: const EdgeInsets.only(top: 3),

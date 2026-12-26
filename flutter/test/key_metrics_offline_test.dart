@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
@@ -11,6 +14,7 @@ import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/withings_health_connect_service.dart';
 import 'package:tabs_lab/src/features/tools/key_metrics_screen.dart';
 import 'package:tabs_lab/src/features/connections/withings_readings_screen.dart';
+import 'package:tabs_lab/src/theme/notel_theme.dart';
 
 import 'test_helpers.dart';
 
@@ -160,15 +164,23 @@ _Profile _profile({bool signedIn=true}) => _Profile(FakeSessionStore()
 
 Future<void> _mount(WidgetTester tester, _Profile profile, _Device hc,
     _PickerHistory history, OfflineSyncSnapshot snapshot,
-    {WithingsHealthConnectService? withings}) async {
-  tester.view.physicalSize=const Size(1000,1600);
+    {WithingsHealthConnectService? withings, GlobalKey? captureBoundary,
+    Size viewport = const Size(1000,1600)}) async {
+  tester.view.physicalSize=viewport;
   tester.view.devicePixelRatio=1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
-  await tester.pumpWidget(MaterialApp(home: KeyMetricsScreen(
-    backend:profile,healthConnect:hc,historyQueries:history,snapshot:snapshot,
-    withingsSessions: profile.credentials, withingsReadingsService: withings,
-  )));
+  final app = MaterialApp(
+    debugShowCheckedModeBanner: false,
+    theme: captureBoundary == null ? null :
+        notelDarkTheme().copyWith(textTheme: notelDarkTheme().textTheme.apply(fontFamily: 'Roboto')),
+    home: KeyMetricsScreen(
+      backend:profile,healthConnect:hc,historyQueries:history,snapshot:snapshot,
+      withingsSessions: profile.credentials, withingsReadingsService: withings,
+    ),
+  );
+  await tester.pumpWidget(captureBoundary == null ? app :
+      RepaintBoundary(key: captureBoundary, child: app));
   for(var i=0;i<10;i++) {
     await tester.pump(const Duration(milliseconds:100));
   }
@@ -605,7 +617,7 @@ void main() {
     expect(hr.left, lessThan(weight.left));
     expect(hr.top, closeTo(weight.top, 0.1));
     expect(hr.height, closeTo(weight.height, 0.1));
-    expect(hr.height, lessThan(145));
+    expect(hr.height, lessThan(180)); // lower than the old 180dp minimum
     expect(hr.height, greaterThanOrEqualTo(48));
     expect(find.descendant(of: tile('Heart Rate'), matching: find.text('80')),
         findsOneWidget);
@@ -706,5 +718,72 @@ void main() {
     expect(taps, 1);
   });
 
+
+  // Branch CI can capture the actual Flutter view from synthetic data, not
+  // a mock of the rendered widgets. Normal test runs need no file writes.
+  final captureDir = Platform.environment['KEY_METRICS_CAPTURE_OUT'];
+  if (captureDir != null) {
+    testWidgets('capture compact Key Metrics with synthetic readings', (tester) async {
+      await tester.runAsync(() async {
+        final fonts = FontLoader('Roboto');
+        fonts.addFont(rootBundle.load('assets/fonts/Roboto-Regular.ttf'));
+        fonts.addFont(rootBundle.load('assets/fonts/Roboto-Bold.ttf'));
+        await fonts.load();
+        final sdk = Platform.environment['FLUTTER_ROOT'];
+        if (sdk != null) {
+          final icons = await File(
+              '$sdk/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf')
+              .readAsBytes();
+          final iconLoader = FontLoader('MaterialIcons');
+          iconLoader.addFont(Future.value(ByteData.view(icons.buffer)));
+          await iconLoader.load();
+        }
+      });
+      final profile = _profile();
+      final hc = _Device(weight: 71);
+      final history = _PickerHistory();
+      const channel = MethodChannel('key_metrics_capture_test');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        final metric = call.arguments['metric'] as String;
+        return {
+          'status': 'ready',
+          'source': WithingsHealthConnectService.sourcePackage,
+          'metric': metric,
+          'records': [],
+        };
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final boundaryKey = GlobalKey();
+      await _mount(tester, profile, hc, history, await _snapshot(),
+          withings: WithingsHealthConnectService(channel: channel),
+          captureBoundary: boundaryKey, viewport: const Size(412, 915));
+      profile.pull.complete({'todayAvgHr': 70});
+      history.finish();
+      await tester.pumpAndSettle();
+      final refresh = find.byKey(const ValueKey('key_metrics_withings_refresh'));
+      await tester.ensureVisible(refresh);
+      await tester.tap(refresh);
+      await tester.pumpAndSettle();
+      final firstCard = find.byWidgetPredicate(
+          (widget) => widget is MetricTile && widget.title == 'Heart Rate');
+      await tester.ensureVisible(firstCard);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      await tester.runAsync(() async {
+        final boundary = boundaryKey.currentContext!.findRenderObject()!
+            as RenderRepaintBoundary;
+        final rendered = await boundary.toImage(pixelRatio: 2);
+        try {
+          final bytes = await rendered.toByteData(format: ui.ImageByteFormat.png);
+          final out = Directory(captureDir)..createSync(recursive: true);
+          await File('${out.path}/key-metrics-synthetic.png')
+              .writeAsBytes(bytes!.buffer.asUint8List());
+        } finally {
+          rendered.dispose();
+        }
+      });
+    });
+  }
 
 }

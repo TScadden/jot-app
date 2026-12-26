@@ -31,8 +31,17 @@ jobs:
       - name: Verify Key Metrics and adjacent entry points
         working-directory: flutter
         shell: bash
+        env:
+          KEY_METRICS_CAPTURE_OUT: ${{ runner.temp }}/key-metrics-capture
         run: |
           mapfile -t tests < <(grep -l 'features/tools/key_metrics_screen.dart' test/*.dart)
           test "${#tests[@]}" -gt 0
           printf '%s\n' "${tests[@]}"
           flutter test "${tests[@]}"
+      - name: Upload synthetic Flutter preview
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: key-metrics-synthetic-preview
+          path: ${{ runner.temp }}/key-metrics-capture/key-metrics-synthetic.png
+          if-no-files-found: error
