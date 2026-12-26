@@ -685,10 +685,24 @@ class DailyScoreEngine {
   /// [completeOnlyDate] identifies today for post-capture callers.
   /// Every date uses the same two-component minimum.
   /// [onlyDate] limits a partial capture's run to that single day.
+  ///
+  /// [pullAtMs] overrides the pull stamp this run records on the
+  /// scores it writes (see `scorePullAtMs` below). The post-capture
+  /// run passes its OWN capture's clock: that run scores the data
+  /// its capture just merged, and it happens BEFORE the same pass
+  /// reaches `markCaptured`, so `store.lastCaptureMs` still names
+  /// the PREVIOUS capture there. On a device where captures had
+  /// been failing to complete (Dec 26, 2026), the previous stamp
+  /// could be days old, and the watch's provenance gate — which
+  /// rejects a score whose pull predates the scored day — then
+  /// nulled a score computed minutes ago from today's own
+  /// readings. Every other caller omits it and keeps the stored
+  /// stamp's meaning exactly.
   Future<int> computeMissingScores({
     String? beforeDate,
     String? completeOnlyDate,
     String? onlyDate,
+    int? pullAtMs,
   }) async {
     try {
       final days = await store.readAll();
@@ -733,7 +747,7 @@ class DailyScoreEngine {
           // merged data the store holds). Null when no capture has
           // ever landed, in which case the wear gate treats the
           // score as unproven and does not carry it.
-          scorePullAtMs: store.lastCaptureMs,
+          scorePullAtMs: pullAtMs ?? store.lastCaptureMs,
         );
         if (ok) {
           written++;
