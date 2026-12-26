@@ -153,6 +153,7 @@ class HeartDaySeriesStore {
   void debugReset() {
     _readGeneration++;
     _days.clear();
+    _unpersisted.clear();
     _knownDates.clear();
     _persistedSignatures.clear();
     _ownerEmail = null;
@@ -161,7 +162,50 @@ class HeartDaySeriesStore {
     _writeChain = Future.value();
   }
 
+  /// The RESIDENT days — insertion-ordered, most recently
+  /// touched last (Dart maps keep insertion order, so a
+  /// remove-then-insert is a touch). Bounded by
+  /// [residentDays]: see [_putResident].
   final Map<String, HeartDaySeries> _days = {};
+
+  /// How many days of raw series stay IN MEMORY at once.
+  ///
+  /// Crash fix (Dec 26, 2026) — this map used to be unbounded,
+  /// so it held one entry per day the store had ever touched,
+  /// each entry the day's FULL raw sample list. The capture's
+  /// spike walk writes every clean day it reads (up to 180 on a
+  /// backfill pass) and the Heart history scan reads them back,
+  /// so a pass marched the whole window into RAM and nothing
+  /// ever evicted it. On a dataset with tens of thousands of
+  /// samples a day that is hundreds of megabytes of live
+  /// objects, and Android killed the process seconds after
+  /// launch — no Dart error to catch, so the breadcrumb showed
+  /// `uncleanExitAtMs` set with `lastFatal` null.
+  ///
+  /// Residency is only a speed-up: every day is on disk, and
+  /// [readDay] falls back to the file. The screens that peek
+  /// synchronously want today and yesterday (see the warm in
+  /// [_loadIndex]); the extra slots cover a day being compared
+  /// against its neighbours.
+  static const int residentDays = 4;
+
+  /// Days whose newest series is not yet on disk. They are
+  /// never evicted: dropping one would send the next
+  /// [readDay] to a file that is still behind.
+  final Set<String> _unpersisted = {};
+
+  /// Inserts [day] as the most recently touched resident and
+  /// evicts the oldest residents past [residentDays].
+  void _putResident(String dateStr, HeartDaySeries day) {
+    _days.remove(dateStr);
+    _days[dateStr] = day;
+    if (_days.length <= residentDays) return;
+    for (final d in _days.keys.toList()) {
+      if (_days.length <= residentDays) break;
+      if (d == dateStr || _unpersisted.contains(d)) continue;
+      _days.remove(d);
+    }
+  }
 
   /// Every date believed to have a file on disk, loaded or
   /// not. The index persists THIS set — persisting only the
@@ -213,7 +257,11 @@ class HeartDaySeriesStore {
   /// persisted series anywhere.
   Future<HeartDaySeries?> readDay(String dateStr) async {
     final mem = _days[dateStr];
-    if (mem != null) return mem;
+    if (mem != null) {
+      // Touch: a day read again is the one worth keeping.
+      _putResident(dateStr, mem);
+      return mem;
+    }
     final generation = _readGeneration;
     final owner = _ownerEmail;
     try {
@@ -238,7 +286,7 @@ class HeartDaySeriesStore {
         unawaited(_deleteDayFile(dateStr));
         return null;
       }
-      _days[dateStr] = parsed;
+      _putResident(dateStr, parsed);
       _knownDates.add(dateStr);
       return parsed;
     } catch (_) {
@@ -399,6 +447,7 @@ class HeartDaySeriesStore {
           unawaited(_deleteDayFile(d));
         }
         _days.clear();
+        _unpersisted.clear();
         _knownDates.clear();
         _ownerEmail = email;
         await _persistIndex(const []);
@@ -444,6 +493,7 @@ class HeartDaySeriesStore {
       _readGeneration++;
       final dates = _knownDates.toList();
       _days.clear();
+      _unpersisted.clear();
       _knownDates.clear();
       _ownerEmail = email;
       for (final d in dates) {
@@ -500,22 +550,33 @@ class HeartDaySeriesStore {
   final Map<String, String> _persistedSignatures = {};
 
   Future<void> _persistDay(HeartDaySeries day) {
+    _unpersisted.add(day.dateStr);
     final task = _writeChain.then((_) async {
-      // A date pruned after this write was queued is no
-      // longer in the known set: skip the write, or the
-      // prune's delete would be undone by the resurrection.
-      if (!_knownDates.contains(day.dateStr)) return;
-      final signature = _daySignature(day, _ownerEmail);
-      if (_persistedSignatures[day.dateStr] == signature) return;
       try {
-        final encoded = _encodeDayAsync(day, _ownerEmail);
-        await _writeDayFile(
-            day.dateStr, encoded is String ? encoded : await encoded);
-        _persistedSignatures[day.dateStr] = signature;
-        await _persistIndex(_knownDates.toList()..sort());
-      } catch (_) {
-        // A failed persist loses only the speed-up; the read
-        // paths remain the fallback, exactly as before.
+        // A date pruned after this write was queued is no
+        // longer in the known set: skip the write, or the
+        // prune's delete would be undone by the resurrection.
+        if (!_knownDates.contains(day.dateStr)) return;
+        final signature = _daySignature(day, _ownerEmail);
+        if (_persistedSignatures[day.dateStr] == signature) return;
+        try {
+          final encoded = _encodeDayAsync(day, _ownerEmail);
+          await _writeDayFile(
+              day.dateStr, encoded is String ? encoded : await encoded);
+          _persistedSignatures[day.dateStr] = signature;
+          await _persistIndex(_knownDates.toList()..sort());
+        } catch (_) {
+          // A failed persist loses only the speed-up; the read
+          // paths remain the fallback, exactly as before. Drop
+          // the recorded signature so the next write retries
+          // rather than matching and skipping.
+          _persistedSignatures.remove(day.dateStr);
+        }
+      } finally {
+        // The day is settled either way: it may be evicted from
+        // residency now (a failed write leaves the file behind,
+        // which the next pass rewrites).
+        _unpersisted.remove(day.dateStr);
       }
     });
     _writeChain = task;
@@ -553,7 +614,7 @@ class HeartDaySeriesStore {
       coveredThroughMs: coveredThroughMs,
       complete: complete,
     );
-    _days[dateStr] = day;
+    _putResident(dateStr, day);
     _knownDates.add(dateStr);
     unawaited(_persistDay(day));
     _prune(DateTime.now());
@@ -598,7 +659,7 @@ class HeartDaySeriesStore {
       coveredThroughMs: watermark,
       complete: complete || (existing?.complete ?? false),
     );
-    _days[dateStr] = day;
+    _putResident(dateStr, day);
     _knownDates.add(dateStr);
     unawaited(_persistDay(day));
   }
