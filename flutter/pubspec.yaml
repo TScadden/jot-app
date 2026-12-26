@@ -78,12 +78,12 @@ dependencies:
   # flutter_timezone supplies the device's IANA zone so daily
   # schedules land on local wall-clock times; timezone is the data
   # library flutter_local_notifications builds TZDateTime from.
-  flutter_local_notifications: 20.1.0
+  flutter_local_notifications: 23.2.0
   # Daily Score background scoring (founder amendment #2, Oct 20,
   # 2026): periodic WorkManager task running the snapshot + gated
   # scoring pipeline with the app closed. Platform-deferred
   # execution only — no exact alarms.
-  workmanager: ^0.10.9
+  workmanager: ^0.10.11
   # Health Connect bridge as a local plugin package: the generated
   # plugin registrant registers HealthConnectBridgePlugin on EVERY
   # FlutterEngine (main + WorkManager background), so the channel
@@ -113,7 +113,7 @@ dependencies:
   wear_bridge:
     path: plugins/wear_bridge
   flutter_timezone: ^5.1.1
-  timezone: 0.10.1
+  timezone: 0.11.2
   flutter_secure_storage: ^11.2.0
   # Round 50 — home-screen widget bridge (Android AppWidget data
   # sync; the widget itself is native RemoteViews under android/).
@@ -130,7 +130,7 @@ dependencies:
   # for that divergence).
   pdf: ^3.11.3
   printing: ^5.14.2
-  path_provider: ^2.1.5
+  path_provider: ^2.1.7
   ffi: ^2.2.0
   # Round 66 — printing's loose image constraint (>=4.1.0 <=5.0.0)
   # resolves image 4.11.0, whose PNG decoder calls an archive API
@@ -155,7 +155,7 @@ dependencies:
   # --dart-define=REVENUECAT_IOS_API_KEY (empty = unconfigured =
   # iOS purchases honestly unavailable; see RevenueCatConfig).
   purchases_flutter: ^11.0.4
-  sentry_flutter: ^10.2.0
+  sentry_flutter: ^10.10.0
   # Push infrastructure (Dec 3, 2026) — Firebase Core + Cloud
   # Messaging (true server push for friend events; see
   # lib/src/data/push_token_service.dart) and Crashlytics (the
