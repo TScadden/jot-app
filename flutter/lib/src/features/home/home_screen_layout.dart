@@ -51,7 +51,7 @@ extension _HomeLayout on _HomeScreenState {
                 spot: WalkthroughSpot.feeling,
                 child: Padding(
                 key: const ValueKey('home_header_center'),
-                padding: const EdgeInsets.symmetric(horizontal: 62),
+                padding: const EdgeInsets.symmetric(horizontal: 64),
                 // Answering drops the chips out of the header,
                 // then the bar fades back in (HomeHeaderCenter).
                 child: HomeHeaderCenter(
@@ -125,7 +125,7 @@ extension _HomeLayout on _HomeScreenState {
                                                   BorderRadius.circular(2),
                                             ),
                                           ),
-                                          const SizedBox(height: 5),
+                                          const SizedBox(height: 4),
                                           Container(
                                             width: 12,
                                             height: 3,
@@ -222,7 +222,7 @@ extension _HomeLayout on _HomeScreenState {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const SizedBox(height: 18),
+          const SizedBox(height: 16),
           StaggeredEntrance(
             index: 0,
             child: WalkthroughAnchor(
@@ -264,7 +264,7 @@ extension _HomeLayout on _HomeScreenState {
           if (_hcWedged && !_healthRepo.hc.isIOS)
             Padding(
               padding: const EdgeInsets.symmetric(
-                  horizontal: 16.0, vertical: 2.0),
+                  horizontal: 16, vertical: 2),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
@@ -316,7 +316,7 @@ extension _HomeLayout on _HomeScreenState {
           if (_wrappedPayload != null && !_wrappedViewed)
             Padding(
               padding: const EdgeInsets.symmetric(
-                  horizontal: 16.0, vertical: 2.0),
+                  horizontal: 16, vertical: 2),
               child: Material(
                 color: NotelColors.surface,
                 borderRadius: BorderRadius.circular(16),
@@ -326,7 +326,7 @@ extension _HomeLayout on _HomeScreenState {
                   onTap: () => unawaited(_openWrappedFromBanner()),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 14),
+                        horizontal: 16, vertical: 16),
                     child: Row(
                       children: [
                         Icon(Icons.celebration,
@@ -465,7 +465,7 @@ extension _HomeLayout on _HomeScreenState {
           ),
           // Clearance so the last content never hides behind the
           // floating nav dock (dock ≈ 56dp + 12dp + nav inset).
-          const SizedBox(height: 110),
+          const SizedBox(height: 112),
         ],
       ),
     );

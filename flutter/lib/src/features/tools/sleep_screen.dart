@@ -936,7 +936,7 @@ class _SleepScreenState extends State<SleepScreen> {
       body: _loading
           ? const SkeletonGroup(
               child: Padding(
-                padding: EdgeInsets.fromLTRB(16, 16, 16, 110),
+                padding: EdgeInsets.fromLTRB(16, 16, 16, 112),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -1032,7 +1032,7 @@ class _SleepScreenState extends State<SleepScreen> {
       onRefresh: _sync,
       child: SingleChildScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 112),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1198,7 +1198,7 @@ class _SleepScreenState extends State<SleepScreen> {
                     borderRadius: BorderRadius.circular(2),
                   ),
                 ),
-                const SizedBox(width: 5),
+                const SizedBox(width: 4),
               ],
               Flexible(
                 child: Text(
@@ -1462,7 +1462,7 @@ class _SleepScreenState extends State<SleepScreen> {
     maxScale = (maxScale * 1.12).round();
 
     return Container(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
       decoration: _cardDecoration,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1559,7 +1559,7 @@ class _SleepScreenState extends State<SleepScreen> {
                   ),
                 ],
                 if (_compareLastWeek) ...[
-                  if (anyTarget) const SizedBox(width: 14),
+                  if (anyTarget) const SizedBox(width: 16),
                   Container(
                     width: 8,
                     height: 8,
@@ -1595,7 +1595,7 @@ class _SleepScreenState extends State<SleepScreen> {
         borderRadius: BorderRadius.circular(999),
         onTap: () => setState(() => _compareLastWeek = !on),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(999),
             color: on ? NotelColors.primary.withValues(alpha: 0.14) : null,
@@ -1722,7 +1722,7 @@ class _SleepScreenState extends State<SleepScreen> {
       borderRadius: BorderRadius.circular(20),
       onTap: _showSleepInfo,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
         decoration: _cardDecoration,
         child: Row(
           children: [
@@ -1833,7 +1833,7 @@ class _SleepScreenState extends State<SleepScreen> {
                 ),
               heading('When to talk to someone'),
               Container(
-                padding: const EdgeInsets.all(14),
+                padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
                   color: NotelColors.surfaceHigh,
                   borderRadius: BorderRadius.circular(14),

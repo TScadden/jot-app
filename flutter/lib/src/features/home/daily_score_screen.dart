@@ -493,7 +493,7 @@ class _DailyScoreScreenState extends State<DailyScoreScreen> {
         _disclaimer(),
         // Dock clearance: 16 (list padding) + 94 = the 110dp
         // standard, so the last row never hides behind the dock.
-        const SizedBox(height: 94),
+        const SizedBox(height: 96),
       ],
     );
   }
@@ -562,7 +562,7 @@ class _DailyScoreScreenState extends State<DailyScoreScreen> {
         borderRadius: BorderRadius.circular(18),
         border: Border.all(color: NotelColors.legacyDarkDivider),
       ),
-      padding: const EdgeInsets.fromLTRB(16, 14, 8, 16),
+      padding: const EdgeInsets.fromLTRB(16, 16, 8, 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -595,7 +595,7 @@ class _DailyScoreScreenState extends State<DailyScoreScreen> {
                   style:
                       TextStyle(fontSize: 13, color: NotelColors.textSecondary),
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 16),
                 // One stacked bar: each part's share of the score.
                 ClipRRect(
                   borderRadius: BorderRadius.circular(4),

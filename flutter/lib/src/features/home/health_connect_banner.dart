@@ -182,7 +182,7 @@ class HealthConnectBanner extends StatelessWidget {
     final isPartial =
         ios == null && status == HealthConnectStatus.partiallyConnected;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 2.0),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
       child: Container(
         decoration: BoxDecoration(
           color: NotelColors.surface,
@@ -207,7 +207,7 @@ class HealthConnectBanner extends StatelessWidget {
               constraints: const BoxConstraints(minHeight: 48),
               child: Padding(
                 padding: const EdgeInsets.symmetric(
-                    horizontal: 12.0, vertical: 8.0),
+                    horizontal: 12, vertical: 8),
                 child: Row(
                   children: [
                     Icon(

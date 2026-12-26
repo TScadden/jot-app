@@ -387,7 +387,7 @@ class _StreakCelebrationScreenState extends State<StreakCelebrationScreen>
             onTap: _skip,
             child: SafeArea(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(22, 60, 22, 26),
+                padding: const EdgeInsets.fromLTRB(24, 60, 24, 24),
                 child: AnimatedBuilder(
                   animation: _seq,
                   builder: (context, _) {
@@ -582,7 +582,7 @@ class _StreakCelebrationScreenState extends State<StreakCelebrationScreen>
             // was server-confirmed for this completion; the gem icon
             // sits beside the base line, as on the Home pill.
             if (data.gemLines.isNotEmpty) ...[
-              const SizedBox(height: 14),
+              const SizedBox(height: 16),
               _fadeUp(
                 _phase(t, _ignitionAt + 420, _ignitionAt + 650),
                 Column(

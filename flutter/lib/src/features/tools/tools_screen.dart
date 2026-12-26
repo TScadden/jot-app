@@ -706,7 +706,7 @@ class _ToolsScreenState extends State<ToolsScreen>
                 builder: (context, constraints) => ListView(
                   key: const ValueKey('tools_scroll'),
                   controller: _scroll,
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 120),
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 120),
                   children: [
                     if (_editMode)
                       const _EditHint()
@@ -715,7 +715,7 @@ class _ToolsScreenState extends State<ToolsScreen>
                         controller: _search,
                         onChanged: (v) => setState(() => _setQuery(v)),
                       ),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 16),
                     if (searching)
                       ..._buildResults()
                     else
@@ -752,7 +752,7 @@ class _ToolsScreenState extends State<ToolsScreen>
                 widthFactor: 1,
                 child: Container(
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
                   decoration: BoxDecoration(
                     color: NotelColors.primary,
                     borderRadius: BorderRadius.circular(12),
@@ -917,7 +917,7 @@ class _ToolsScreenState extends State<ToolsScreen>
       ),
       if (more.isNotEmpty || widget.migraineController != null) ...[
         Padding(
-          padding: const EdgeInsets.fromLTRB(4, 22, 4, 10),
+          padding: const EdgeInsets.fromLTRB(4, 24, 4, 10),
           child: Text(
             'MORE TOOLS',
             style: TextStyle(
@@ -1302,7 +1302,7 @@ class _WrappedCardState extends State<_WrappedCard> {
       children: [
         Icon(running ? Icons.timer_outlined : Icons.celebration,
             size: 40, color: Colors.white),
-        const SizedBox(width: 14),
+        const SizedBox(width: 16),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1360,7 +1360,7 @@ class _WrappedCardState extends State<_WrappedCard> {
                 stops: const [0.0, 0.85],
               ),
             ),
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 18),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
             child: Row(
               children: [
                 Expanded(
@@ -1560,7 +1560,7 @@ class _FeaturedCard extends StatelessWidget {
           const Spacer(),
           for (final item in l!.items)
             Padding(
-              padding: const EdgeInsets.only(top: 7),
+              padding: const EdgeInsets.only(top: 8),
               child: Row(
                 children: [
                   Icon(
@@ -1636,7 +1636,7 @@ class _FeaturedCard extends StatelessWidget {
                 ),
               ),
             Padding(
-              padding: EdgeInsets.all(tall ? 16 : 14),
+              padding: EdgeInsets.all(tall ? 16 : 16),
               child: body,
             ),
         ],
@@ -1756,7 +1756,7 @@ class _ResultRow extends StatelessWidget {
       onTap: onTap,
       behavior: HitTestBehavior.opaque,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         decoration: _cardDecoration(18, premium: showPremiumOutline),
         child: Row(
           children: [

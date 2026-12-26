@@ -171,7 +171,7 @@ class WrappedCardView extends StatelessWidget {
                 borderRadius: BorderRadius.circular(60),
               ),
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 72, vertical: 14),
+                padding: const EdgeInsets.symmetric(horizontal: 72, vertical: 16),
                 child: Text(
                   'Tabs Edition',
                   style: _type(44, weight: FontWeight.w700, color: kWrappedNavy),
@@ -358,7 +358,7 @@ class WrappedCardView extends StatelessWidget {
             child: Column(
               children: [
                 for (var index = 0; index < tiles.length; index += 2) ...[
-                  if (index > 0) const SizedBox(height: 30),
+                  if (index > 0) const SizedBox(height: 32),
                   Row(
                     children: [
                       Expanded(child: _tile(tiles[index].row, tiles[index].icon)),

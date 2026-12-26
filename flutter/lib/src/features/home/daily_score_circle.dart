@@ -507,7 +507,7 @@ class _DailyScoreCircleState extends State<DailyScoreCircle>
               mainAxisSize: MainAxisSize.min,
               children: [
                 pulsed,
-                const SizedBox(width: 5),
+                const SizedBox(width: 4),
                 Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -523,7 +523,7 @@ class _DailyScoreCircleState extends State<DailyScoreCircle>
                     const SizedBox(height: 2),
                     Container(
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 7, vertical: 2),
+                          horizontal: 8, vertical: 2),
                       decoration: BoxDecoration(
                         color: band?.color ?? NotelColors.surfaceHigh,
                         // Chip radius 12 (closed scale §6; native

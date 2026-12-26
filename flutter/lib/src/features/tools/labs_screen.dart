@@ -207,7 +207,7 @@ class _LabsScreenState extends State<LabsScreen> {
               children: [
                 const SizedBox(height: 48),
                 Center(child: _Badge(size: 64, iconSize: 32)),
-                const SizedBox(height: 18),
+                const SizedBox(height: 16),
                 Center(
                   child: Text(_savedView ? 'No reports at last sync' : LabsCopy.emptyTitle,
                       style: TextStyle(
@@ -246,7 +246,7 @@ class _LabsScreenState extends State<LabsScreen> {
                   child: Row(
                     children: [
                       _Badge(size: 46, iconSize: 25),
-                      const SizedBox(width: 14),
+                      const SizedBox(width: 16),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -327,7 +327,7 @@ class _LabsScreenState extends State<LabsScreen> {
     final allOff = flags.every((enabled) => !enabled);
     final mixed = !allOn && !allOff;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       child: Row(
         children: [
           Expanded(
@@ -409,7 +409,7 @@ class _ReportCard extends StatelessWidget {
       borderRadius: BorderRadius.circular(18),
       onTap: onTap,
       child: LabCard(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         child: Row(
           children: [
             Expanded(
@@ -422,7 +422,7 @@ class _ReportCard extends StatelessWidget {
                           fontSize: 15,
                           fontWeight: FontWeight.w700,
                           color: NotelColors.textPrimary)),
-                  const SizedBox(height: 1),
+                  const SizedBox(height: 2),
                   Text(labReportTitle(report.panelNames),
                       style: TextStyle(
                           fontSize: 13, color: NotelColors.textPrimary)),
@@ -447,10 +447,10 @@ class _ReportCard extends StatelessWidget {
                     style: TextStyle(
                         fontSize: 12, color: NotelColors.textSecondary)),
                 if (report.flaggedCount > 0) ...[
-                  const SizedBox(height: 5),
+                  const SizedBox(height: 4),
                   Container(
                     padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                     decoration: BoxDecoration(
                       color: NotelColors.warning.withValues(alpha: 0.14),
                       borderRadius: BorderRadius.circular(7),

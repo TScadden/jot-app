@@ -329,7 +329,7 @@ class _WaterScreenState extends State<WaterScreen> {
   /// margins (9px top) and padding (12 vertical, 16 horizontal).
   Widget _card({required Widget child, Key? key}) => Container(
     key: key,
-    margin: const EdgeInsets.only(top: 9),
+    margin: const EdgeInsets.only(top: 8),
     decoration: NotelGlass.decoration(
       radius: 18,
       lightFallback: BoxDecoration(
@@ -365,7 +365,7 @@ class _WaterScreenState extends State<WaterScreen> {
       child: Row(
         children: [
           icon,
-          const SizedBox(width: 9),
+          const SizedBox(width: 8),
           Text(
             text,
             style: TextStyle(
@@ -806,7 +806,7 @@ class _WaterScreenState extends State<WaterScreen> {
   /// round glass gear that scrolls to the settings section.
   Widget _header() {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 14, 12, 5),
+      padding: const EdgeInsets.fromLTRB(12, 16, 12, 4),
       child: Row(
         children: [
           _roundGlassButton(
@@ -1085,17 +1085,17 @@ class _WaterScreenState extends State<WaterScreen> {
             icon: _glowIcon(Icons.add_circle, NotelColors.primaryText),
             text: WaterStrings.addHeading,
           ),
-          const SizedBox(height: 9),
+          const SizedBox(height: 8),
           Row(
             children: [
               _servingTile(WaterStrings.sip, s.sipMl),
-              const SizedBox(width: 9),
+              const SizedBox(width: 8),
               _servingTile(WaterStrings.glass, s.glassMl),
-              const SizedBox(width: 9),
+              const SizedBox(width: 8),
               _servingTile(WaterStrings.bottle, s.bottleMl),
             ],
           ),
-          const SizedBox(height: 9),
+          const SizedBox(height: 8),
           _customRow(),
           if (_lastAddedId != null) _undoRow(),
         ],
@@ -1124,7 +1124,7 @@ class _WaterScreenState extends State<WaterScreen> {
             child: InkWell(
               onTap: () => unawaited(_addServing(label, ml)),
               child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 7),
+                padding: const EdgeInsets.symmetric(vertical: 8),
                 child: Column(
                   children: [
                     Icon(
@@ -1141,7 +1141,7 @@ class _WaterScreenState extends State<WaterScreen> {
                         color: NotelColors.textPrimary,
                       ),
                     ),
-                    const SizedBox(height: 1),
+                    const SizedBox(height: 2),
                     Text(
                       formatServing(ml, unit),
                       style: TextStyle(
@@ -1167,7 +1167,7 @@ class _WaterScreenState extends State<WaterScreen> {
     final unit = _store.displayUnit;
     return Container(
       height: 46,
-      padding: const EdgeInsets.only(left: 13, right: 6),
+      padding: const EdgeInsets.only(left: 12, right: 6),
       decoration: _insetDecoration,
       child: Row(
         children: [
@@ -1224,7 +1224,7 @@ class _WaterScreenState extends State<WaterScreen> {
               },
             ),
           ),
-          const SizedBox(width: 9),
+          const SizedBox(width: 8),
           Container(
             height: 34,
             decoration: BoxDecoration(
@@ -1243,7 +1243,7 @@ class _WaterScreenState extends State<WaterScreen> {
                 key: const ValueKey('water-custom-add'),
                 onTap: () => unawaited(_addCustomInline()),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 15),
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: Center(
                     child: Text(
                       WaterStrings.add,
@@ -1271,7 +1271,7 @@ class _WaterScreenState extends State<WaterScreen> {
       color: NotelColors.textSecondary,
     );
     return Padding(
-      padding: const EdgeInsets.only(top: 7),
+      padding: const EdgeInsets.only(top: 8),
       child: Row(
         children: [
           Text(WaterStrings.drinkAdded, style: style),
@@ -1377,7 +1377,7 @@ class _WaterScreenState extends State<WaterScreen> {
                 key: ValueKey('water-entry-${entries[i].id}'),
                 onTap: () => unawaited(_editEntry(entries[i])),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 5),
+                  padding: const EdgeInsets.symmetric(vertical: 4),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -1426,7 +1426,7 @@ class _WaterScreenState extends State<WaterScreen> {
                               )
                             else if (entries[i].isAssumed)
                               Padding(
-                                padding: const EdgeInsets.only(top: 1),
+                                padding: const EdgeInsets.only(top: 2),
                                 child: Wrap(
                                   crossAxisAlignment:
                                       WrapCrossAlignment.center,
@@ -1440,8 +1440,8 @@ class _WaterScreenState extends State<WaterScreen> {
                                     ),
                                     Container(
                                       padding: const EdgeInsets.symmetric(
-                                        horizontal: 7,
-                                        vertical: 1,
+                                        horizontal: 8,
+                                        vertical: 2,
                                       ),
                                       decoration: BoxDecoration(
                                         border: Border.all(
@@ -1565,13 +1565,13 @@ class _WaterScreenState extends State<WaterScreen> {
                   )
                 : null,
           ),
-          const SizedBox(height: 9),
+          const SizedBox(height: 8),
           InkWell(
             key: const ValueKey('water-goal-select'),
             onTap: () => unawaited(_editGoal()),
             child: Container(
               height: 40,
-              padding: const EdgeInsets.symmetric(horizontal: 13),
+              padding: const EdgeInsets.symmetric(horizontal: 12),
               decoration: _insetDecoration,
               child: Row(
                 children: [
@@ -1595,7 +1595,7 @@ class _WaterScreenState extends State<WaterScreen> {
               ),
             ),
           ),
-          const SizedBox(height: 7),
+          const SizedBox(height: 8),
           Text(
             WaterStrings.goalHelper,
             style: TextStyle(

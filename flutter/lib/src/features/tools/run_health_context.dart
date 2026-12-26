@@ -37,7 +37,7 @@ class RunHealthContext extends StatelessWidget {
             fontWeight: FontWeight.bold, fontSize: 16)),
           const SizedBox(height: 8),
           for (final stat in stats)
-            Padding(padding: const EdgeInsets.symmetric(vertical: 5),
+            Padding(padding: const EdgeInsets.symmetric(vertical: 4),
               child: Row(children: [
                 Expanded(child: Text(stat.$1, style: TextStyle(color: NotelColors.textSecondary))),
                 Text(stat.$2, style: TextStyle(color: NotelColors.textPrimary, fontWeight: FontWeight.bold)),

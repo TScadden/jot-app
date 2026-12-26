@@ -1431,7 +1431,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
     if (_loading) {
       return const SkeletonGroup(
         child: Padding(
-          padding: EdgeInsets.fromLTRB(16, 16, 16, 110),
+          padding: EdgeInsets.fromLTRB(16, 16, 16, 112),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1491,7 +1491,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
     // the pinned inline add field are gone; creation lives behind
     // the add button's sheet (§2.5).
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 110),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 112),
       children: [
         if (_savedRoster) ...[
           Row(children: [
@@ -1553,7 +1553,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
     final delta = c.deltaPoints;
     return Container(
       key: const ValueKey('habits_consistency_card'),
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
       decoration: BoxDecoration(
         color: NotelColors.surface,
         borderRadius: BorderRadius.circular(16),
@@ -1644,7 +1644,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
                 ),
             ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 16),
           _consistencyHeatmap(c),
           const SizedBox(height: 10),
           _consistencyLegend(),
@@ -1667,7 +1667,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
             : NotelColors.error;
     return Container(
       key: const ValueKey('habits_consistency_delta'),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.14),
         borderRadius: BorderRadius.circular(999),
@@ -1821,12 +1821,12 @@ class _HabitsScreenState extends State<HabitsScreen> {
           'Less',
           style: TextStyle(color: NotelColors.textSecondary, fontSize: 9),
         ),
-        const SizedBox(width: 5),
+        const SizedBox(width: 4),
         for (final s in steps) ...[
           Container(
             width: 9,
             height: 9,
-            margin: const EdgeInsets.only(right: 3),
+            margin: const EdgeInsets.only(right: 4),
             decoration: BoxDecoration(
               color: s == 0
                   ? NotelColors.textSecondary.withValues(alpha: 0.13)
@@ -2151,7 +2151,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     StreakFlame(lit: streak > 0, size: 16),
-                    const SizedBox(width: 3),
+                    const SizedBox(width: 4),
                     Text(
                       '$streak',
                       style: TextStyle(
@@ -2200,7 +2200,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
           Column(
             children: [
               for (var row = 0; row < 7; row++) ...[
-                if (row > 0) const SizedBox(height: 3),
+                if (row > 0) const SizedBox(height: 4),
                 Container(
                   width: 11,
                   height: 11,
@@ -2232,7 +2232,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
         onTap: _writing ? null : () => _toggleHabit(habit),
         child: Container(
           width: double.infinity,
-          padding: const EdgeInsets.symmetric(vertical: 9),
+          padding: const EdgeInsets.symmetric(vertical: 8),
           alignment: Alignment.center,
           // The tick overshoots and clicks into place instead of
           // appearing with the fill (micro_interactions.dart); the
@@ -2242,7 +2242,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
             mainAxisSize: MainAxisSize.min,
             children: [
               PopCheck(checked: checked, color: ink, size: 14),
-              if (checked) const SizedBox(width: 3),
+              if (checked) const SizedBox(width: 4),
               Text(
                 checked ? 'Done' : 'Check in',
                 style: const TextStyle(

@@ -517,7 +517,7 @@ class _MedicationTimelineScreenState extends State<MedicationTimelineScreen> {
       return const Center(child: CircularProgressIndicator());
     }
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 110),
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 112),
       children: [
         Text(
           MedicationTimelineStrings.intro,
@@ -660,7 +660,7 @@ class _MedicationTimelineScreenState extends State<MedicationTimelineScreen> {
   Widget _disclaimerCard(String text) {
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: NotelColors.surfaceHigh.withValues(alpha: 0.5),
         borderRadius: BorderRadius.circular(12),
@@ -763,7 +763,7 @@ class _MedicationTimelineScreenState extends State<MedicationTimelineScreen> {
           borderRadius: BorderRadius.circular(14),
           onTap: () => _openPanel(marker),
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(14),
               border: Border.all(color: NotelColors.cardBorder),
@@ -779,14 +779,14 @@ class _MedicationTimelineScreenState extends State<MedicationTimelineScreen> {
                     color: NotelColors.textPrimary,
                   ),
                 ),
-                const SizedBox(height: 3),
+                const SizedBox(height: 4),
                 Text(
                   marker.dateDisplay,
                   style: TextStyle(
                       fontSize: 12, color: NotelColors.textSecondary),
                 ),
                 if (marker.seeded) ...[
-                  const SizedBox(height: 3),
+                  const SizedBox(height: 4),
                   Text(
                     MedicationTimelineStrings.seededProvenance,
                     style: TextStyle(
@@ -811,7 +811,7 @@ class _MedicationTimelineScreenState extends State<MedicationTimelineScreen> {
           borderRadius: BorderRadius.circular(14),
           onTap: () => _openLane(lane),
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(14),
               border: Border.all(color: NotelColors.cardBorder),
@@ -1027,7 +1027,7 @@ class _MedicationChangePanelState extends State<MedicationChangePanel> {
                     TextStyle(fontSize: 13, color: NotelColors.textSecondary),
               ),
             ],
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
             Text(
               MedicationTimelineStrings.nonCausationDisclaimer,
               style: TextStyle(
@@ -1070,7 +1070,7 @@ class _MedicationChangePanelState extends State<MedicationChangePanel> {
                 MedicationTimelineStrings.windowValue(
                     result.afterAverage!, result.afterScoredDays),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 16),
               Text(
                 MedicationTimelineStrings.ruleNote,
                 style: TextStyle(
@@ -1172,7 +1172,7 @@ class MedicationLaneScreen extends StatelessWidget {
         ),
       ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 110),
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 112),
         children: [
           _segmentStrip(context),
           const SizedBox(height: 20),
@@ -1187,7 +1187,7 @@ class MedicationLaneScreen extends StatelessWidget {
                   onTap: () => _openPanel(context, marker),
                   child: Container(
                     padding: const EdgeInsets.symmetric(
-                        horizontal: 14, vertical: 12),
+                        horizontal: 16, vertical: 12),
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(14),
                       border: Border.all(color: NotelColors.cardBorder),
@@ -1203,7 +1203,7 @@ class MedicationLaneScreen extends StatelessWidget {
                             color: NotelColors.textPrimary,
                           ),
                         ),
-                        const SizedBox(height: 3),
+                        const SizedBox(height: 4),
                         Text(
                           marker.dateDisplay,
                           style: TextStyle(
@@ -1211,7 +1211,7 @@ class MedicationLaneScreen extends StatelessWidget {
                               color: NotelColors.textSecondary),
                         ),
                         if (marker.seeded) ...[
-                          const SizedBox(height: 3),
+                          const SizedBox(height: 4),
                           Text(
                             MedicationTimelineStrings.seededProvenance,
                             style: TextStyle(

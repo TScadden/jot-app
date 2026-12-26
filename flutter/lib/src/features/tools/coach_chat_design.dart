@@ -123,7 +123,7 @@ class BanditSourceCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.only(top: 7),
+        padding: const EdgeInsets.only(top: 8),
         child: Align(
           alignment: Alignment.centerLeft,
           child: OutlinedButton.icon(
@@ -228,7 +228,7 @@ class BanditWelcome extends StatelessWidget {
       );
 
   Widget _row(IconData glyph, String title, VoidCallback tap) => Padding(
-        padding: const EdgeInsets.only(top: 7),
+        padding: const EdgeInsets.only(top: 8),
         child: Material(
           color: NotelColors.surface,
           shape: RoundedRectangleBorder(

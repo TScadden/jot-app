@@ -447,7 +447,7 @@ class _SolidDockCell extends StatelessWidget {
             children: [
               Icon(icon, size: 20, semanticLabel: label, color: color),
               if (showLabels) ...[
-                const SizedBox(height: 2.5),
+                const SizedBox(height: 2),
                 Text(
                   label,
                   style: TextStyle(

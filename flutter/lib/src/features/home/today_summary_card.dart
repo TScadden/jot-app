@@ -215,7 +215,7 @@ class TodaySummaryCard extends StatefulWidget {
     this.showIdleMigraineControl = true,
     this.checkInBuilder,
     this.headerTrailing,
-    this.margin = const EdgeInsets.symmetric(horizontal: 16.0, vertical: 6.0),
+    this.margin = const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
     this.headerTrailingReserve = 0,
     this.headerTrailingTop = 1,
     this.checkInScoredLine,
@@ -762,13 +762,13 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
                   // StatefulBuilder so the section re-reads the builder
                   // when this page rebuilds after a commit.
                   if (widget.checkInBuilder != null) ...[
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 16),
                     StatefulBuilder(
                       builder: (context, setSheetState) =>
                           widget.checkInBuilder!(context),
                     ),
                   ],
-                  const SizedBox(height: 22),
+                  const SizedBox(height: 24),
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 4),
                     child: Text(
@@ -824,7 +824,7 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
                         ),
                         const SizedBox(height: 8),
                         ...groups[g]!,
-                        const SizedBox(height: 14),
+                        const SizedBox(height: 16),
                       ],
                   if (done.isNotEmpty) ...[
                     const SizedBox(height: 4),
@@ -832,9 +832,9 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
                   ],
                   if (widget.showIdleMigraineControl || _migraine.isActive ||
                       _migraine.lastLoggedAttack != null) ...[
-                    const SizedBox(height: 22),
+                    const SizedBox(height: 24),
                     Container(
-                      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
                       decoration: _dailySummaryCardDecoration(),
                       child: _migraine.activeAttack?.isGuided == true
                           ? TextButton(
@@ -850,7 +850,7 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
                             ),
                     ),
                   ],
-                  const SizedBox(height: 22),
+                  const SizedBox(height: 24),
                   Padding(
                     padding: const EdgeInsets.only(left: 4),
                     child: Row(
@@ -997,7 +997,7 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
                           color: NotelColors.surfaceHigh,
                           shape: BoxShape.circle,
                         ),
-                        padding: const EdgeInsets.all(3),
+                        padding: const EdgeInsets.all(4),
                         child: Image.asset(
                           'assets/images/ic_tabs_note.png',
                           fit: BoxFit.contain,
@@ -1263,7 +1263,7 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
             ),
           ),
           Padding(
-            padding: const EdgeInsets.all(16.0),
+            padding: const EdgeInsets.all(16),
             child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -1732,7 +1732,7 @@ class _DailySummaryHero extends StatelessWidget {
 
     return Container(
       key: const ValueKey('dailySummaryHero'),
-      padding: const EdgeInsets.all(18),
+      padding: const EdgeInsets.all(16),
       decoration: _dailySummaryCardDecoration(),
       child: Row(
         children: [
@@ -1778,7 +1778,7 @@ class _DailySummaryHero extends StatelessWidget {
               ),
             ),
           ),
-          const SizedBox(width: 18),
+          const SizedBox(width: 16),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1839,7 +1839,7 @@ class _DailySummaryCountPill extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(icon, size: 15, color: NotelColors.primary),
-            const SizedBox(width: 5),
+            const SizedBox(width: 4),
             Text(
               label,
               style: TextStyle(
@@ -1991,7 +1991,7 @@ class _DailySummaryDoneStrip extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Container(
         key: const ValueKey('dailySummaryDoneStrip'),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         decoration: BoxDecoration(
           color: NotelColors.success.withValues(alpha: 0.12),
           borderRadius: BorderRadius.circular(14),
@@ -2113,7 +2113,7 @@ class _TrendRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
       decoration: BoxDecoration(
         color: NotelColors.surface,
         borderRadius: BorderRadius.circular(16),

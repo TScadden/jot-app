@@ -1550,7 +1550,7 @@ class _SettingsScreenState extends State<SettingsScreen>
           ],
         ),
         body: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 110),
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 112),
           children: [
             if (_page == _Page.main || _page == _Page.membership)
               _segmentedHeader(),
@@ -2587,7 +2587,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// to the mock's green).
   Widget _membershipStatusPill() {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
         color: NotelColors.success.withValues(alpha: 0.22),
         borderRadius: BorderRadius.circular(999),
@@ -2630,7 +2630,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   Widget _membershipManageRow() {
     final ios = _isIos;
     return Padding(
-      padding: const EdgeInsets.only(top: 18),
+      padding: const EdgeInsets.only(top: 16),
       child: Material(
         color: Colors.transparent,
         child: InkWell(
@@ -2645,7 +2645,7 @@ class _SettingsScreenState extends State<SettingsScreen>
           borderRadius: BorderRadius.circular(11),
           child: Container(
             height: 48,
-            padding: const EdgeInsets.symmetric(horizontal: 13),
+            padding: const EdgeInsets.symmetric(horizontal: 12),
             decoration: _membershipInsetDecoration(),
             child: Row(
               children: [
@@ -2692,10 +2692,10 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// to manage (founder correction, Dec 7, 2026; Juno M-12/M-13).
   Widget _membershipAccountRow(IconData icon, String label) {
     return Padding(
-      padding: const EdgeInsets.only(top: 18),
+      padding: const EdgeInsets.only(top: 16),
       child: Container(
         height: 48,
-        padding: const EdgeInsets.symmetric(horizontal: 13),
+        padding: const EdgeInsets.symmetric(horizontal: 12),
         decoration: _membershipInsetDecoration(),
         child: Row(
           children: [
@@ -2732,7 +2732,7 @@ class _SettingsScreenState extends State<SettingsScreen>
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(Icons.refresh, size: 15, color: color),
-            const SizedBox(width: 7),
+            const SizedBox(width: 8),
             Text(
               'Refresh status',
               style: TextStyle(
@@ -5611,7 +5611,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                   child: Container(
                     width: 36,
                     height: 4,
-                    margin: const EdgeInsets.only(bottom: 18),
+                    margin: const EdgeInsets.only(bottom: 16),
                     decoration: BoxDecoration(
                       color: NotelColors.surfaceHigh,
                       borderRadius: BorderRadius.circular(2),
@@ -9513,7 +9513,7 @@ class _AvatarPickerDialogState extends State<_AvatarPickerDialog> {
                           fit: StackFit.expand,
                           children: [
                             Padding(
-                              padding: const EdgeInsets.all(3),
+                              padding: const EdgeInsets.all(4),
                               // Perf-lag fix (Nov 23, 2026): decode
                               // at the cell's extent (×3 DPR cap,
                               // avatarDecodeExtent) instead of the

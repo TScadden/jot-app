@@ -69,7 +69,7 @@ class VitalsStrip extends StatelessWidget {
       key: compact ? const Key('vitalsStripCompact') : null,
       margin: compact
           ? EdgeInsets.zero
-          : const EdgeInsets.symmetric(horizontal: 16.0, vertical: 6.0),
+          : const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       // Home finish (Dec 3, 2026): the pill takes the shared
       // NotelGlass treatment in Dark; in Light it keeps the flat
       // scrim construction below (D-1, Dark-only finish).
@@ -85,8 +85,8 @@ class VitalsStrip extends StatelessWidget {
         foregroundPainter: NotelGlass.rimPainter(12),
         child: Padding(
           padding: compact
-              ? const EdgeInsets.symmetric(horizontal: 15.0, vertical: 8.0)
-              : const EdgeInsets.symmetric(horizontal: 12.0, vertical: 12.0),
+              ? const EdgeInsets.symmetric(horizontal: 16, vertical: 8)
+              : const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
           child: Row(
         mainAxisSize: compact ? MainAxisSize.min : MainAxisSize.max,
         mainAxisAlignment: MainAxisAlignment.spaceEvenly,
@@ -190,7 +190,7 @@ class VitalsStrip extends StatelessWidget {
 
   Widget _divider() {
     return Padding(
-      padding: EdgeInsets.symmetric(horizontal: compact ? 3.0 : 2.0),
+      padding: EdgeInsets.symmetric(horizontal: compact ? 4 : 2),
       child: Container(
         width: 1,
         height: 16,
@@ -232,7 +232,7 @@ Widget _homePill({Key? key, required Widget child}) {
     child: CustomPaint(
       foregroundPainter: NotelGlass.rimPainter(10),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 6.0),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
         child: child,
       ),
     ),
@@ -649,7 +649,7 @@ class HomeStreakRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 4.0),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         crossAxisAlignment: CrossAxisAlignment.center,
@@ -700,7 +700,7 @@ class HomeStreakRow extends StatelessWidget {
           if (counters.isNotEmpty)
             Expanded(
               child: Padding(
-                padding: const EdgeInsets.only(left: 12.0),
+                padding: const EdgeInsets.only(left: 12),
                 child: EventCounterRotator(
                   counters: counters,
                   onTap: onCountersTap,

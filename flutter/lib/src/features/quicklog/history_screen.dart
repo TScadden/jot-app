@@ -1306,7 +1306,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
           ),
           Expanded(
             child: ListView.separated(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 112),
               separatorBuilder: (_, _) => const SizedBox(height: 10),
               itemCount: 4,
               itemBuilder: (_, _) => Container(
@@ -1408,7 +1408,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
           fillColor: NotelColors.surface,
           contentPadding: const EdgeInsets.symmetric(
             horizontal: 16,
-            vertical: 14,
+            vertical: 16,
           ),
           enabledBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(18),
@@ -1500,7 +1500,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
   /// / `{N} entries` — no prefix, no suffix, no period.
   Widget _buildEntryCountLine(int n) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(18, 4, 18, 2),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 2),
       child: Align(
         alignment: Alignment.centerLeft,
         child: Text(
@@ -1539,7 +1539,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
       );
     }
     return ListView.separated(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 112),
       separatorBuilder: (_, _) => const SizedBox(height: 10),
       itemCount: filtered.length,
       itemBuilder: (context, index) => _buildEntryCard(filtered[index]),
@@ -1968,7 +1968,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
       ),
       child: SingleChildScrollView(
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(24, 14, 24, 22),
+          padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
@@ -2062,7 +2062,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
             // ghost Close, side by side, equal width. Same handlers
             // as before — Edit opens the text editor (or the intake
             // sheet), Close pops the dialog.
-            const SizedBox(height: 18),
+            const SizedBox(height: 16),
             Row(
               children: [
                 if (!_isCheckIn && !_isWaterMirror) ...[
@@ -2096,7 +2096,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 11),
+                  const SizedBox(width: 12),
                 ],
                 Expanded(
                   child: TextButton(
@@ -2241,7 +2241,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
                   filled: true,
                   fillColor: NotelColors.surfaceHigh,
                   contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 14,
+                    horizontal: 16,
                     vertical: 12,
                   ),
                   enabledBorder: OutlineInputBorder(
@@ -2257,7 +2257,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
                   ),
                 ),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 16),
               // Approved mock: chips WRAP to new rows inside the
               // dialog — the old horizontal scroll row clipped the
               // third chip at the dialog's right edge (founder
@@ -2294,13 +2294,13 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
               Text('ASSOCIATED TILES', style: sectionLabelStyle),
               const SizedBox(height: 12),
               Wrap(
-                spacing: 9,
+                spacing: 8,
                 runSpacing: 9,
                 children: [
                   for (final chip in chips)
                     Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
+                        horizontal: 16,
                         vertical: 8,
                       ),
                       decoration: BoxDecoration(

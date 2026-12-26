@@ -228,7 +228,7 @@ class _RunHeatMapScreenState extends State<RunHeatMapScreen>
           Text('YOUR RUNS  /  ONLY YOU', style: TextStyle(
             color: NotelColors.primary, letterSpacing: 2, fontSize: 10,
             fontWeight: FontWeight.w800)),
-          const SizedBox(height: 9),
+          const SizedBox(height: 8),
           Text('Where you run most', style: TextStyle(
             fontSize: 26, color: NotelColors.textPrimary, fontWeight: FontWeight.w800)),
           const SizedBox(height: 6),
@@ -247,7 +247,7 @@ class _RunHeatMapScreenState extends State<RunHeatMapScreen>
                 },
               ),
           ]),
-          const SizedBox(height: 14),
+          const SizedBox(height: 16),
           if (_loading && _bound)
             const SizedBox(height: 280, child: Center(child: CircularProgressIndicator()))
           else if (heat != null) ...[
@@ -259,7 +259,7 @@ class _RunHeatMapScreenState extends State<RunHeatMapScreen>
                   style: TextStyle(color: NotelColors.textSecondary))),
           ] else
             Container(
-              padding: const EdgeInsets.all(22),
+              padding: const EdgeInsets.all(24),
               decoration: BoxDecoration(
                 color: NotelColors.surface,
                 borderRadius: BorderRadius.circular(22),
@@ -282,7 +282,7 @@ class _RunHeatMapScreenState extends State<RunHeatMapScreen>
                   TextButton(onPressed: _routesChanged, child: const Text('Retry')),
               ]),
             ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 16),
           Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Icon(Icons.lock_outline, size: 16, color: NotelColors.textSecondary),
             const SizedBox(width: 8),
@@ -341,7 +341,7 @@ class _MapCard extends StatelessWidget {
               borderRadius: BorderRadius.circular(40),
               border: Border.all(color: const Color(0xffd8dbe1)),
             ),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             child: Text('$count saved ${count == 1 ? 'route' : 'routes'}',
               style: const TextStyle(color: Color(0xff363d4a), fontSize: 11,
                 fontWeight: FontWeight.w600)),

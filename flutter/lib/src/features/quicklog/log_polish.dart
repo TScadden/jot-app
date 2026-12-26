@@ -123,7 +123,7 @@ class LogPill extends StatelessWidget {
         : NotelColors.textPrimary;
     return Container(
       height: height,
-      padding: const EdgeInsets.symmetric(horizontal: 14),
+      padding: const EdgeInsets.symmetric(horizontal: 16),
       decoration: selected
           ? logFlatDecoration(color: fill, border: fill)
           : logFlatDecoration(),
@@ -169,7 +169,7 @@ class LogSectionTitle extends StatelessWidget {
   const LogSectionTitle(
     this.text, {
     super.key,
-    this.padding = const EdgeInsets.only(left: 18, right: 18, top: 20, bottom: 10),
+    this.padding = const EdgeInsets.only(left: 16, right: 16, top: 20, bottom: 10),
     this.trailing,
   });
 

@@ -629,7 +629,7 @@ Example format:
           ),
         Expanded(
           child: ListView.separated(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 110),
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 112),
             itemCount: _topics.length,
             separatorBuilder: (context, _) => const SizedBox(height: 12),
             itemBuilder: (context, i) {

@@ -126,7 +126,7 @@ class TierCompareTable extends StatelessWidget {
           const SizedBox(height: 10),
           for (final row in rows)
             Padding(
-              padding: const EdgeInsets.symmetric(vertical: 5),
+              padding: const EdgeInsets.symmetric(vertical: 4),
               child: Row(
                 children: [
                   Expanded(

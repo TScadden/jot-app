@@ -49,7 +49,7 @@ class WaterSummaryRow extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
           child: Container(
             key: const ValueKey('water-summary-row'),
-            padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
+            padding: const EdgeInsets.fromLTRB(16, 10, 10, 10),
             decoration: BoxDecoration(
               color: NotelColors.surface,
               borderRadius: BorderRadius.circular(16),

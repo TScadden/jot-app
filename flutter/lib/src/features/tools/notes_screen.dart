@@ -693,7 +693,7 @@ class _NotesScreenState extends State<NotesScreen> {
   Widget _buildBody() {
     if (_loading) {
       return const SkeletonGroup(child: Padding(
-        padding: EdgeInsets.fromLTRB(16, 16, 16, 110),
+        padding: EdgeInsets.fromLTRB(16, 16, 16, 112),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           SkeletonBox(height: 56, radius: 22),
           SizedBox(height: 20),
@@ -718,7 +718,7 @@ class _NotesScreenState extends State<NotesScreen> {
           ]),
         ),
       Padding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 18),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
         child: TextField(
           controller: _search,
           onChanged: (_) => setState(() {}),
@@ -741,7 +741,7 @@ class _NotesScreenState extends State<NotesScreen> {
         ),
       ),
       Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 18),
+        padding: const EdgeInsets.symmetric(horizontal: 16),
         child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
           Expanded(child: Text('${notes.length} ${notes.length == 1 ? "NOTE" : "NOTES"}',
             style: TextStyle(color: NotelColors.textSecondary, fontWeight: FontWeight.w700,
@@ -783,7 +783,7 @@ class _NotesScreenState extends State<NotesScreen> {
             ]),
           ))
         : ListView.separated(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 95),
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 96),
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
             itemCount: notes.length,
             separatorBuilder: (_, _) => const SizedBox(height: 12),
@@ -1004,12 +1004,12 @@ class _NotesEditorScreenState extends State<NotesEditorScreen> {
                 style: const TextStyle(fontWeight: FontWeight.bold))))],
         ),
         body: SafeArea(child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 22, 20, 12),
+          padding: const EdgeInsets.fromLTRB(20, 24, 20, 12),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             if (widget.note?.timestampMs != null)
               Text('Created ${formatNoteDate(widget.note!.timestampMs!)}',
                 style: TextStyle(color: NotelColors.textSecondary, fontSize: 12)),
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
             Expanded(child: ListView(children: [
               TextField(
                 controller: _title, enabled: !_saving, readOnly: widget.readOnly,

@@ -17,7 +17,7 @@ class BanditPremiumGate extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(24, 26, 24, 32),
+        padding: const EdgeInsets.fromLTRB(24, 24, 24, 32),
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 450),
@@ -38,7 +38,7 @@ class BanditPremiumGate extends StatelessWidget {
                     ),
                   ),
                 ),
-                const SizedBox(height: 15),
+                const SizedBox(height: 16),
                 Center(child: Image.asset(kCoachAvatarAsset,
                   width: 120, height: 120, fit: BoxFit.contain,
                   semanticLabel: 'Bandit, your Tabs health coach')),
@@ -106,7 +106,7 @@ class _Benefit extends StatelessWidget {
                 children: [
                   Text(title, style: TextStyle(fontSize: 15,
                     color: NotelColors.textPrimary, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 3),
+                  const SizedBox(height: 4),
                   Text(subtitle, style: TextStyle(fontSize: 13,
                     color: NotelColors.textSecondary)),
                 ],

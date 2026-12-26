@@ -331,7 +331,7 @@ class _VoiceSpeakScreenState extends State<VoiceSpeakScreen>
             ),
           ),
         ),
-        const SizedBox(height: 26),
+        const SizedBox(height: 24),
         _buildControls(listening: listening, sorting: sorting, hasWords: hasWords),
         const Spacer(flex: 2),
         if (hasWords) _TranscriptCard(text: _transcript, live: listening),
@@ -420,7 +420,7 @@ class _VoiceSpeakScreenState extends State<VoiceSpeakScreen>
         parse.categoryId == null ? null : widget.categories[parse.categoryId];
     return Column(
       children: [
-        const SizedBox(height: 18),
+        const SizedBox(height: 16),
         Expanded(
           flex: 2,
           child: AnimatedBuilder(
@@ -440,7 +440,7 @@ class _VoiceSpeakScreenState extends State<VoiceSpeakScreen>
               borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
               border: Border(top: BorderSide(color: NotelColors.cardBorder)),
             ),
-            padding: const EdgeInsets.fromLTRB(22, 22, 22, 22),
+            padding: const EdgeInsets.fromLTRB(24, 24, 24, 24),
             child: SingleChildScrollView(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -468,7 +468,7 @@ class _VoiceSpeakScreenState extends State<VoiceSpeakScreen>
                   ),
                   const SizedBox(height: 16),
                   Container(
-                    padding: const EdgeInsets.only(left: 14),
+                    padding: const EdgeInsets.only(left: 16),
                     decoration: BoxDecoration(
                       border: Border(
                         left: BorderSide(
@@ -487,7 +487,7 @@ class _VoiceSpeakScreenState extends State<VoiceSpeakScreen>
                       ),
                     ),
                   ),
-                  const SizedBox(height: 18),
+                  const SizedBox(height: 16),
                   if (categoryName != null)
                     _SortedField(label: 'Category', value: categoryName, dot: true),
                   if (parse.symptom != null)
@@ -716,7 +716,7 @@ class _GhostButton extends StatelessWidget {
         shape: CircleBorder(
           side: BorderSide(color: Colors.white.withValues(alpha: 0.09)),
         ),
-        padding: const EdgeInsets.all(11),
+        padding: const EdgeInsets.all(12),
       ),
     );
   }
@@ -749,7 +749,7 @@ class _Pill extends StatelessWidget {
         backgroundColor:
             filled ? NotelColors.primary : Colors.white.withValues(alpha: 0.08),
         foregroundColor: filled ? Colors.white : NotelColors.textPrimary,
-        padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(999),
           side: filled
@@ -797,8 +797,8 @@ class _TranscriptCardState extends State<_TranscriptCard> {
   Widget build(BuildContext context) {
     return Container(
       key: const Key('voiceTranscriptCard'),
-      margin: const EdgeInsets.symmetric(horizontal: 18),
-      padding: const EdgeInsets.fromLTRB(22, 20, 22, 24),
+      margin: const EdgeInsets.symmetric(horizontal: 16),
+      padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(36),
         gradient: LinearGradient(
@@ -853,7 +853,7 @@ class _SortedField extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       decoration: BoxDecoration(
         color: NotelColors.background,
         borderRadius: BorderRadius.circular(16),

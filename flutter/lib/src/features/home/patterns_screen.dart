@@ -603,7 +603,7 @@ class _PatternsScreenState extends State<PatternsScreen> {
             correlationSurfaceDisclaimer,
             style: TextStyle(fontSize: 11, color: NotelColors.textSecondary),
           ),
-          const SizedBox(height: 94),
+          const SizedBox(height: 96),
         ],
       ),
         ],
@@ -689,7 +689,7 @@ class _PatternsScreenState extends State<PatternsScreen> {
             style: TextStyle(fontSize: 11, color: NotelColors.textSecondary),
           ),
         ],
-        const SizedBox(height: 94),
+        const SizedBox(height: 96),
       ],
     );
   }
@@ -915,7 +915,7 @@ class _ComparisonRequirements extends StatelessWidget {
         Text(correlationProgressRequirements,
             style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700,
                 color: NotelColors.textPrimary)),
-        const SizedBox(height: 3),
+        const SizedBox(height: 4),
         Text(correlationRequirementsDetail(
             correlationMinPerGroup, correlationMinTotal),
             style: TextStyle(fontSize: 13, color: _progressAccent())),
@@ -939,7 +939,7 @@ class _ProgressPill extends StatelessWidget {
         borderRadius: BorderRadius.circular(20),
       ),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         child: Text(label, style: TextStyle(
             fontSize: 11, fontWeight: FontWeight.w700, color: ink)),
       ),
@@ -962,7 +962,7 @@ class _GroupCount extends StatelessWidget {
             fontFeatures: const [FontFeature.tabularFigures()],
             fontSize: 23, height: 1.12, fontWeight: FontWeight.w800,
             color: NotelColors.textPrimary)),
-        const SizedBox(height: 3),
+        const SizedBox(height: 4),
         Text(correlationCompactGroupLabel(group.label), style: TextStyle(
             fontSize: 12, color: NotelColors.textSecondary)),
       ],
@@ -1005,7 +1005,7 @@ class _InsightCardState extends State<_InsightCard> {
         borderRadius: BorderRadius.circular(18),
         border: Border.all(color: NotelColors.legacyDarkDivider),
       ),
-      padding: EdgeInsets.all(_record.state == InsightState.numbers ? 16 : 13),
+      padding: EdgeInsets.all(_record.state == InsightState.numbers ? 16 : 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: _children(),
@@ -1233,7 +1233,7 @@ class _InsightCardState extends State<_InsightCard> {
           return Column(crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               _GroupCount(group: groups[0]),
-              const SizedBox(height: 9),
+              const SizedBox(height: 8),
               _GroupCount(group: groups[1]),
             ]);
         }
@@ -1255,7 +1255,7 @@ class _InsightCardState extends State<_InsightCard> {
     if (groups.length != 2 || groups.any((g) => g.n < 0)) {
       return [
         _cardHeading(title, correlationNoDataBadge, neutral: true),
-        const SizedBox(height: 5),
+        const SizedBox(height: 4),
         _captionText(correlationNoSavedAnalysis),
       ];
     }
@@ -1295,7 +1295,7 @@ class _InsightCardState extends State<_InsightCard> {
         backgroundColor: NotelColors.primary.withValues(alpha: 0.17),
       )),
       if (_s8Line() case final line?) ...[
-        const SizedBox(height: 5),
+        const SizedBox(height: 4),
         line,
       ],
     ];
@@ -1306,7 +1306,7 @@ class _InsightCardState extends State<_InsightCard> {
         correlationProgressTitle(_record.familyId, _record.splitId);
     return [
       _cardHeading(title, correlationNoDataBadge, neutral: true),
-      const SizedBox(height: 5),
+      const SizedBox(height: 4),
       _captionText(_isF5 ? correlationUnavailableF5Compact : correlationUnavailableF2Compact),
     ];
   }

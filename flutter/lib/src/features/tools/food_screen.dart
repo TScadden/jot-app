@@ -928,7 +928,7 @@ class _FoodToolScreenState extends State<FoodToolScreen> {
         ),
       ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 112),
         children: [
           _searchPill(),
           const SizedBox(height: 8),
@@ -944,7 +944,7 @@ class _FoodToolScreenState extends State<FoodToolScreen> {
             _errorBanner(_error!),
           ],
           if (_results.isNotEmpty && !_loading) ...[
-            const SizedBox(height: 18),
+            const SizedBox(height: 16),
             Text('Results',
                 style: TextStyle(
                     fontSize: 16,
@@ -977,7 +977,7 @@ class _FoodToolScreenState extends State<FoodToolScreen> {
   Widget _searchPill() {
     final canCheck = _input.text.trim().isNotEmpty && !_loading;
     return Container(
-      padding: const EdgeInsets.fromLTRB(14, 4, 8, 4),
+      padding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
       decoration: BoxDecoration(
         color: NotelColors.surfaceHigh.withValues(alpha: 0.05),
         borderRadius: BorderRadius.circular(18),
@@ -1023,7 +1023,7 @@ class _FoodToolScreenState extends State<FoodToolScreen> {
               disabledBackgroundColor:
                   NotelColors.surfaceHigh.withValues(alpha: 0.15),
               padding:
-                  const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                  const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
               minimumSize: const Size(0, 40),
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               shape: RoundedRectangleBorder(
@@ -1153,7 +1153,7 @@ class _FoodToolScreenState extends State<FoodToolScreen> {
             ),
             if (expanded)
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -1288,7 +1288,7 @@ class _FoodToolScreenState extends State<FoodToolScreen> {
               if (steps == 0)
                 Container(
                   padding: const EdgeInsets.symmetric(
-                      horizontal: 8, vertical: 3),
+                      horizontal: 8, vertical: 4),
                   decoration: BoxDecoration(
                     color: color.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(8),
@@ -1361,7 +1361,7 @@ class _FoodToolScreenState extends State<FoodToolScreen> {
           children: [
             Container(
               padding:
-                  const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
                 color: NotelColors.surfaceHigh.withValues(alpha: 0.08),
                 borderRadius: BorderRadius.circular(999),
@@ -1376,7 +1376,7 @@ class _FoodToolScreenState extends State<FoodToolScreen> {
                     decoration: BoxDecoration(
                         color: color, shape: BoxShape.circle),
                   ),
-                  const SizedBox(width: 7),
+                  const SizedBox(width: 8),
                   Text(_capitalize(name),
                       style: TextStyle(
                           fontSize: 12,

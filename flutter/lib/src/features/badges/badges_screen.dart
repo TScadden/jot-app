@@ -107,7 +107,7 @@ class _BadgesScreenState extends State<BadgesScreen> {
                   section,
             ];
             return ListView(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 112),
               children: [
                 _header(context),
                 const SizedBox(height: 16),
@@ -652,7 +652,7 @@ class BadgeDetailScreen extends StatelessWidget {
             final maxed = topRung == 14;
             final value = snap.values[metric.id];
             return ListView(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 112),
               children: [
                 Center(
                   child: BadgeWidget(

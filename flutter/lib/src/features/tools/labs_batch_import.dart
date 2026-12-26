@@ -480,7 +480,7 @@ class _LabsBatchImportScreenState extends State<LabsBatchImportScreen> {
           mainAxisSize: MainAxisSize.min,
           children: [
             CircularProgressIndicator(color: NotelColors.primary),
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
             Text(label, style: TextStyle(color: NotelColors.textSecondary)),
           ],
         ),

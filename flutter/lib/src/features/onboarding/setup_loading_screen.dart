@@ -404,7 +404,7 @@ class _SetupLoadingScreenState extends State<SetupLoadingScreen> {
                     color: NotelColors.primary,
                   ),
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 16),
                 Text(
                   _finished
                       ? 'Your profile is all set up!'

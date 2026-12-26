@@ -132,7 +132,7 @@ class _MidnightGraceBandState extends State<MidnightGraceBand>
                 height: 1.2,
                 color: NotelColors.primary,
               ),
-              const SizedBox(width: 9),
+              const SizedBox(width: 8),
               const Text(
                 'Grace',
                 style: TextStyle(
@@ -142,7 +142,7 @@ class _MidnightGraceBandState extends State<MidnightGraceBand>
                   height: 1.0,
                 ),
               ),
-              const SizedBox(width: 9),
+              const SizedBox(width: 8),
               Container(
                 width: 20,
                 height: 1.2,

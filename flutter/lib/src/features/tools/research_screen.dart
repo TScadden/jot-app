@@ -397,7 +397,7 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
     if (_loading) {
       return const SkeletonGroup(
         child: Padding(
-          padding: EdgeInsets.fromLTRB(16, 16, 16, 110),
+          padding: EdgeInsets.fromLTRB(16, 16, 16, 112),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -413,7 +413,7 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
     }
     if (_error != null) {
       return ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 112),
         children: [
           _errorBanner(_error!),
           TextButton(onPressed: _load, child: const Text('Try again')),
@@ -424,7 +424,7 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
     }
     final visible = _visible;
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 110),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 112),
       children: [
         if (_usingSavedConditions)
           SavedToolBanner(refreshing: _fetching, onRetry: _load),
@@ -461,7 +461,7 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
     final read = visible.where((e) => _readIds.contains(e.id)).length;
     final fraction = visible.isEmpty ? 0.0 : read / visible.length;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.only(bottom: 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -515,12 +515,12 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
             ? sentenceCase(entry.takeaways.first)
             : '');
     return Padding(
-      padding: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.only(bottom: 16),
       child: InkWell(
         borderRadius: BorderRadius.circular(18),
         onTap: () => _openEntry(entry),
         child: Container(
-          padding: const EdgeInsets.all(18),
+          padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(18),
             border: Border.all(
@@ -568,7 +568,7 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
                       color: NotelColors.textSecondary),
                 ),
               ],
-              const SizedBox(height: 14),
+              const SizedBox(height: 16),
               Container(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -600,7 +600,7 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
         borderRadius: BorderRadius.circular(16),
         onTap: () => _openEntry(entry),
         child: Container(
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
             color: NotelColors.surface,
             borderRadius: BorderRadius.circular(16),
@@ -631,7 +631,7 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
                               fontWeight: FontWeight.w700,
                               letterSpacing: 0.8,
                               color: NotelColors.palette.primaryText)),
-                      const SizedBox(height: 5),
+                      const SizedBox(height: 4),
                     ],
                     Text(entry.title,
                         style: TextStyle(
@@ -639,7 +639,7 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
                             height: 1.3,
                             fontWeight: FontWeight.bold,
                             color: NotelColors.textPrimary)),
-                    const SizedBox(height: 5),
+                    const SizedBox(height: 4),
                     Row(
                       children: [
                         Flexible(
@@ -779,7 +779,7 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
             onTap: () => setState(() => _selectedCondition = c),
             child: Container(
               alignment: Alignment.center,
-              padding: const EdgeInsets.symmetric(horizontal: 14),
+              padding: const EdgeInsets.symmetric(horizontal: 16),
               decoration: BoxDecoration(
                 color: selected
                     ? NotelColors.primary.withValues(alpha: 0.16)
@@ -863,7 +863,7 @@ class ResearchEntryScreen extends StatelessWidget {
         ),
       ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 110),
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 112),
         children: [
           Text(
             [
@@ -924,7 +924,7 @@ class ResearchEntryScreen extends StatelessWidget {
             ),
           ],
           if (entry.detail.isNotEmpty) ...[
-            const SizedBox(height: 18),
+            const SizedBox(height: 16),
             Text(
               entry.detail,
               style: TextStyle(
@@ -941,7 +941,7 @@ class ResearchEntryScreen extends StatelessWidget {
               child: Container(
                 constraints: const BoxConstraints(minHeight: 48),
                 padding: const EdgeInsets.symmetric(
-                    horizontal: 16, vertical: 13),
+                    horizontal: 16, vertical: 12),
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(14),
                   border: Border.all(color: NotelColors.divider),

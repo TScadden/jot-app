@@ -241,7 +241,7 @@ class EnergyBatteryScreen extends StatelessWidget {
                 fillColor: bandColor,
                 paceTickPercent: isActive ? data.paceTickPercent : null,
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 16),
               Text(
                 data.sentence,
                 textAlign: TextAlign.center,
@@ -319,7 +319,7 @@ class EnergyBatteryScreen extends StatelessWidget {
                 Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 16,
-                    vertical: 14,
+                    vertical: 16,
                   ),
                   decoration: BoxDecoration(
                     color: NotelColors.surface,

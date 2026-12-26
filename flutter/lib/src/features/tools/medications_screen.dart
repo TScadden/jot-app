@@ -614,7 +614,7 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
       body: _loading
           ? const SkeletonGroup(
             child: Padding(
-              padding: EdgeInsets.fromLTRB(16, 16, 16, 110),
+              padding: EdgeInsets.fromLTRB(16, 16, 16, 112),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -633,7 +633,7 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
                   TextButton(onPressed: _load, child: const Text('Try again')),
                 ]))
           : ListView(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 110),
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 112),
               children: [
                 if (_readOnly) SavedToolBanner(refreshing: _fetching, onRetry: _load),
                 Text(
@@ -697,7 +697,7 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
           );
         },
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(16),
             border: Border.all(color: NotelColors.cardBorder),
@@ -1002,7 +1002,7 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
                 color: accent,
               ),
             ),
-            const SizedBox(width: 14),
+            const SizedBox(width: 16),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1075,7 +1075,7 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
                       ),
                     ),
                   if (!isArchived && med.startedDate != null) ...[
-                    const SizedBox(height: 3),
+                    const SizedBox(height: 4),
                     Container(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 6, vertical: 2),
@@ -1094,7 +1094,7 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
                     ),
                   ],
                   if (!isArchived && med.startedDate == null) ...[
-                    const SizedBox(height: 3),
+                    const SizedBox(height: 4),
                     const Text(
                       'Start date not set',
                       style: TextStyle(

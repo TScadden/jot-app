@@ -441,7 +441,7 @@ class _CommunityToolScreenState extends State<CommunityToolScreen> {
       body: _loading
           ? const SkeletonGroup(
             child: Padding(
-              padding: EdgeInsets.fromLTRB(16, 16, 16, 110),
+              padding: EdgeInsets.fromLTRB(16, 16, 16, 112),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -453,7 +453,7 @@ class _CommunityToolScreenState extends State<CommunityToolScreen> {
             ),
           )
           : ListView(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 110),
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 112),
               children: [
                 if (_error != null) ...[
                   _errorBanner(_error!),
@@ -580,15 +580,15 @@ class _CommunityToolScreenState extends State<CommunityToolScreen> {
                               color: NotelColors.textSecondary)),
                     ],
                   ),
-                  const SizedBox(height: 3),
+                  const SizedBox(height: 4),
                   // Option A stats subline: streak (flame, orange),
                   // gems (icon, lavender), points (muted).
                   Row(
                     children: [
                       _StreakStat(streak: friend.currentStreak),
-                      const SizedBox(width: 14),
+                      const SizedBox(width: 16),
                       _GemStat(gems: friend.gemBalance),
-                      const SizedBox(width: 14),
+                      const SizedBox(width: 16),
                       Text(friendWeeklyPointsLabel(friend.level),
                           style: TextStyle(
                               fontSize: 12,
@@ -1171,7 +1171,7 @@ class _FriendStatCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: NotelColors.surfaceHigh.withValues(alpha: 0.6),
         borderRadius: BorderRadius.circular(14),

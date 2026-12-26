@@ -227,7 +227,7 @@ class OnboardingConsentScreen extends StatelessWidget {
                             height: 20 / 14,
                           ),
                         ),
-                        SizedBox(height: 14),
+                        SizedBox(height: 16),
                         Text(
                           'By consenting, you allow Tabs to sync and process '
                           'your symptoms, biometric metrics (such as heart '
@@ -240,7 +240,7 @@ class OnboardingConsentScreen extends StatelessWidget {
                             height: 20 / 14,
                           ),
                         ),
-                        SizedBox(height: 14),
+                        SizedBox(height: 16),
                         Text(
                           'Your privacy is paramount. Anonymized and '
                           'aggregated metrics help us improve trend models '
