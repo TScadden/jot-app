@@ -1,0 +1,38 @@
+name: Verify compact Key Metrics cards
+
+on:
+  push:
+    branches: [rusty/key-metrics-home-tiles]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-key-metrics-home-tiles-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - name: Install dependencies
+        working-directory: flutter
+        run: flutter pub get
+      - name: Analyze changed Dart surfaces
+        working-directory: flutter
+        run: flutter analyze lib/src/features/tools/key_metrics_screen.dart test/key_metrics_offline_test.dart
+      - name: Verify Key Metrics and adjacent entry points
+        working-directory: flutter
+        shell: bash
+        run: |
+          mapfile -t tests < <(grep -l 'features/tools/key_metrics_screen.dart' test/*.dart)
+          test "${#tests[@]}" -gt 0
+          printf '%s\n' "${tests[@]}"
+          flutter test "${tests[@]}"

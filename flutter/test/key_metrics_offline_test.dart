@@ -10,6 +10,7 @@ import 'package:tabs_lab/src/data/offline_sync.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/withings_health_connect_service.dart';
 import 'package:tabs_lab/src/features/tools/key_metrics_screen.dart';
+import 'package:tabs_lab/src/features/connections/withings_readings_screen.dart';
 
 import 'test_helpers.dart';
 
@@ -568,5 +569,142 @@ void main() {
     expect(find.text('Reading unavailable'), findsNothing);
     expect(find.text('No Data Recorded'), findsWidgets);
   });
+
+  testWidgets('compact Key Metrics uses aligned Home-style tiles without clipping and history still opens',
+      (tester) async {
+    final profile = _profile();
+    final hc = _Device(weight: 71);
+    final history = _PickerHistory();
+    const channel = MethodChannel('key_metrics_compact_test');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final now = DateTime.now();
+    final point = DateTime(now.year, now.month, now.day, 8).millisecondsSinceEpoch;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      final metric = call.arguments['metric'] as String;
+      return {
+        'status': 'ready',
+        'source': WithingsHealthConnectService.sourcePackage,
+        'metric': metric,
+        'records': [
+          if (metric == 'bodyFat') {'t': point, 'value': 0},
+        ],
+      };
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await _mount(tester, profile, hc, history, await _snapshot(),
+        withings: WithingsHealthConnectService(channel: channel));
+    tester.view.physicalSize = const Size(360, 780);
+    profile.pull.complete({'todayAvgHr': 70});
+    history.finish();
+    await tester.pumpAndSettle();
+
+    Finder tile(String title) => find.byWidgetPredicate(
+        (widget) => widget is MetricTile && widget.title == title);
+    final hr = tester.getRect(tile('Heart Rate'));
+    final weight = tester.getRect(tile('Weight'));
+    expect(hr.left, lessThan(weight.left));
+    expect(hr.top, closeTo(weight.top, 0.1));
+    expect(hr.height, closeTo(weight.height, 0.1));
+    expect(hr.height, lessThan(145));
+    expect(hr.height, greaterThanOrEqualTo(48));
+    expect(find.descendant(of: tile('Heart Rate'), matching: find.text('80')),
+        findsOneWidget);
+    expect(find.descendant(of: tile('Weight'), matching: find.text('157')),
+        findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // The same real screen reflows to one column at a larger text
+    // scale, rather than shrinking or clipping its long labels.
+    tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpAndSettle();
+    final largeHr = tester.getRect(tile('Heart Rate'));
+    final largeWeight = tester.getRect(tile('Weight'));
+    expect(largeHr.left, closeTo(largeWeight.left, 0.1));
+    expect(largeHr.top, lessThan(largeWeight.top));
+    expect(tester.takeException(), isNull);
+    tester.platformDispatcher.clearTextScaleFactorTestValue();
+    await tester.pumpAndSettle();
+
+    final refresh = find.byKey(const ValueKey('key_metrics_withings_refresh'));
+    await tester.ensureVisible(refresh);
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    final fat = find.byKey(const ValueKey('key_metrics_withings_bodyFat'));
+    await tester.ensureVisible(fat);
+    expect(find.descendant(of: fat, matching: find.text('0')), findsOneWidget);
+    expect(tester.getSize(fat).height, greaterThanOrEqualTo(48));
+    final lean = find.byKey(const ValueKey('key_metrics_withings_leanBodyMass'));
+    expect(tester.widget<MetricTile>(
+        find.descendant(of: lean, matching: find.byType(MetricTile))).value, isNull);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(fat);
+    await tester.pumpAndSettle();
+    expect(find.byType(WithingsMetricDetailScreen), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.byType(KeyMetricsScreen), findsOneWidget);
+  });
+
+  testWidgets('compact card supports large text, honest missing state, zero and live value during sync',
+      (tester) async {
+    var taps = 0;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: MediaQuery(
+          data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+          child: SingleChildScrollView(
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: 240,
+                child: Column(children: [
+                  MetricTile(
+                    title: 'Body fat percentage',
+                    value: '0',
+                    unit: '%',
+                    icon: Icons.percent,
+                    color: Colors.purple,
+                    isLoading: true,
+                    onTap: () => taps++,
+                  ),
+                  const MetricTile(
+                    title: 'Lean body mass',
+                    value: null,
+                    unit: 'lbs',
+                    icon: Icons.fitness_center,
+                    color: Colors.purple,
+                    customNote: 'No Withings reading for this date',
+                  ),
+                  const MetricTile(
+                    title: 'Breathing Rate',
+                    value: null,
+                    unit: 'brpm',
+                    icon: Icons.air,
+                    color: Colors.green,
+                    isLoading: true,
+                  ),
+                ]),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ));
+    final cards = find.byType(MetricTile);
+    expect(cards, findsNWidgets(3));
+    expect(tester.getSize(cards.first).height, greaterThanOrEqualTo(48));
+    expect(find.descendant(of: cards.first, matching: find.text('0')), findsOneWidget);
+    expect(find.descendant(of: cards.first, matching: find.text('Syncing…')), findsOneWidget);
+    expect(find.descendant(of: cards.at(1),
+        matching: find.text('No Withings reading for this date')), findsOneWidget);
+    expect(find.descendant(of: cards.at(2), matching: find.text('Syncing…')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.tap(cards.first);
+    expect(taps, 1);
+  });
+
 
 }
