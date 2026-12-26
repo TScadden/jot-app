@@ -506,11 +506,15 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
     expect(refresh, findsOneWidget);
-    evidence = RecentTrackerEvidence.noData;
+    final resumedCheck = Completer<RecentTrackerEvidence>();
+    hc.evidenceRead = () => resumedCheck.future;
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-    await tester.pump();
-    expect(refresh, findsNothing);
+    // Flutter suspends rendering while paused. Assert on the first
+    // resumed frame, with the revalidation deliberately still pending.
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(refresh, findsNothing);
+    resumedCheck.complete(RecentTrackerEvidence.noData);
     await tester.pumpAndSettle();
     expect(refresh, findsNothing);
     expect(reads, 0);
