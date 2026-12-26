@@ -85,6 +85,7 @@ import 'package:tabs_lab/src/features/home/weekly_snapshot_card.dart';
 import 'package:tabs_lab/src/features/profile/profile_screen.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/features/onboarding/walkthrough/walkthrough_anchors.dart';
+import 'package:tabs_lab/src/features/onboarding/walkthrough/walkthrough_overlay.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/notel_glass.dart';
 import 'package:tabs_lab/src/theme/slide_page_route.dart';
@@ -365,6 +366,9 @@ class _HomeScreenState extends State<HomeScreen>
   DailyScoreSync? get _scoreSync =>
       widget.dailyScoreSync ??
       (widget.healthHistoryStore == null ? DailyScoreSync.instance : null);
+
+  final ScrollController _homeScrollController = ScrollController();
+  WalkthroughReplayRoute? _replayRoute;
 
   // ── Round 13: real health data ──────────────────────────────────────────
   late final HealthRepository _healthRepo;
@@ -919,7 +923,33 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   @override
+  void didUpdateWidget(covariant HomeScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.email?.trim().toLowerCase() !=
+        widget.email?.trim().toLowerCase()) {
+      _cancelWalkthroughReplay();
+    }
+  }
+
+  /// Cancel only the replay route we launched, not an unrelated route
+  /// in a later session. Defer navigator mutation until after the
+  /// current element rebuild/dispose has finished.
+  void _cancelWalkthroughReplay() {
+    final route = _replayRoute;
+    if (route == null) return;
+    _replayRoute = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final navigator = route.navigator;
+      if (navigator != null && navigator.mounted && route.isActive) {
+        navigator.removeRoute(route);
+      }
+    });
+  }
+
+  @override
   void dispose() {
+    _cancelWalkthroughReplay();
+    _homeScrollController.dispose();
     widget.reentry?.removeListener(_onTabReentered);
     _cancelBatteryRetryTimer();
     final grace = _grace;

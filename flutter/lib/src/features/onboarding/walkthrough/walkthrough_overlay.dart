@@ -29,8 +29,8 @@ const List<WalkthroughStep> kWalkthroughSteps = [
   WalkthroughStep(
     WalkthroughSpot.rings,
     'Your day at a glance',
-    'Calories, sleep and resting heart rate come straight from '
-        'your watch — nothing to type in.',
+    'Your selected health readings come from connected data. '
+        'Tap a ring to choose which metric appears here.',
   ),
   WalkthroughStep(
     WalkthroughSpot.dailyScore,
@@ -85,6 +85,26 @@ Future<void> showFirstRunWalkthrough(BuildContext context) {
   );
   overlay.insert(entry);
   return done.future;
+}
+
+/// The existing tour, opened explicitly from the dev Settings action.
+/// A transparent route keeps Home and the dock painted underneath
+/// and gives system Back a real route to dismiss. The ordinary
+/// first-run overlay and its one-shot flag path are unchanged.
+class WalkthroughReplayRoute extends PageRouteBuilder<void> {
+  WalkthroughReplayRoute()
+      : super(
+          opaque: false,
+          transitionDuration: Duration.zero,
+          reverseTransitionDuration: Duration.zero,
+          pageBuilder: (context, _, _) => _WalkthroughLayer(
+            onClose: () {
+              if (ModalRoute.of(context)?.isCurrent == true) {
+                Navigator.of(context).pop();
+              }
+            },
+          ),
+        );
 }
 
 class _WalkthroughLayer extends StatefulWidget {

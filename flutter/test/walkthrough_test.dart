@@ -9,7 +9,10 @@ import 'package:tabs_lab/src/features/onboarding/walkthrough/walkthrough_overlay
 /// names spots this page deliberately does NOT render, which is
 /// how Home behaves when the check-in is answered (no feeling
 /// strip) or on a layout with no dock.
-Widget _page({Set<WalkthroughSpot> absent = const {}}) {
+Widget _page({
+  Set<WalkthroughSpot> absent = const {},
+  Set<WalkthroughSpot> hidden = const {},
+}) {
   return MaterialApp(
     home: Scaffold(
       body: Column(
@@ -18,6 +21,7 @@ Widget _page({Set<WalkthroughSpot> absent = const {}}) {
             if (!absent.contains(spot))
               WalkthroughAnchor(
                 spot: spot,
+                visible: !hidden.contains(spot),
                 child: SizedBox(height: 60, width: 200, child: Text('$spot')),
               ),
         ],
@@ -130,5 +134,43 @@ void main() {
     await tester.tapAt(const Offset(100, 30));
     await tester.pumpAndSettle();
     expect(tapsUnderneath, 0);
+  });
+
+  testWidgets('a laid-out but hidden feeling anchor is skipped',
+      (tester) async {
+    await tester.pumpWidget(_page(hidden: {WalkthroughSpot.feeling}));
+    expect(WalkthroughAnchors.rectOf(WalkthroughSpot.feeling), isNull);
+    await _open(tester);
+    await tester.tap(find.byKey(const ValueKey('walkthrough_start')));
+    await tester.pumpAndSettle();
+    expect(find.text('How are you feeling?'), findsNothing);
+    expect(find.text('Your day at a glance'), findsOneWidget);
+  });
+
+  testWidgets('dev replay can be opened twice; Skip and system Back close it',
+      (tester) async {
+    await tester.pumpWidget(_page());
+    Future<void> openReplay() async {
+      final context = tester.element(find.byType(Scaffold));
+      final navigator = Navigator.of(context);
+      navigator.push(WalkthroughReplayRoute());
+      await tester.pumpAndSettle();
+      expect(find.text("You're all set up"), findsOneWidget);
+    }
+
+    await openReplay();
+    await tester.tap(find.byKey(const ValueKey('walkthrough_start')));
+    await tester.pumpAndSettle();
+    expect(find.text(kWalkthroughSteps.first.title), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('walkthrough_skip')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('walkthrough_coach_card')), findsNothing);
+    expect(find.byType(Scaffold), findsOneWidget);
+
+    await openReplay();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text("You're all set up"), findsNothing);
+    expect(find.byType(Scaffold), findsOneWidget);
   });
 }

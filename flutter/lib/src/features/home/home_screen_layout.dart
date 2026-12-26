@@ -49,6 +49,7 @@ extension _HomeLayout on _HomeScreenState {
               // to the rings in the body.
               WalkthroughAnchor(
                 spot: WalkthroughSpot.feeling,
+                visible: _feelingVisible,
                 child: Padding(
                 key: const ValueKey('home_header_center'),
                 padding: const EdgeInsets.symmetric(horizontal: 62),
@@ -219,6 +220,7 @@ extension _HomeLayout on _HomeScreenState {
     final generation = cache.ringGeneration;
     final exactHealth = _healthRepo.hc.supportsExactHomeHealth;
     return SingleChildScrollView(
+      controller: _homeScrollController,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
