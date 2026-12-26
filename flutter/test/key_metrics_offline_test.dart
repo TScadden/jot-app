@@ -440,6 +440,39 @@ void main() {
     });
   }
 
+  testWidgets('detected Withings writer with only other supported metrics still shows empty additional cards', (tester) async {
+    final profile = _profile();
+    final hc = _Device(weight: 71)..evidenceRead = () async => RecentTrackerEvidence.detected;
+    final history = _PickerHistory();
+    // The native source probe may have detected a recent Weight or Height
+    // record; none of the five additional queries needs to return a row.
+    const channel = MethodChannel('key_metrics_withings_other_metrics');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async => {
+      'status':'ready','source':WithingsHealthConnectService.sourcePackage,
+      'metric':call.arguments['metric'],'records':[],
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await _mount(tester, profile, hc, history, await _snapshot(),
+        withings: WithingsHealthConnectService(channel: channel));
+    profile.pull.complete(null);
+    history.finish();
+    await tester.pumpAndSettle();
+    final refresh = find.byKey(const ValueKey('key_metrics_withings_refresh'));
+    await tester.ensureVisible(refresh);
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    expect(refresh, findsOneWidget);
+    for (final metric in withingsAdditionalMetrics) {
+      final card = find.byKey(ValueKey('key_metrics_withings_${metric.name}'));
+      await tester.ensureVisible(card);
+      final tile = tester.widget<MetricTile>(
+          find.descendant(of:card, matching:find.byType(MetricTile)));
+      expect(tile.value, isNull);
+      expect(tile.customNote, 'No Withings reading for this date');
+    }
+  });
+
   testWidgets('Withings evidence is rechecked on resume and refresh, revocation hides group', (tester) async {
     final profile = _profile();
     var evidence = RecentTrackerEvidence.detected;

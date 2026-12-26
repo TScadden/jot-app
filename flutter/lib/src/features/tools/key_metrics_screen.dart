@@ -1648,7 +1648,9 @@ class _WithingsKeyMetricsSectionState extends State<_WithingsKeyMetricsSection>
     final owner = await _verify(ticket);
     if (owner == null || !mounted) return;
     if (!await widget.sourceCurrent() || await _verify(ticket) != owner ||
-        !mounted) return;
+        !mounted) {
+      return;
+    }
     await Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => WithingsMetricDetailScreen(
         metric: metric, owner: owner, sessions: _sessions,
