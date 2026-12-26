@@ -277,6 +277,52 @@ class HealthHistorySync {
   static const Duration spikeSummaryDayBudget = Duration(seconds: 45);
   static const Duration spikeSummaryPassBudget = Duration(minutes: 4);
 
+  /// WHOLE-PASS DEADLINE (Dec 26, 2026 — founder report: "it's
+  /// almost 2pm why don't I have a score").
+  ///
+  /// Every leg in the pass was individually bounded, and the pass
+  /// as a whole was not. On a dense device the bounds stack: the
+  /// resting-HR read times out (3 min), calories times out (3
+  /// min), the spike walk takes its full 4-minute budget, and the
+  /// battery backfill and tail follow. The pass then runs past
+  /// every ceiling Android gives it (the WorkManager worker stops
+  /// at 10 minutes, [captureStallLimit] abandons the flight at 10,
+  /// the native claim expires at 12), so it is killed BEFORE
+  /// `record-pass` — the one step in the pass that is not
+  /// best-effort.
+  ///
+  /// What that cost: `markCaptured` never ran, so
+  /// `lastCaptureMs` froze (founder's device: Dec 24, 2:12 PM,
+  /// for two and a half days). The post-capture score run is the
+  /// ONLY trigger allowed to score TODAY (the TODAY RULE in
+  /// daily_score.dart), and it sits after the walk, so today was
+  /// never scored: the Daily Score screen read "Today's score has
+  /// not been calculated yet" and the Battery sat at "Waiting for
+  /// today's Daily Score". A stale `lastCaptureMs` also fails the
+  /// watch's score-provenance gate, so the tile read "--" too.
+  /// Nothing was wrong with the data — the phone had the sleep and
+  /// HRV for the day in hand, inside a pass that never reached the
+  /// step that uses them.
+  ///
+  /// So the pass now has one deadline of its own. Past it, the
+  /// remaining BEST-EFFORT work is skipped — the calories read,
+  /// unstarted spike days, the battery history backfill, the
+  /// tail — and the pass goes to its end: diagnostics, score,
+  /// today's battery, `record-pass`, post. Skipped days are
+  /// deferred, never failed: they stay due and the next pass
+  /// takes them, which is the same contract the spike walk's own
+  /// budget has always had. The score-critical legs (resting HR,
+  /// sleep, HRV) run critical-first, before any of this, so the
+  /// deadline can never cost the score its inputs.
+  ///
+  /// Six minutes: longer than the three score legs can take
+  /// (3 min + 3 min + their merges, worst case, and only one of
+  /// them may time out for the day to still score), and far
+  /// enough inside the 10-minute ceilings to leave the tail of
+  /// the pass room to land.
+  @visibleForTesting
+  static Duration passDeadline = const Duration(minutes: 6);
+
   static final HealthHistorySync instance = HealthHistorySync._internal();
   HealthHistorySync._internal()
       : _hc = HealthConnectService(),
@@ -786,6 +832,42 @@ class HealthHistorySync {
     return _startCapture(force: false, bypassThrottle: true);
   }
 
+  /// The SCORE door (Dec 26, 2026 — founder: "is there a way we
+  /// can force a sync when daily score needs something?").
+  ///
+  /// A pass for the Daily Score and nothing else. The score has
+  /// exactly three inputs — resting HR, sleep, HRV — and the
+  /// capture already reads them critical-first, ahead of every
+  /// leg that has nothing to do with the score. This door runs
+  /// with the whole-pass deadline already spent (see
+  /// [passDeadline]), so each piece of best-effort work the pass
+  /// holds declines itself at its own gate: calories defers, the
+  /// spike walk starts no day, the battery history catch-up is
+  /// skipped. What is left is the three reads, the merge, the
+  /// score, today's battery, `record-pass` and the post — minutes
+  /// on a device whose full pass takes 7 to 21 and keeps being
+  /// killed before it can write anything down.
+  ///
+  /// Nothing is lost by the skipping: every day those legs did
+  /// not read stays due, and the next full pass takes them.
+  ///
+  /// Both throttles are bypassed (like a forced run) because the
+  /// callers only open this door when today has NO score — the
+  /// state in which a throttle has nothing to protect and the
+  /// user is looking at an empty card. Unlike a forced run it
+  /// keeps due-day scoping, so it asks Health Connect for the
+  /// days it is missing rather than the full legacy windows.
+  ///
+  /// An in-flight capture is joined rather than raced: a second
+  /// pass reading the same bridge is the contention this file
+  /// has spent months removing, and with the deadline in place
+  /// the run already going will reach the score itself.
+  Future<bool> captureForScore() {
+    final inFlight = _liveInFlight();
+    if (inFlight != null) return inFlight;
+    return _startCapture(force: false, scoreDoor: true);
+  }
+
   /// The BACKGROUND entry point (Background Health Connect
   /// Sync, Dec 1, 2026, DESIGN §§3–4): the due-days pass as the
   /// background runner's door. Its entry gate is due-ness
@@ -904,6 +986,7 @@ class HealthHistorySync {
     bool bypassThrottle = false,
     bool backgroundDoor = false,
     bool batteryRetryDoor = false,
+    bool scoreDoor = false,
     bool Function()? canStart,
     Future<bool>? after,
   }) {
@@ -932,6 +1015,7 @@ class HealthHistorySync {
         bypassThrottle: bypassThrottle,
         backgroundDoor: backgroundDoor,
         batteryRetryDoor: batteryRetryDoor,
+        scoreDoor: scoreDoor,
         coordinated: coordinate,
         onScalarLegsComplete: () {
           if (!scalarLegs.isCompleted) scalarLegs.complete(true);
@@ -1157,6 +1241,7 @@ class HealthHistorySync {
     required bool bypassThrottle,
     required bool backgroundDoor,
     bool batteryRetryDoor = false,
+    bool scoreDoor = false,
     bool coordinated = false,
     void Function()? onScalarLegsComplete,
     void Function(Future<bool>)? onPost,
@@ -1173,6 +1258,7 @@ class HealthHistorySync {
         bypassThrottle: bypassThrottle,
         backgroundDoor: backgroundDoor,
         batteryRetryDoor: batteryRetryDoor,
+        scoreDoor: scoreDoor,
         coordinated: coordinated,
         onScalarLegsComplete: onScalarLegsComplete,
         onPost: onPost,
@@ -1204,6 +1290,7 @@ class HealthHistorySync {
     required bool bypassThrottle,
     required bool backgroundDoor,
     bool batteryRetryDoor = false,
+    bool scoreDoor = false,
     bool coordinated = false,
     void Function()? onScalarLegsComplete,
     void Function(Future<bool>)? onPost,
@@ -1228,7 +1315,7 @@ class HealthHistorySync {
           : completion.date == _historyDateStr(now)
               ? completion.completedAtMs
               : null;
-      if (!force && bypassThrottle &&
+      if (!force && !scoreDoor && bypassThrottle &&
           shouldSkipAppOpenCapture(
               nowMs: now.millisecondsSinceEpoch,
               lastCaptureMs: lastForThrottle,
@@ -1239,11 +1326,25 @@ class HealthHistorySync {
           !bypassThrottle &&
           !backgroundDoor &&
           !batteryRetryDoor &&
+          !scoreDoor &&
           !isFirst &&
           lastForThrottle != null) {
         final age = now.millisecondsSinceEpoch - lastForThrottle;
         if (age >= 0 && age < throttle.inMilliseconds) return false;
       }
+
+      // Whole-pass deadline (Dec 26, 2026): see [passDeadline].
+      // Measured from here — after the throttle gates, so a
+      // skipped run never burns any of it — on the injectable
+      // clock the rest of the pass uses.
+      final passStartedAtWall = _now();
+      // The SCORE door (Dec 26, 2026) runs with the deadline
+      // already spent: see [captureForScore]. Every best-effort
+      // leg then declines at the gate it already has, and the
+      // pass is the three score reads and the writing down.
+      final deadline = scoreDoor ? Duration.zero : passDeadline;
+      Duration passElapsed() => _now().difference(passStartedAtWall);
+      bool passOverdue() => passElapsed() >= deadline;
 
       _captureStage = 'due-setup';
       // ── Due-days pass setup (DESIGN §§1–2) ──────────────────
@@ -1371,6 +1472,19 @@ class HealthHistorySync {
           passReadDue[type] = 0;
           passFailedDue[type] = due.length;
         }
+      }
+
+      // Whole-pass deadline (Dec 26, 2026): a leg the deadline
+      // skipped was never attempted, so it settles as DEFERRED —
+      // the spike walk's F3 accounting applied to a scalar leg.
+      // Its due days stay due (no coverage marked, no diagnostics
+      // entry written, no evidence touched), so the next pass
+      // reads them and nothing downstream reads the skip as a
+      // read failure.
+      void deferLeg(String type) {
+        passReadDue[type] = 0;
+        passFailedDue[type] = 0;
+        passDeferredDue[type] = (dueByType[type] ?? const []).length;
       }
 
       Future<void> markCoverage(String type, Iterable<String> dates,
@@ -1881,17 +1995,28 @@ class HealthHistorySync {
       }
 
       _captureStage = 'read-calories';
-      final calOutcome = await boundedRead(
-          _hc.readCaloriesHistoryWithOutcome(caloriesWindowDays));
-      noteRead('calories', calOutcome);
-      captureRowCounts['calories'] = calOutcome.value.length;
-      // Coverage (DESIGN §1): clean calories read marks its window.
-      final calClean = _outcomeClean(calOutcome);
-      settleLeg('calories', clean: calClean, windowDays: caloriesWindowDays);
-      for (final r in calOutcome.value) {
-        put(r.date, kcal: r.kcal);
+      // Whole-pass deadline (Dec 26, 2026): calories is the first
+      // leg past the score-critical three and feeds no score, so
+      // it is the first thing the deadline drops. On the founder's
+      // device this read times out in full (180/180 days failed)
+      // on every pass — three minutes spent to learn nothing, in
+      // front of the walk and the tail that the pass then never
+      // reaches.
+      if (passOverdue()) {
+        deferLeg('calories');
+      } else {
+        final calOutcome = await boundedRead(
+            _hc.readCaloriesHistoryWithOutcome(caloriesWindowDays));
+        noteRead('calories', calOutcome);
+        captureRowCounts['calories'] = calOutcome.value.length;
+        // Coverage (DESIGN §1): clean calories read marks its window.
+        final calClean = _outcomeClean(calOutcome);
+        settleLeg('calories', clean: calClean, windowDays: caloriesWindowDays);
+        for (final r in calOutcome.value) {
+          put(r.date, kcal: r.kcal);
+        }
+        await finishScalarLeg('calories', caloriesWindowDays, clean: calClean);
       }
-      await finishScalarLeg('calories', caloriesWindowDays, clean: calClean);
       if (!_store.stampIsCurrent(stamp)) return false;
       onScalarLegsComplete?.call();
 
@@ -2115,9 +2240,20 @@ class HealthHistorySync {
           ...remaining,
         ];
         final passStartedAt = _now();
-        final passBudget = batteryRetryDoor
+        // Whole-pass deadline (Dec 26, 2026): the walk keeps its
+        // own budget, bounded by whatever is left of the pass's.
+        // The walk is the longest best-effort leg, so letting it
+        // start its full four minutes at minute five is what used
+        // to push the pass past the point where Android stops it.
+        // A walk with no time left starts no day: every due day
+        // defers, exactly as the walk's own budget defers them.
+        final legBudget = batteryRetryDoor
             ? const Duration(minutes: 1)
             : spikeSummaryPassBudget;
+        final passLeft = deadline - passElapsed();
+        final passBudget = passLeft < legBudget
+            ? (passLeft.isNegative ? Duration.zero : passLeft)
+            : legBudget;
         for (final dateStr in walkDates) {
           if (_now().difference(passStartedAt) >= passBudget) {
             break; // unstarted days stay due for the next pass
@@ -2573,12 +2709,14 @@ class HealthHistorySync {
         await DailyScoreEngine(store: _store, scoreSync: _scoreSync, now: _now)
             .computeMissingScores(
           completeOnlyDate: _historyDateStr(now),
+          pullAtMs: nowMs,
         );
       } else {
         await DailyScoreEngine(store: _store, scoreSync: _scoreSync, now: _now)
             .computeMissingScores(
           completeOnlyDate: _historyDateStr(now),
           onlyDate: _historyDateStr(now),
+          pullAtMs: nowMs,
         );
       }
       if (!_store.stampIsCurrent(stamp)) return false;
@@ -2597,18 +2735,37 @@ class HealthHistorySync {
             spikeCount: walked.spikeCount,
           );
         }
-        final assessmentComplete = await _backfillBatteryFromHistory(
-          todayStr: todayStr,
-          nowMs: nowMs,
-          historyStamp: stamp,
-          admission: batteryAdmission,
-        );
-        await _finalizePendingBatteryDays(
-          todayStr: todayStr,
-          historyStamp: stamp,
-          admission: batteryAdmission,
-        );
-        if (historyOwner != null && _store.stampIsCurrent(stamp)) {
+        // Whole-pass deadline (Dec 26, 2026): the PAST-day
+        // battery work — the history backfill, the pending-day
+        // finalize, and the recent-history completeness scan
+        // that reports on them — is best-effort catch-up and is
+        // skipped when the pass is out of time. TODAY's battery
+        // is not: `_recoverTodayBattery` and today's own update
+        // below always run, so the screen the founder was
+        // looking at ("Waiting for today's Daily Score") is
+        // served by the same pass that writes the score.
+        // Skipping the scan leaves the store's last completeness
+        // verdict in place rather than writing a false one — an
+        // unrun assessment is not an incomplete assessment.
+        final batteryCatchUp = !passOverdue();
+        final assessmentComplete = batteryCatchUp
+            ? await _backfillBatteryFromHistory(
+                todayStr: todayStr,
+                nowMs: nowMs,
+                historyStamp: stamp,
+                admission: batteryAdmission,
+              )
+            : false;
+        if (batteryCatchUp) {
+          await _finalizePendingBatteryDays(
+            todayStr: todayStr,
+            historyStamp: stamp,
+            admission: batteryAdmission,
+          );
+        }
+        if (batteryCatchUp &&
+            historyOwner != null &&
+            _store.stampIsCurrent(stamp)) {
           final batteryStamp = await _batteryStore.admitCapture(
             owner: historyOwner,
             admission: batteryAdmission,

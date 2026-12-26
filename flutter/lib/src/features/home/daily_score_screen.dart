@@ -123,6 +123,13 @@ class DailyScoreScreen extends StatefulWidget {
   /// screen's store.
   final ScoreCapture? snapshotCapture;
 
+  /// Injectable for tests: the SCORE-door capture (Dec 26,
+  /// 2026 — see [HealthHistorySync.captureForScore]). Run in
+  /// place of the snapshot capture when today has no score, and
+  /// by the Today card's "Sync now" action. Defaults to the
+  /// score door on a sync bound to the screen's store.
+  final Future<bool> Function()? scoreCapture;
+
   /// Injectable for tests: the Daily Score server sync (Oct 28,
   /// 2026). When resolved (see [_DailyScoreScreenState._scoreSync]),
   /// opening this screen flushes the pending push queue and —
@@ -136,6 +143,7 @@ class DailyScoreScreen extends StatefulWidget {
       this.store,
       this.refreshOwner,
       this.snapshotCapture,
+      this.scoreCapture,
       this.scoreSync});
 
   @override
@@ -153,6 +161,49 @@ class _DailyScoreScreenState extends State<DailyScoreScreen> {
   bool _todayProvisional = false;
   bool _todayPending = false;
   List<DailyScoreComponent> _todayMissing = const [];
+
+  /// A score-door pass is running for today (Dec 26, 2026): the
+  /// Today card's action is showing its spinner.
+  bool _scoreSyncing = false;
+
+  /// The score door resolved. An injected [scoreCapture] wins.
+  /// Failing that, a test that injected a [snapshotCapture] gets
+  /// ITS capture — the door is a capture, and a test that handed
+  /// this screen a fake one meant that fake to be the only
+  /// capture the screen runs. Production (nothing injected) gets
+  /// [HealthHistorySync.captureForScore] on the screen's store.
+  Future<bool> Function() get _scoreCapture {
+    final injected = widget.scoreCapture;
+    if (injected != null) return injected;
+    final snapshot = widget.snapshotCapture;
+    if (snapshot != null) return () => snapshot(force: false);
+    return HealthHistorySync.withDeps(store: _store, scoreSync: _scoreSync)
+        .captureForScore;
+  }
+
+  /// Runs a score-only pass and repaints from the store.
+  ///
+  /// Founder ask, Dec 26, 2026 ("is there a way we can force a
+  /// sync when daily score needs something?"): the score has
+  /// three inputs and the full capture reads a great deal more,
+  /// which on a dense device is why today's score was not there
+  /// to look at. The score door reads the three and writes the
+  /// day down (see [HealthHistorySync.captureForScore]). Never
+  /// throws: a failed pass leaves the painted screen as it is.
+  Future<void> _syncForScore() async {
+    if (_scoreSyncing) return;
+    setState(() => _scoreSyncing = true);
+    try {
+      await _scoreCapture();
+      final all = await _store.readAll();
+      if (!mounted) return;
+      setState(() => _absorb(all));
+    } catch (_) {
+      // Painted history stands.
+    } finally {
+      if (mounted) setState(() => _scoreSyncing = false);
+    }
+  }
 
   /// Absorbs a store read: the scored-day list plus today's status.
   void _absorb(Map<String, DailyBiometrics> all) {
@@ -241,10 +292,21 @@ class _DailyScoreScreenState extends State<DailyScoreScreen> {
       // exactly as the last completed capture left it. The
       // capture's own post-capture run is the only automatic run
       // that may score today, and only when today is complete.
-      final snapshot = widget.snapshotCapture ??
-          HealthHistorySync.withDeps(store: _store, scoreSync: _scoreSync)
-              .capture;
-      await snapshot(force: false);
+      // SCORE DOOR (Dec 26, 2026): when the screen just painted
+      // a today with no score, the pass that would help is the
+      // one that reads the score's three inputs — not the full
+      // capture, whose extra legs are what keep it from ever
+      // reaching the step that writes today down. Everything
+      // else about this load is unchanged, and a today that
+      // already has a score takes the ordinary snapshot.
+      if (_todayPending) {
+        await _scoreCapture();
+      } else {
+        final snapshot = widget.snapshotCapture ??
+            HealthHistorySync.withDeps(store: _store, scoreSync: _scoreSync)
+                .capture;
+        await snapshot(force: false);
+      }
       // This screen's own compute run stays cut off BEFORE today
       // (TODAY RULE, daily_score.dart): it backfills past days
       // under the day-boundary fallback but never scores today.
@@ -348,6 +410,32 @@ class _DailyScoreScreenState extends State<DailyScoreScreen> {
                 ? scoreScreenWaitingOnLine(_todayMissing)
                 : "Today's score has not been calculated yet.",
             style: TextStyle(fontSize: 13, color: NotelColors.textSecondary),
+          ),
+          // Founder ask, Dec 26, 2026: the one screen that says
+          // today has no score had no way to ask for one. The
+          // refresh that existed lived on a day that ALREADY had
+          // a score. This runs the score door (see
+          // [_syncForScore]).
+          const SizedBox(height: 12),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              key: const ValueKey('daily_score_today_sync'),
+              onPressed: _scoreSyncing ? null : _syncForScore,
+              icon: _scoreSyncing
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.sync, size: 18),
+              label: Text(_scoreSyncing ? 'Checking\u2026' : 'Check now'),
+              style: TextButton.styleFrom(
+                foregroundColor: NotelColors.primary,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                visualDensity: VisualDensity.compact,
+              ),
+            ),
           ),
         ],
       ),
