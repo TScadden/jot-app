@@ -1752,16 +1752,19 @@ class TabsBackend {
   Future<({int? statusCode, Map<String, dynamic>? body})>
       _postJsonWithStatus(
     String path,
-    Map<String, dynamic> body,
-  ) async {
-    final response = await _sendAuthed((token) => _client.post(
-          Uri.parse('$_baseUrl$path'),
-          headers: {
-            'Authorization': 'Bearer $token',
-            'Content-Type': 'application/json',
-          },
-          body: jsonEncode(body),
-        ));
+    Map<String, dynamic> body, {
+    int? expectedGeneration,
+  }) async {
+    final response = await _sendAuthed(
+        (token) => _client.post(
+              Uri.parse('$_baseUrl$path'),
+              headers: {
+                'Authorization': 'Bearer $token',
+                'Content-Type': 'application/json',
+              },
+              body: jsonEncode(body),
+            ),
+        expectedGeneration: expectedGeneration);
     if (response == null) return (statusCode: null, body: null);
     Map<String, dynamic>? decoded;
     try {
@@ -1841,10 +1844,11 @@ class TabsBackend {
   /// sourceWindowEnd}`. True only on HTTP 200 — callers treat this
   /// as failure-silent (Wrapped works without it; the server
   /// falls back), so a false is never surfaced to the user.
-  Future<bool> postWrappedDeviceAggregates(
-      Map<String, dynamic> body) async {
+  Future<bool> postWrappedDeviceAggregates(Map<String, dynamic> body,
+      {int? expectedGeneration}) async {
     final result = await _postJsonWithStatus(
-        '/api/sync/wrapped-device-aggregates', body);
+        '/api/sync/wrapped-device-aggregates', body,
+        expectedGeneration: expectedGeneration);
     return result.statusCode == 200;
   }
 

@@ -111,6 +111,7 @@ void main() {
               endMs: _ms(2026, 11, 6, 8) + 30 * 60000),
         ],
         distanceMeters: 42195,
+        exerciseComplete: true,
       );
       final p = computeWrappedDeviceAggregates(
         year: 2026,
@@ -123,7 +124,10 @@ void main() {
 
       final noDistance = computeWrappedDeviceAggregates(
         year: 2026,
-        raw: const WrappedRawYearData(),
+        // A completed read with no sessions and no distance: the
+        // workouts section exists (a verified zero) and distance
+        // is simply absent from it.
+        raw: const WrappedRawYearData(exerciseComplete: true),
         computedAt: DateTime(2026, 12, 31),
       );
       expect(noDistance.workoutDistanceMeters, isNull);
@@ -221,6 +225,7 @@ void main() {
           WrappedRawExerciseSession(
               startMs: _ms(2026, 11, 5, 8), endMs: _ms(2026, 11, 5, 9)),
         ],
+        exerciseComplete: true,
         distanceMeters: 42195,
         hourlyHr: [
           WrappedRawHourlyHr(hourStartMs: _ms(2026, 11, 5, 9), maxBpm: 199),
