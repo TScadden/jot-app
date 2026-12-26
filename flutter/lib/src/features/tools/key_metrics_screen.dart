@@ -17,6 +17,7 @@ import 'package:tabs_lab/src/features/connections/withings_readings_screen.dart'
 import 'package:tabs_lab/src/features/home/vitals_strip.dart';
 import 'package:tabs_lab/src/features/tools/tool_profile_read.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/theme/notel_glass.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
 import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
@@ -1096,9 +1097,19 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final scaler = MediaQuery.textScalerOf(context);
+    // The stacked date/title may wrap at accessibility font sizes.
+    // Leave the original toolbar untouched at the regular text scale.
+    final titleSize = scaler.scale(20);
+    final toolbarHeight = titleSize > 25
+        ? (titleSize * 2.6 + scaler.scale(12) * 2.4 + 12)
+            .clamp(56.0, 200.0)
+            .toDouble()
+        : 56.0;
     return Scaffold(
       backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
+        toolbarHeight: toolbarHeight,
         backgroundColor: Colors.transparent,
         elevation: 0,
         leading: IconButton(
@@ -1257,7 +1268,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
             ),
           ),
         _daySelector(),
-        const SizedBox(height: 16),
+        const SizedBox(height: 8),
         Expanded(
           child: _metricGrid([
               MetricTile(
@@ -1324,42 +1335,30 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
               ),
             ],
             footer: _buildWithingsSection(),
+            status: (_pending.isNotEmpty || _restingFallbackLoading) && d.hasValue
+                ? 'Showing available readings · syncing…'
+                : null,
           ),
         ),
       ],
     );
   }
 
-  // Six metric cards, in equal-height pairs. A fixed grid aspect
-  // ratio used to clip longer missing-data notes on compact phones.
-  // Preserve the original minimum size, but let each row grow to its
-  // content (including accessibility text scaling) without cropping.
-  Widget _metricGrid(List<Widget> tiles, {Widget? footer}) {
+  // Use the same compact cards for each metric family. Rows grow to
+  // their longest label/note instead of forcing text into an aspect ratio.
+  Widget _metricGrid(List<Widget> tiles, {Widget? footer, String? status}) {
     return LayoutBuilder(builder: (context, constraints) {
-      final minHeight = ((constraints.maxWidth - 48) / 2 / 0.78)
-          .clamp(180.0, double.infinity).toDouble();
-      Widget cell(Widget child) => Expanded(
-        child: ConstrainedBox(
-          constraints: BoxConstraints(minHeight: minHeight),
-          child: child,
-        ),
-      );
+      final columns = _metricColumns(context, constraints.maxWidth - 32);
       return ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
         children: [
-          for (var i = 0; i < tiles.length; i += 2) ...[
-            if (i != 0) const SizedBox(height: 16),
-            IntrinsicHeight(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  cell(tiles[i]),
-                  const SizedBox(width: 16),
-                  cell(i + 1 < tiles.length ? tiles[i + 1] : const SizedBox()),
-                ],
-              ),
-            ),
+          if (status != null) ...[
+            Text(status,
+                style: TextStyle(
+                    fontSize: 12, color: NotelColors.textSecondary)),
+            const SizedBox(height: 10),
           ],
+          _MetricTileRows(tiles: tiles, columns: columns),
           if (footer != null) ...[const SizedBox(height: 24), footer],
         ],
       );
@@ -1616,11 +1615,10 @@ class _WithingsKeyMetricsSectionState extends State<_WithingsKeyMetricsSection>
       WithingsMetric.bodyTemperature => Icons.thermostat,
       _ => Icons.local_fire_department_outlined,
     };
-    return InkWell(
+    return KeyedSubtree(
       key: ValueKey('key_metrics_withings_${metric.name}'),
-      borderRadius: BorderRadius.circular(20),
-      onTap: _busy ? null : () => _open(metric),
       child: MetricTile(
+        onTap: _busy ? null : () => _open(metric),
         title: metric.label,
         value: point == null ? null : withingsNumber(withingsDisplayValue(point.value, metric)),
         unit: withingsDisplayUnit(metric),
@@ -1634,8 +1632,7 @@ class _WithingsKeyMetricsSectionState extends State<_WithingsKeyMetricsSection>
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(builder: (context, constraints) {
-    final columns = constraints.maxWidth < 285 || MediaQuery.textScalerOf(context).scale(14) > 18 ? 1 : 2;
-    final width = (constraints.maxWidth - (columns - 1) * 16) / columns;
+    final columns = _metricColumns(context, constraints.maxWidth);
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Row(children: [
         Expanded(child: Text('Withings · Health Connect', style: TextStyle(
@@ -1651,27 +1648,59 @@ class _WithingsKeyMetricsSectionState extends State<_WithingsKeyMetricsSection>
           style: TextStyle(fontSize: 12, color: NotelColors.textSecondary)),
       if (_notice != null) Text(_notice!),
       const SizedBox(height: 12),
-      for (var i = 0; i < withingsAdditionalMetrics.length; i += columns) ...[
-        if (i != 0) const SizedBox(height: 16),
-        IntrinsicHeight(child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          for (var j = 0; j < columns; j++) ...[
-            if (j > 0) const SizedBox(width: 16),
-            SizedBox(width: width,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 180),
-                child: i+j >= withingsAdditionalMetrics.length ? const SizedBox() :
-                    _tile(withingsAdditionalMetrics[i+j]),
-              )),
-          ],
-        ])),
-      ],
+      _MetricTileRows(
+        columns: columns,
+        tiles: [for (final metric in withingsAdditionalMetrics) _tile(metric)],
+      ),
     ]);
   });
 }
 
-/// Native `MetricTile` port: fixed-height card with icon, value+unit,
-/// title, optional subtitle/custom note. `value == null` (or loading)
-/// renders "--"/"No Data Recorded" — never invented.
+// The 10dp spacing and 18dp radius match Home's small Logs/Battery
+// tiles. Keep the same order and full-size touch targets. A single
+// column at very narrow widths or larger font sizes leaves room for
+// long labels, units and the explanatory missing-data/source notes.
+int _metricColumns(BuildContext context, double width) =>
+    width < 288 || MediaQuery.textScalerOf(context).scale(14) > 18 ? 1 : 2;
+
+class _MetricTileRows extends StatelessWidget {
+  const _MetricTileRows({required this.tiles, required this.columns});
+  final List<Widget> tiles;
+  final int columns;
+
+  @override
+  Widget build(BuildContext context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (var i = 0; i < tiles.length; i += columns) ...[
+            if (i != 0) const SizedBox(height: 10),
+            if (columns == 1)
+              tiles[i]
+            else
+              IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(child: tiles[i]),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: i + 1 < tiles.length
+                          ? tiles[i + 1]
+                          : const SizedBox.shrink(),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ],
+      );
+}
+
+/// Compact Key Metrics card using the same glass finish and tinted icon
+/// well as HomeMiniTile. Unlike Home's fixed-height tile, this card lets
+/// labels/notes wrap and rows grow at accessibility font sizes. The
+/// data contract is unchanged: only null means missing; loading never
+/// hides a supplied value.
 class MetricTile extends StatelessWidget {
   final String title;
   final String? value;
@@ -1681,6 +1710,7 @@ class MetricTile extends StatelessWidget {
   final bool isLoading;
   final String? subtitle;
   final String? customNote;
+  final VoidCallback? onTap;
 
   const MetricTile({
     super.key,
@@ -1692,96 +1722,111 @@ class MetricTile extends StatelessWidget {
     this.isLoading = false,
     this.subtitle,
     this.customNote,
+    this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
+    const radius = 18.0;
     final hasValue = value != null;
+    final noteStyle = TextStyle(
+        fontSize: 11, height: 1.35, color: NotelColors.textSecondary);
     return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: NotelColors.surface,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: NotelColors.cardBorder),
+      constraints: const BoxConstraints(minHeight: 80),
+      decoration: NotelGlass.decoration(
+        radius: radius,
+        lightFallback: BoxDecoration(
+          color: NotelColors.surface,
+          borderRadius: BorderRadius.circular(radius),
+          border: Border.all(color: NotelColors.legacyDarkDivider),
+        ),
       ),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: 32,
-            height: 32,
-            decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.15),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Icon(icon, size: 18, color: color),
-          ),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (isLoading && !hasValue && customNote == null)
-                // Founder's rule: something that genuinely must load
-                // shows a skeleton shaped like the real content. The
-                // tile's own reading is the only thing waiting — the
-                // rest of the screen is already up.
-                const Padding(
-                  padding: EdgeInsets.only(bottom: 4),
-                  child: SkeletonGroup(
-                    child: SkeletonBox(width: 84, height: 30, radius: 8),
-                  ),
-                )
-              else if (customNote != null && !hasValue)
-                Text(customNote!,
-                    style: TextStyle(
-                        fontSize: 11,
-                        height: 1.35,
-                        color: NotelColors.textSecondary))
-              else
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        value ?? (isLoading ? '--' : 'No Data Recorded'),
-                        style: TextStyle(
-                          fontSize: (!hasValue) ? 13 : 32,
-                          fontWeight:
-                              (!hasValue) ? FontWeight.normal : FontWeight.w900,
-                          color: (!hasValue)
-                              ? NotelColors.textSecondary
-                              : NotelColors.textPrimary,
-                        ),
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(radius),
+          child: CustomPaint(
+            foregroundPainter: NotelGlass.rimPainter(radius),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  ExcludeSemantics(
+                    child: Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: color.withValues(alpha: 0.22),
+                        borderRadius: BorderRadius.circular(10),
                       ),
+                      alignment: Alignment.center,
+                      child: Icon(icon, size: 22, color: color),
                     ),
-                    if (hasValue) ...[
-                      SizedBox(width: unit == '%' ? 0 : 4),
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 6),
-                        child: Text(unit,
-                            style: TextStyle(
-                                fontSize: 12,
-                                color: NotelColors.textSecondary)),
-                      ),
-                    ],
-                  ],
-                ),
-              const SizedBox(height: 2),
-              Text(title,
-                  style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
-                      color: NotelColors.textSecondary)),
-              if (subtitle != null && hasValue && customNote == null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: Text(subtitle!,
-                      style: TextStyle(
-                          fontSize: 11, color: NotelColors.textSecondary)),
-                ),
-            ],
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          title.toUpperCase(),
+                          semanticsLabel: title,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.4,
+                            color: NotelColors.textSecondary,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        if (hasValue)
+                          Wrap(
+                            spacing: unit == '%' ? 0 : 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(value!,
+                                  style: TextStyle(
+                                      fontSize: 22,
+                                      height: 1.15,
+                                      fontWeight: FontWeight.w700,
+                                      color: NotelColors.textPrimary)),
+                              if (unit.isNotEmpty)
+                                Text(unit,
+                                    style: TextStyle(
+                                        fontSize: 12,
+                                        color: NotelColors.textSecondary)),
+                            ],
+                          )
+                        else if (customNote == null && isLoading)
+                          // An unobtrusive status replaces the blank value
+                          // skeleton. Keep the app's reduced-motion-aware
+                          // pulse only while this actual read is pending.
+                          SkeletonGroup(
+                            child: Text('Syncing…', style: noteStyle),
+                          )
+                        else
+                          Text(customNote ?? 'No Data Recorded', style: noteStyle),
+                        if (subtitle != null && hasValue && customNote == null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 3),
+                            child: Text(subtitle!, style: noteStyle),
+                          ),
+                        if (hasValue && isLoading)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 3),
+                            child: Text('Syncing…', style: noteStyle),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
-        ],
+        ),
       ),
     );
   }
