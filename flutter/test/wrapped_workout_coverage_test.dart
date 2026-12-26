@@ -48,12 +48,21 @@ Map<String, dynamic> _exerciseRow(int sh, int sm, int eh, int em) => {
       'endMs': _ms(2026, 11, 5, eh, em),
     };
 
-void _mockBridge(Map<String, dynamic> result) {
+void _mockBridge(Map<String, dynamic>? result) {
   TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
       .setMockMethodCallHandler(_channel, (call) async {
     if (call.method == 'readWrappedYearAggregates') return result;
     return null;
   });
+}
+
+/// A source whose read runs a callback first — used to land an
+/// account switch in the middle of a read.
+class _CallbackSource implements WrappedHcSource {
+  final Future<WrappedRawYearData> Function() _read;
+  _CallbackSource(this._read);
+  @override
+  Future<WrappedRawYearData> readYear(int year) => _read();
 }
 
 Future<Map<String, dynamic>> _uploadJsonFor(Map<String, dynamic> bridgeMap) async {
@@ -164,6 +173,32 @@ void main() {
   });
 
   group('seam-level contract', () {
+    test('completeness is never a default: bare construction is '
+        'incomplete and omits workouts', () {
+      expect(const WrappedRawYearData().exerciseComplete, isFalse);
+      final p = computeWrappedDeviceAggregates(
+        year: 2026,
+        raw: WrappedRawYearData(
+          sleepSessions: [
+            WrappedRawSleepSession(
+              startMs: _ms(2026, 11, 5, 23),
+              endMs: _ms(2026, 11, 6, 7),
+              remMinutes: 95,
+              deepMinutes: 60,
+              awakeCount: 3,
+              asleepMinutes: 450,
+            ),
+          ],
+          // No exerciseComplete declared — the fake said nothing
+          // about completion, so nothing may be claimed.
+        ),
+        computedAt: DateTime(2026, 12, 30),
+      );
+      final payload = p.toUploadJson()['payload'] as Map<String, dynamic>;
+      expect(payload.containsKey('workouts'), isFalse);
+      expect(p.workoutsComplete, isFalse);
+    });
+
     test('a fake seam reporting incomplete omits workouts even '
         'with rows present', () {
       final p = computeWrappedDeviceAggregates(
@@ -220,11 +255,143 @@ void main() {
         now: () => DateTime(2026, 12, 30, 10),
         read: (k) async => mem[k],
         write: (k, v) async => mem[k] = v,
+        ownerEmailReader: () async => 'a@x.com',
       );
       expect(await sync.maybeUpload(ownerEmail: 'a@x.com', year: 2026),
           isFalse);
       expect(requests, isEmpty,
           reason: 'partial exercise rows alone are not an upload');
+    });
+
+    // A sync rig whose bridge answers through the REAL channel
+    // parser, with a controllable session owner.
+    ({WrappedDeviceAggregateSync sync, List<http.Request> requests})
+        channelRig({required Future<String?> Function() ownerReader}) {
+      final requests = <http.Request>[];
+      final mem = <String, String>{};
+      final session = FakeSessionStore()
+        ..token = 'tok'
+        ..email = 'a@x.com';
+      final sync = WrappedDeviceAggregateSync(
+        backendFactory: () => TabsBackend(
+          sessionStore: session,
+          client: MockClient((request) async {
+            requests.add(request);
+            return http.Response('{}', 200);
+          }),
+        ),
+        source: HealthConnectWrappedSource(),
+        now: () => DateTime(2026, 12, 30, 10),
+        read: (k) async => mem[k],
+        write: (k, v) async => mem[k] = v,
+        ownerEmailReader: ownerReader,
+      );
+      return (sync: sync, requests: requests);
+    }
+
+    test('a zero-only COMPLETED channel read uploads a verified zero',
+        () async {
+      _mockBridge({
+        'sleepSessions': const [],
+        'exerciseSessions': const [],
+        'exerciseComplete': true,
+        'distanceMeters': null,
+        'hourlyHr': const [],
+        'partialError': null,
+      });
+      final rig = channelRig(ownerReader: () async => 'a@x.com');
+      expect(await rig.sync.maybeUpload(ownerEmail: 'a@x.com', year: 2026),
+          isTrue);
+      expect(rig.requests, hasLength(1));
+      final body = jsonDecode(rig.requests.single.body) as Map<String, dynamic>;
+      final workouts =
+          (body['payload'] as Map<String, dynamic>)['workouts'];
+      expect(workouts, {'sessions': 0, 'minutes': 0, 'complete': true});
+    });
+
+    test('a null channel response never becomes a valid zero', () async {
+      _mockBridge(null);
+      final rig = channelRig(ownerReader: () async => 'a@x.com');
+      expect(await rig.sync.maybeUpload(ownerEmail: 'a@x.com', year: 2026),
+          isFalse);
+      expect(rig.requests, isEmpty);
+    });
+
+    test('a malformed or marker-less empty response never becomes '
+        'a valid zero', () async {
+      for (final response in <Map<String, Object?>>[
+        {
+          'sleepSessions': const [],
+          'exerciseSessions': const [],
+          'exerciseComplete': 'true', // string, not the boolean marker
+          'distanceMeters': null,
+          'hourlyHr': const [],
+          'partialError': null,
+        },
+        {
+          'sleepSessions': const [],
+          'exerciseSessions': const [],
+          // no exerciseComplete key at all (legacy bridge shape)
+          'distanceMeters': null,
+          'hourlyHr': const [],
+          'partialError': null,
+        },
+      ]) {
+        _mockBridge(response);
+        final rig = channelRig(ownerReader: () async => 'a@x.com');
+        expect(await rig.sync.maybeUpload(ownerEmail: 'a@x.com', year: 2026),
+            isFalse);
+        expect(rig.requests, isEmpty);
+      }
+    });
+
+    test('an account switch during the read blocks the commit',
+        () async {
+      var currentOwner = 'a@x.com';
+      // A fake source whose read flips the signed-in account
+      // mid-flight — exactly the race the commit-time check
+      // exists for (the bridge read can take over a minute).
+      final flippingSource = _CallbackSource(() async {
+        currentOwner = 'b@x.com';
+        return const WrappedRawYearData(exerciseComplete: true);
+      });
+      final requests = <http.Request>[];
+      final mem = <String, String>{};
+      final session = FakeSessionStore()
+        ..token = 'tok'
+        ..email = 'a@x.com';
+      final sync = WrappedDeviceAggregateSync(
+        backendFactory: () => TabsBackend(
+          sessionStore: session,
+          client: MockClient((request) async {
+            requests.add(request);
+            return http.Response('{}', 200);
+          }),
+        ),
+        source: flippingSource,
+        now: () => DateTime(2026, 12, 30, 10),
+        read: (k) async => mem[k],
+        write: (k, v) async => mem[k] = v,
+        ownerEmailReader: () async => currentOwner,
+      );
+      expect(await sync.maybeUpload(ownerEmail: 'a@x.com', year: 2026),
+          isFalse);
+      expect(requests, isEmpty, reason: 'no cross-owner commit');
+    });
+
+    test('sign-out during the read blocks the commit', () async {
+      _mockBridge({
+        'sleepSessions': const [],
+        'exerciseSessions': const [],
+        'exerciseComplete': true,
+        'distanceMeters': null,
+        'hourlyHr': const [],
+        'partialError': null,
+      });
+      final rig = channelRig(ownerReader: () async => null);
+      expect(await rig.sync.maybeUpload(ownerEmail: 'a@x.com', year: 2026),
+          isFalse);
+      expect(rig.requests, isEmpty);
     });
   });
 

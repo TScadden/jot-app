@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'package:tabs_lab/src/data/health_connect_service.dart';
+import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 
 /// Device aggregates for Wrapped (DESIGN.md §6): the server holds
@@ -71,10 +72,12 @@ class WrappedRawYearData {
   /// and page walked, no exception, no deadline breach (workout
   /// coverage, Dec 25, 2026). When false, [exerciseSessions] is a
   /// cleared or truncated row set and must never be uploaded as
-  /// totals. Direct construction (test seams) defaults to true —
-  /// a fake represents a complete read unless it says otherwise;
-  /// the production channel parser is the strict gate and requires
-  /// the bridge's explicit marker.
+  /// totals. Completeness is NEVER a default: it defaults to
+  /// false, and only the channel parser (on the bridge's explicit
+  /// marker) or an explicit test-seam declaration can set it — a
+  /// null/missing/malformed bridge response can therefore never
+  /// masquerade as a completed read, and a completed read with
+  /// zero sessions is distinguishable from no information at all.
   final bool exerciseComplete;
 
   /// Window distance total in meters, or null when absent (no
@@ -85,7 +88,7 @@ class WrappedRawYearData {
   const WrappedRawYearData({
     this.sleepSessions = const [],
     this.exerciseSessions = const [],
-    this.exerciseComplete = true,
+    this.exerciseComplete = false,
     this.distanceMeters,
     this.hourlyHr = const [],
   });
@@ -114,6 +117,9 @@ class HealthConnectWrappedSource implements WrappedHcSource {
         .invokeMethod<Map<dynamic, dynamic>>('readWrappedYearAggregates', {
       'year': year,
     });
+    // A null response is NO information: an empty, INCOMPLETE
+    // read (the constructor's fail-closed default) — never a
+    // valid zero.
     if (raw == null) return const WrappedRawYearData();
 
     int asInt(dynamic v) => v is num ? v.toInt() : 0;
@@ -401,12 +407,20 @@ class WrappedDeviceAggregateSync {
   final Future<String?> Function(String key) _read;
   final Future<void> Function(String key, String value) _write;
 
+  /// Who is signed in RIGHT NOW (the session store's email).
+  /// Re-read immediately before the upload commits: the bridge
+  /// read can take over a minute, and an aggregate computed under
+  /// one account must never land under another (owner/session
+  /// authority, Dec 25, 2026).
+  final Future<String?> Function() _ownerEmailReader;
+
   WrappedDeviceAggregateSync({
     TabsBackend Function()? backendFactory,
     WrappedHcSource? source,
     DateTime Function()? now,
     Future<String?> Function(String key)? read,
     Future<void> Function(String key, String value)? write,
+    Future<String?> Function()? ownerEmailReader,
   })  : _backendFactory = backendFactory ?? (() => TabsBackend()),
         _source = source ?? HealthConnectWrappedSource(),
         _now = now ?? DateTime.now,
@@ -414,7 +428,9 @@ class WrappedDeviceAggregateSync {
             ((key) => const FlutterSecureStorage().read(key: key)),
         _write = write ??
             ((key, value) =>
-                const FlutterSecureStorage().write(key: key, value: value));
+                const FlutterSecureStorage().write(key: key, value: value)),
+        _ownerEmailReader =
+            ownerEmailReader ?? (() => SessionStore().readEmail());
 
   static String _stampKey(String owner, int year) =>
       'wrapped_device_agg_last_upload_${owner.trim().toLowerCase()}_$year';
@@ -434,10 +450,14 @@ class WrappedDeviceAggregateSync {
         if (last == today) return false; // once per day, per §6
       }
       final raw = await _source.readYear(year);
-      // Incomplete exercise rows are not data (Dec 25, 2026):
-      // they never justify an upload on their own.
+      // A COMPLETED exercise read is itself data (Dec 25, 2026):
+      // even with zero sessions it is a genuine verified zero
+      // that must be able to land and replace an older count.
+      // Incomplete exercise rows are not data: they never justify
+      // an upload on their own. Other streams keep their existing
+      // rules exactly.
       final hasData = raw.sleepSessions.isNotEmpty ||
-          (raw.exerciseComplete && raw.exerciseSessions.isNotEmpty) ||
+          raw.exerciseComplete ||
           raw.hourlyHr.isNotEmpty;
       if (!hasData) return false;
       final payload = computeWrappedDeviceAggregates(
@@ -445,6 +465,12 @@ class WrappedDeviceAggregateSync {
         raw: raw,
         computedAt: _now(),
       );
+      // Owner/session authority, checked immediately before the
+      // commit: if the signed-in account changed (or vanished)
+      // during the read, this aggregate belongs to nobody we can
+      // prove — it does not upload.
+      final currentOwner = (await _ownerEmailReader())?.trim().toLowerCase();
+      if (currentOwner == null || currentOwner != owner) return false;
       final ok = await _backendFactory()
           .postWrappedDeviceAggregates(payload.toUploadJson());
       if (ok) {
