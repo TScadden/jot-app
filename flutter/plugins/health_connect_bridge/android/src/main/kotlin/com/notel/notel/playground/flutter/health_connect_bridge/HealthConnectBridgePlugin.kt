@@ -2838,7 +2838,17 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
             }
 
             // ── Exercise session spans ──────────────────────────
+            // Workout coverage (Dec 25, 2026): exerciseComplete is
+            // true ONLY when this block walked every chunk and page
+            // with no exception and no deadline breach (the latch is
+            // global, so a breach during the sleep block above —
+            // which leaves this block un-walked — also reports
+            // incomplete). The Dart seam gates the Wrapped workouts
+            // upload on it: an incomplete read's rows (cleared on
+            // exception, truncated on deadline) must never be
+            // uploaded as totals.
             val exerciseOut = mutableListOf<Map<String, Any?>>()
+            var exerciseComplete = false
             try {
                 val records = mutableListOf<ExerciseSessionRecord>()
                 var chunkEnd = end
@@ -2869,6 +2879,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                         )
                     )
                 }
+                exerciseComplete = !deadlineBreached
             } catch (e: Exception) {
                 if (partialError == null) partialError = hcErrorDetails(e)
                 exerciseOut.clear()
@@ -2913,6 +2924,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                 mapOf(
                     "sleepSessions" to sleepOut,
                     "exerciseSessions" to exerciseOut,
+                    "exerciseComplete" to exerciseComplete,
                     "distanceMeters" to null,
                     "hourlyHr" to hourlyOut,
                     "partialError" to partialError

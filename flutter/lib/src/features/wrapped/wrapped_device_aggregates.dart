@@ -67,6 +67,16 @@ class WrappedRawYearData {
   final List<WrappedRawSleepSession> sleepSessions;
   final List<WrappedRawExerciseSession> exerciseSessions;
 
+  /// Whether the bridge's exercise read COMPLETED — every chunk
+  /// and page walked, no exception, no deadline breach (workout
+  /// coverage, Dec 25, 2026). When false, [exerciseSessions] is a
+  /// cleared or truncated row set and must never be uploaded as
+  /// totals. Direct construction (test seams) defaults to true —
+  /// a fake represents a complete read unless it says otherwise;
+  /// the production channel parser is the strict gate and requires
+  /// the bridge's explicit marker.
+  final bool exerciseComplete;
+
   /// Window distance total in meters, or null when absent (no
   /// READ_DISTANCE grant on current builds — see the bridge doc).
   final double? distanceMeters;
@@ -75,6 +85,7 @@ class WrappedRawYearData {
   const WrappedRawYearData({
     this.sleepSessions = const [],
     this.exerciseSessions = const [],
+    this.exerciseComplete = true,
     this.distanceMeters,
     this.hourlyHr = const [],
   });
@@ -135,6 +146,10 @@ class HealthConnectWrappedSource implements WrappedHcSource {
           endMs: asInt(m['endMs']),
         ),
       ),
+      // Fail-closed: only the bridge's explicit completion marker
+      // admits the exercise rows as totals. A missing marker (an
+      // older bridge shape) reads as incomplete, never complete.
+      exerciseComplete: raw['exerciseComplete'] == true,
       distanceMeters:
           distanceRaw is num && distanceRaw > 0 ? distanceRaw.toDouble() : null,
       hourlyHr: parseList(
@@ -164,6 +179,15 @@ class WrappedDeviceAggregatePayload {
   final int workoutMinutes;
   final double? workoutDistanceMeters;
 
+  /// Whether the exercise read completed (see
+  /// [WrappedRawYearData.exerciseComplete]). The upload carries
+  /// the `workouts` section ONLY when this is true — an incomplete
+  /// read omits the section entirely, so the server falls back to
+  /// log days or reports workouts unavailable instead of storing
+  /// a cleared/truncated count as fact. A complete read with zero
+  /// sessions uploads a genuine verified zero.
+  final bool workoutsComplete;
+
   /// Per-day heart coverage: local date (`yyyy-MM-dd`) → hours in
   /// that day whose hourly BPM_MAX crossed 100 (flagged hours).
   final Map<String, int> heartFlaggedHoursByDay;
@@ -190,6 +214,7 @@ class WrappedDeviceAggregatePayload {
     required this.workoutSessions,
     required this.workoutMinutes,
     required this.workoutDistanceMeters,
+    required this.workoutsComplete,
     required this.heartFlaggedHoursByDay,
     required this.heartCoveredDays,
     required this.computedAt,
@@ -226,12 +251,19 @@ class WrappedDeviceAggregatePayload {
             'awakenings': sleepAwakenings,
             'sessions': sleepSessions,
           },
-          'workouts': {
-            'sessions': workoutSessions,
-            'minutes': workoutMinutes,
-            if (workoutDistanceMeters != null)
-              'distanceMeters': workoutDistanceMeters,
-          },
+          // Workout coverage (Dec 25, 2026): the section rides
+          // ONLY on a completed exercise read, marked
+          // `complete: true` — the marker the server requires
+          // before it treats device numbers as confirmed or lets
+          // them replace a previously verified section.
+          if (workoutsComplete)
+            'workouts': {
+              'sessions': workoutSessions,
+              'minutes': workoutMinutes,
+              'complete': true,
+              if (workoutDistanceMeters != null)
+                'distanceMeters': workoutDistanceMeters,
+            },
           'heartCoverage': {
             for (final day in heartFlaggedHoursByDay.keys.toList()..sort())
               day: heartFlaggedHoursByDay[day],
@@ -271,10 +303,36 @@ WrappedDeviceAggregatePayload computeWrappedDeviceAggregates({
     if (s.awakeCount > 0) awakenings += s.awakeCount;
   }
 
+  // Workout totals with overlap dedup (Dec 25, 2026): the same
+  // workout is often written by two sources (watch + phone) as
+  // overlapping records, and a session can span midnight — raw
+  // row counting double-counts both sessions and minutes. Merge
+  // overlapping spans first; each merged span is one session and
+  // minutes are the merged length. Non-positive spans are failed
+  // rows and never count.
+  final spans = <(int, int)>[
+    for (final e in raw.exerciseSessions)
+      if (e.endMs > e.startMs) (e.startMs, e.endMs),
+  ]..sort((a, b) => a.$1.compareTo(b.$1));
+  var workoutSessions = 0;
   var workoutMinutes = 0;
-  for (final e in raw.exerciseSessions) {
-    final mins = (e.endMs - e.startMs) ~/ 60000;
-    if (mins > 0) workoutMinutes += mins;
+  int? mergeStart;
+  var mergeEnd = 0;
+  for (final (start, end) in spans) {
+    if (mergeStart == null || start >= mergeEnd) {
+      if (mergeStart != null) {
+        workoutSessions += 1;
+        workoutMinutes += (mergeEnd - mergeStart) ~/ 60000;
+      }
+      mergeStart = start;
+      mergeEnd = end;
+    } else if (end > mergeEnd) {
+      mergeEnd = end;
+    }
+  }
+  if (mergeStart != null) {
+    workoutSessions += 1;
+    workoutMinutes += (mergeEnd - mergeStart) ~/ 60000;
   }
 
   final flagged = <String, int>{};
@@ -314,8 +372,9 @@ WrappedDeviceAggregatePayload computeWrappedDeviceAggregates({
     sleepDeepMinutes: deep,
     sleepAwakenings: awakenings,
     sleepSessions: raw.sleepSessions.length,
-    workoutSessions: raw.exerciseSessions.length,
+    workoutSessions: workoutSessions,
     workoutMinutes: workoutMinutes,
+    workoutsComplete: raw.exerciseComplete,
     workoutDistanceMeters:
         (raw.distanceMeters != null && raw.distanceMeters! > 0)
             ? raw.distanceMeters
@@ -375,8 +434,10 @@ class WrappedDeviceAggregateSync {
         if (last == today) return false; // once per day, per §6
       }
       final raw = await _source.readYear(year);
+      // Incomplete exercise rows are not data (Dec 25, 2026):
+      // they never justify an upload on their own.
       final hasData = raw.sleepSessions.isNotEmpty ||
-          raw.exerciseSessions.isNotEmpty ||
+          (raw.exerciseComplete && raw.exerciseSessions.isNotEmpty) ||
           raw.hourlyHr.isNotEmpty;
       if (!hasData) return false;
       final payload = computeWrappedDeviceAggregates(
