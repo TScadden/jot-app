@@ -54,6 +54,9 @@ Future<void> pumpConnectedApps(
   required LinkBackend backend,
   required Map<String, String> map,
   FakeGoogle? google,
+  // Connected Apps is a tile grid (Dec 26, 2026): the row's copy and
+  // buttons live in its detail sheet, so the test opens that tile.
+  String tile = 'connected_tile_google',
 }) async {
   tester.view.physicalSize = const Size(1080, 3400);
   tester.view.devicePixelRatio = 1.0;
@@ -71,6 +74,11 @@ Future<void> pumpConnectedApps(
   ));
   await tester.pumpAndSettle();
   await tester.tap(find.byKey(const ValueKey('menu_connected_apps')));
+  await tester.pumpAndSettle();
+  final tileFinder = find.byKey(ValueKey(tile));
+  await tester.scrollUntilVisible(tileFinder, 200);
+  await tester.pumpAndSettle();
+  await tester.tap(tileFinder);
   await tester.pumpAndSettle();
 }
 
@@ -180,7 +188,7 @@ void main() {
       final google = FakeGoogle();
       final map = <String, String>{};
       await pumpConnectedApps(tester,
-          backend: backend, map: map, google: google);
+          backend: backend, map: map, google: google, tile: 'connected_tile_calendar');
       await tester
           .tap(find.byKey(const ValueKey('connect_calendar_button')));
       await tester.pumpAndSettle();
@@ -213,7 +221,7 @@ void main() {
       final google = FakeGoogle();
       final map = <String, String>{};
       await pumpConnectedApps(tester,
-          backend: backend, map: map, google: google);
+          backend: backend, map: map, google: google, tile: 'connected_tile_calendar');
       await tester
           .tap(find.byKey(const ValueKey('connect_calendar_button')));
       await tester.pumpAndSettle();

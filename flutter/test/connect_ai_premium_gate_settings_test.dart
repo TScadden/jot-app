@@ -27,6 +27,9 @@ void main() {
       hc: r51.FakeHCService(HealthConnectStatus.connected),
     );
     await r51.openConnectedApps(tester);
+    // The AI row's button lives in the AI tile's detail sheet
+    // (tile grid, Dec 26, 2026).
+    await r51.openConnectedTile(tester, 'connected_tile_ai');
 
     await tester.tap(find.byKey(const ValueKey('connect_ai_entry')));
     await tester.pumpAndSettle();
