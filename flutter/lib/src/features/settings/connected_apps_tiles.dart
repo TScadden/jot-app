@@ -246,8 +246,8 @@ Widget healthSourceIcon(HealthPickerSource source, {required bool isIOS}) {
 
 /// The three AI marks, overlapped, for the AI Apps tile (founder
 /// direction, Dec 26, 2026: "show 3 AIs. Chat, Claude, and muse icons
-/// stacked"). Muse has no brand artwork in the repo yet, so it renders
-/// as its lettermark on the Tabs purple until artwork lands.
+/// stacked"), each on its own brand colour: ChatGPT black, Claude
+/// terracotta, Muse (Meta's agent) Meta blue.
 class AiAppsStack extends StatelessWidget {
   const AiAppsStack({super.key});
 
@@ -282,20 +282,7 @@ class AiAppsStack extends StatelessWidget {
         children: [
           Positioned(left: 0, child: mark('chatgpt', Colors.black)),
           Positioned(left: 24, child: mark('claude', const Color(0xFFD97757))),
-          Positioned(
-            left: 48,
-            child: avatar(
-              const Text(
-                'M',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              NotelColors.primary,
-            ),
-          ),
+          Positioned(left: 48, child: mark('muse', const Color(0xFF0064E0))),
         ],
       ),
     );
