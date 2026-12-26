@@ -349,13 +349,14 @@ void main() {
       await openSettings(tester);
 
       // The pushed screen's body keeps its pre-tray ListView
-      // padding (16 top, 110 bottom dock clearance).
+      // padding (16 top, 112 bottom dock clearance — 110 before the
+      // app moved onto the 4dp spacing scale).
       final bodyList = find.descendant(
           of: find.byType(SettingsScreen),
           matching: find.byType(ListView));
       expect(bodyList, findsOneWidget);
       expect(tester.widget<ListView>(bodyList).padding,
-          const EdgeInsets.fromLTRB(16, 16, 16, 110));
+          const EdgeInsets.fromLTRB(16, 16, 16, 112));
 
       // Navigate to Sync Settings and tap Sync Now. In this
       // harness the shell is signed out (secure storage reads

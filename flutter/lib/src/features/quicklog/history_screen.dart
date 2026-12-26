@@ -2096,7 +2096,9 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 12),
+                  // 10, not 12: the Edit/Close action row overflows the
+                  // dialog by a fraction of a pixel at 360dp with 12.
+                  const SizedBox(width: 10),
                 ],
                 Expanded(
                   child: TextButton(
@@ -2295,7 +2297,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
               const SizedBox(height: 12),
               Wrap(
                 spacing: 8,
-                runSpacing: 9,
+                runSpacing: 8,
                 children: [
                   for (final chip in chips)
                     Container(

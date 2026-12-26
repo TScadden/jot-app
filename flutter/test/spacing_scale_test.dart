@@ -33,7 +33,7 @@ void main() {
   );
   final literal = RegExp(r'(?<![\w.])(\d+(?:\.\d+)?)(?![\w.])');
   final spacerBox = RegExp(r'SizedBox\(\s*(?:height|width):\s*(\d+(?:\.\d+)?)\s*\)');
-  final spacingArg = RegExp(r'\bspacing:\s*(\d+(?:\.\d+)?)');
+  final spacingArg = RegExp(r'\b(?:run)?[Ss]pacing:\s*(\d+(?:\.\d+)?)');
 
   test('spacing in lib/src stays on the 4dp scale', () {
     final offenders = <String>[];
