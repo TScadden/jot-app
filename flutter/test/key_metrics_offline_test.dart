@@ -38,6 +38,14 @@ class _Device extends HealthConnectService {
   int probes = 0;
   int heartReads = 0;
   int weightReads = 0;
+  final evidenceSources = <String>[];
+  Future<RecentTrackerEvidence> Function()? evidenceRead;
+
+  @override
+  Future<RecentTrackerEvidence> readRecentTrackerEvidence(String sourceKey) async {
+    evidenceSources.add(sourceKey);
+    return evidenceRead == null ? RecentTrackerEvidence.noData : await evidenceRead!();
+  }
 
   @override
   Future<HcAvailability> probeGrantState() async {
@@ -166,6 +174,12 @@ Future<void> _mount(WidgetTester tester, _Profile profile, _Device hc,
     _PickerHistory history, OfflineSyncSnapshot snapshot,
     {WithingsHealthConnectService? withings, GlobalKey? captureBoundary,
     Size viewport = const Size(1000,1600)}) async {
+  // Existing source-specific fixture tests exercise a detected Withings
+  // writer, not a generic Health Connect grant. Individual tests can
+  // explicitly override this fake evidence before mounting.
+  if (withings != null) {
+    hc.evidenceRead ??= () async => RecentTrackerEvidence.detected;
+  }
   tester.view.physicalSize=viewport;
   tester.view.devicePixelRatio=1;
   addTearDown(tester.view.resetPhysicalSize);
@@ -395,6 +409,158 @@ void main() {
     await tester.ensureVisible(bone);
     expect(tester.widget<MetricTile>(find.descendant(of:bone,matching:find.byType(MetricTile))).value,isNull);
     expect(calls,hasLength(5));
+    expect(hc.evidenceSources, ['withings', 'withings']);
+    expect(find.text('Withings · Health Connect'), findsOneWidget);
+  });
+
+  for (final status in [RecentTrackerEvidence.noData, RecentTrackerEvidence.unverified]) {
+    testWidgets('Withings section is hidden for $status despite generic access', (tester) async {
+      final profile = _profile();
+      final hc = _Device(weight: 71)..evidenceRead = () async => status;
+      final history = _PickerHistory();
+      const channel = MethodChannel('key_metrics_withings_hidden');
+      var reads = 0;
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (_) async {
+        reads++;
+        return {'status':'permission'};
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await _mount(tester, profile, hc, history, await _snapshot(),
+          withings: WithingsHealthConnectService(channel: channel));
+      profile.pull.complete(null);
+      history.finish();
+      await tester.pumpAndSettle();
+      expect(hc.evidenceSources, ['withings']);
+      expect(find.text('Withings · Health Connect'), findsNothing);
+      expect(find.byKey(const ValueKey('key_metrics_withings_refresh')), findsNothing);
+      expect(find.byKey(const ValueKey('key_metrics_withings_bodyFat')), findsNothing);
+      expect(find.text('157'), findsOneWidget);
+      expect(reads, 0);
+    });
+  }
+
+  testWidgets('detected Withings writer with only other supported metrics still shows empty additional cards', (tester) async {
+    final profile = _profile();
+    final hc = _Device(weight: 71)..evidenceRead = () async => RecentTrackerEvidence.detected;
+    final history = _PickerHistory();
+    // The native source probe may have detected a recent Weight or Height
+    // record; none of the five additional queries needs to return a row.
+    const channel = MethodChannel('key_metrics_withings_other_metrics');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async => {
+      'status':'ready','source':WithingsHealthConnectService.sourcePackage,
+      'metric':call.arguments['metric'],'records':[],
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await _mount(tester, profile, hc, history, await _snapshot(),
+        withings: WithingsHealthConnectService(channel: channel));
+    profile.pull.complete(null);
+    history.finish();
+    await tester.pumpAndSettle();
+    final refresh = find.byKey(const ValueKey('key_metrics_withings_refresh'));
+    await tester.ensureVisible(refresh);
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    expect(refresh, findsOneWidget);
+    for (final metric in withingsAdditionalMetrics) {
+      final card = find.byKey(ValueKey('key_metrics_withings_${metric.name}'));
+      await tester.ensureVisible(card);
+      final tile = tester.widget<MetricTile>(
+          find.descendant(of:card, matching:find.byType(MetricTile)));
+      expect(tile.value, isNull);
+      expect(tile.customNote, 'No Withings reading for this date');
+    }
+  });
+
+  testWidgets('Withings evidence is rechecked on resume and refresh, revocation hides group', (tester) async {
+    final profile = _profile();
+    var evidence = RecentTrackerEvidence.detected;
+    final hc = _Device(weight: 71)..evidenceRead = () async => evidence;
+    final history = _PickerHistory();
+    const channel = MethodChannel('key_metrics_withings_revoke');
+    var reads = 0;
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (_) async {
+      reads++;
+      return {'status':'permission'};
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await _mount(tester, profile, hc, history, await _snapshot(),
+        withings: WithingsHealthConnectService(channel: channel));
+    profile.pull.complete(null);
+    history.finish();
+    await tester.pumpAndSettle();
+    final refresh = find.byKey(const ValueKey('key_metrics_withings_refresh'));
+    expect(refresh, findsOneWidget);
+    evidence = RecentTrackerEvidence.unverified;
+    await tester.ensureVisible(refresh);
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    expect(refresh, findsNothing);
+    expect(reads, 0);
+
+    evidence = RecentTrackerEvidence.detected;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(refresh, findsOneWidget);
+    final resumedCheck = Completer<RecentTrackerEvidence>();
+    hc.evidenceRead = () => resumedCheck.future;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    // Flutter suspends rendering while paused. Assert on the first
+    // resumed frame, with the revalidation deliberately still pending.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(refresh, findsNothing);
+    resumedCheck.complete(RecentTrackerEvidence.noData);
+    await tester.pumpAndSettle();
+    expect(refresh, findsNothing);
+    expect(reads, 0);
+    expect(hc.evidenceSources, ['withings','withings','withings','withings']);
+  });
+
+  testWidgets('late positive Withings evidence cannot reveal section after owner switch', (tester) async {
+    final profile = _profile();
+    final pending = Completer<RecentTrackerEvidence>();
+    final hc = _Device(weight: 71)..evidenceRead = () => pending.future;
+    final history = _PickerHistory();
+    const channel = MethodChannel('key_metrics_withings_evidence_switch');
+    await _mount(tester, profile, hc, history, await _snapshot(),
+        withings: WithingsHealthConnectService(channel: channel));
+    profile.pull.complete(null);
+    history.finish();
+    await tester.pumpAndSettle();
+    expect(hc.evidenceSources, ['withings']);
+    expect(find.text('Withings · Health Connect'), findsNothing);
+    await profile.credentials.saveSession(token:'other',refreshToken:'other',email:'other@example.invalid');
+    pending.complete(RecentTrackerEvidence.detected);
+    await tester.pumpAndSettle();
+    expect(find.text('Withings · Health Connect'), findsNothing);
+    expect(find.byKey(const ValueKey('key_metrics_withings_bodyFat')), findsNothing);
+  });
+
+  testWidgets('stale evidence from before backgrounding cannot override resumed negative check', (tester) async {
+    final profile = _profile();
+    final pending = Completer<RecentTrackerEvidence>();
+    var checks = 0;
+    final hc = _Device(weight: 71)..evidenceRead = () =>
+        ++checks == 1 ? pending.future : Future.value(RecentTrackerEvidence.noData);
+    final history = _PickerHistory();
+    await _mount(tester, profile, hc, history, await _snapshot());
+    profile.pull.complete(null);
+    history.finish();
+    await tester.pumpAndSettle();
+    expect(checks, 1);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(checks, 2);
+    pending.complete(RecentTrackerEvidence.detected);
+    await tester.pumpAndSettle();
+    expect(find.text('Withings · Health Connect'), findsNothing);
   });
 
   testWidgets('Withings refresh rejects a late response after account switch', (tester) async {

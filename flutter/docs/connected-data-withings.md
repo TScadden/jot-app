@@ -26,7 +26,16 @@ provider is inferred.
 The existing six Key Metrics tiles, profile fallback, offline caches, dates,
 and CSV exports remain unchanged. Five additional cards use the same native
 MetricTile appearance for Body fat percentage, Lean body mass, Bone mass,
-Point body temperature, and BMR. The Withings source section reads explicitly
+Point body temperature, and BMR. The Withings source section is hidden until the existing native 7-day
+Health Connect evidence probe detects a readable record from the Withings
+writer. Generic grants, installed apps, selected dates, and missing
+additional metrics alone are not source evidence; the probe includes ordinary
+weight/height as well as the additional types. It is rechecked after resume
+and before Refresh and detail navigation; no data or an unverified outcome
+hides the group. A recent record can remain readable after a Withings export
+connection is turned off, so this is evidence of readable recent records,
+not live vendor linkage. There is no persistently stored connection flag.
+The section reads additional measurements explicitly
 on Refresh, without re-running generic metrics, and displays only records
 on the selected civil day. No carry-forward or guessed values. Tap a card
 for source-specific recent history, bounded scatter points (not interpolated),

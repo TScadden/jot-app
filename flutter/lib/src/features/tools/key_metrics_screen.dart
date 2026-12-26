@@ -133,7 +133,8 @@ class _MetricsData {
   }
 }
 
-class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
+class _KeyMetricsScreenState extends State<KeyMetricsScreen>
+    with WidgetsBindingObserver {
   late final TabsBackend _backend = widget.backend ?? TabsBackend();
   // Keep one bridge instance for the six-read batch's error-code claim
   // protocol; default construction must not replace it between reads.
@@ -177,6 +178,10 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
   bool _restingFallbackLoading = false;
   bool _exporting = false;
   int _loadTicket = 0;
+  int _withingsEvidenceTicket = 0;
+  bool _withingsDetected = false;
+  bool _withingsForeground = true;
+  late final _withingsSessions = widget.withingsSessions ?? SessionStore();
   ToolProfileRead? _scope;
   _MetricsData _data = const _MetricsData();
   String? _error;
@@ -219,7 +224,55 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _load();
+  }
+
+  @override
+  void dispose() {
+    ++_withingsEvidenceTicket;
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) {
+      _withingsForeground = false;
+      ++_withingsEvidenceTicket;
+      if (_withingsDetected && mounted) {
+        setState(() => _withingsDetected = false);
+      }
+      return;
+    }
+    _withingsForeground = true;
+    final scope = _scope;
+    if (scope != null) unawaited(_checkWithings(scope, _loadTicket));
+  }
+
+  /// The OS does not expose a Withings account/link status to Tabs.
+  /// A bounded, source-attributed recent record is the same evidence
+  /// used by the connection picker, not the generic HC permission grant.
+  /// No persisted flag or selected-date reading is used as proof.
+  Future<bool> _checkWithings(ToolProfileRead scope, int ticket) async {
+    if (_hc.isIOS || !_withingsForeground) return false;
+    final evidenceTicket = ++_withingsEvidenceTicket;
+    bool stillChecking() => mounted && _withingsForeground &&
+        ticket == _loadTicket && evidenceTicket == _withingsEvidenceTicket;
+    if (!await _current(scope, ticket) || !stillChecking()) return false;
+    final owner = await readWithingsOwner(_withingsSessions);
+    if (!stillChecking()) return false;
+    final evidence = owner == null ? RecentTrackerEvidence.unverified :
+        await _hc.readRecentTrackerEvidence('withings');
+    if (!stillChecking() || !await _current(scope, ticket)) return false;
+    final currentOwner = await readWithingsOwner(_withingsSessions);
+    if (!stillChecking()) return false;
+    final detected = owner != null && currentOwner == owner &&
+        evidence == RecentTrackerEvidence.detected;
+    if (_withingsDetected != detected) {
+      setState(() => _withingsDetected = detected);
+    }
+    return detected;
   }
 
   /// Vera F5 (fix round): a guarded Health Connect read that does
@@ -328,6 +381,8 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
     // Invalidate BOTH independent branches. A delayed profile or device
     // result from the departing account cannot repopulate this screen.
     _loadTicket++;
+    ++_withingsEvidenceTicket;
+    _withingsDetected = false;
     _scope = null;
     _perDateCache.clear();
     _storedUnion = null;
@@ -391,6 +446,8 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
 
   Future<void> _load() async {
     final ticket = ++_loadTicket;
+    ++_withingsEvidenceTicket;
+    _withingsDetected = false;
     _scope = null;
     _perDateCache.clear();
     _storedUnion = null;
@@ -461,6 +518,13 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
         : _unionGuarded(() => _queries.loadDays(7,
             metrics: storedMetrics, fetchFromHealthConnect: false));
     final dayWork = _startDateWork(scope, ticket);
+    // Keep optional source detection off the critical generic-read path.
+    // This is a one-page-per-type, seven-day native evidence probe.
+    unawaited(dayWork.then((_) async {
+      if (await _current(scope, ticket) && !_withingsDetected) {
+        await _checkWithings(scope, ticket);
+      }
+    }));
     final freshWork = dayWork.then((_) async {
       if (unionMetrics.isEmpty || !await _current(scope, ticket)) return null;
       return (await _unionGuarded(() => _queries.loadDays(7,
@@ -1169,11 +1233,12 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
   Widget? _buildWithingsSection() {
     final scope = _scope;
     final ticket = _loadTicket;
-    if (_hc.isIOS || scope == null) return null;
+    if (_hc.isIOS || scope == null || !_withingsDetected) return null;
     return _WithingsKeyMetricsSection(
       key: ValueKey('withings_$ticket'),
       selectedDate: _selectedDate,
-      sessions: widget.withingsSessions,
+      sessions: _withingsSessions,
+      sourceCurrent: () => _checkWithings(scope, ticket),
       service: widget.withingsReadingsService,
       healthConnect: _hc,
       scopeCurrent: () => _current(scope, ticket),
@@ -1450,9 +1515,11 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
 /// profile fallback, sync, AI or any existing biometric pipeline.
 class _WithingsKeyMetricsSection extends StatefulWidget {
   const _WithingsKeyMetricsSection({super.key, required this.selectedDate,
-    required this.scopeCurrent, this.sessions, this.service, required this.healthConnect});
+    required this.scopeCurrent, required this.sourceCurrent,
+    this.sessions, this.service, required this.healthConnect});
   final DateTime selectedDate;
   final Future<bool> Function() scopeCurrent;
+  final Future<bool> Function() sourceCurrent;
   final SessionStore? sessions;
   final WithingsHealthConnectService? service;
   final HealthConnectService healthConnect;
@@ -1542,6 +1609,10 @@ class _WithingsKeyMetricsSectionState extends State<_WithingsKeyMetricsSection>
     });
     final owner = await _verify(ticket);
     if (owner == null) return;
+    if (!await widget.sourceCurrent() || await _verify(ticket) != owner) {
+      if (mounted && ticket == _ticket) _clear();
+      return;
+    }
     var nextMetric = 0;
     Future<void> worker() async {
       while (nextMetric < withingsAdditionalMetrics.length &&
@@ -1573,8 +1644,13 @@ class _WithingsKeyMetricsSectionState extends State<_WithingsKeyMetricsSection>
 
   Future<void> _open(WithingsMetric metric) async {
     if (_busy) return;
-    final owner = await _verify(_ticket);
+    final ticket = _ticket;
+    final owner = await _verify(ticket);
     if (owner == null || !mounted) return;
+    if (!await widget.sourceCurrent() || await _verify(ticket) != owner ||
+        !mounted) {
+      return;
+    }
     await Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => WithingsMetricDetailScreen(
         metric: metric, owner: owner, sessions: _sessions,
