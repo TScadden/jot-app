@@ -299,7 +299,6 @@ void main() {
           now: now ?? () => DateTime(2026, 12, 30, 10),
           read: (k) async => mem[k],
           write: (k, v) async => mem[k] = v,
-          ownerEmailReader: () async => 'a@x.com',
         );
 
     test('uploads once per day; a same-day second call is a no-op',

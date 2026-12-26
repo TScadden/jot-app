@@ -65,6 +65,44 @@ class _CallbackSource implements WrappedHcSource {
   Future<WrappedRawYearData> readYear(int year) => _read();
 }
 
+/// A backend whose session fence is test-controlled, following
+/// the GuardBackend pattern: the capture returns the captured
+/// (owner, generation) pair, and the post refuses when the
+/// expected generation no longer matches the current one —
+/// the production _sendAuthed fence, at the sync-contract
+/// level. Accepted posts are recorded.
+class _FencedBackend extends TabsBackend {
+  _FencedBackend()
+      : super(
+          sessionStore: FakeSessionStore()
+            ..token = 'tok'
+            ..email = 'a@x.com',
+          client: MockClient((_) async => http.Response('{}', 200)),
+        );
+
+  int? currentGeneration = 7;
+  ({String owner, int generation})? captured =
+      (owner: 'a@x.com', generation: 7);
+  final List<Map<String, dynamic>> posts = [];
+  final List<int?> postGenerations = [];
+
+  @override
+  Future<({String owner, int generation})?>
+      captureCoachActionSession() async => captured;
+
+  @override
+  Future<bool> postWrappedDeviceAggregates(Map<String, dynamic> body,
+      {int? expectedGeneration}) async {
+    postGenerations.add(expectedGeneration);
+    if (expectedGeneration == null ||
+        expectedGeneration != currentGeneration) {
+      return false;
+    }
+    posts.add(body);
+    return true;
+  }
+}
+
 Future<Map<String, dynamic>> _uploadJsonFor(Map<String, dynamic> bridgeMap) async {
   _mockBridge(bridgeMap);
   final raw = await HealthConnectWrappedSource().readYear(2026);
@@ -255,7 +293,6 @@ void main() {
         now: () => DateTime(2026, 12, 30, 10),
         read: (k) async => mem[k],
         write: (k, v) async => mem[k] = v,
-        ownerEmailReader: () async => 'a@x.com',
       );
       expect(await sync.maybeUpload(ownerEmail: 'a@x.com', year: 2026),
           isFalse);
@@ -264,9 +301,10 @@ void main() {
     });
 
     // A sync rig whose bridge answers through the REAL channel
-    // parser, with a controllable session owner.
+    // parser and the REAL backend session capture (the fake
+    // session store carries the token and email it reads).
     ({WrappedDeviceAggregateSync sync, List<http.Request> requests})
-        channelRig({required Future<String?> Function() ownerReader}) {
+        channelRig() {
       final requests = <http.Request>[];
       final mem = <String, String>{};
       final session = FakeSessionStore()
@@ -284,7 +322,6 @@ void main() {
         now: () => DateTime(2026, 12, 30, 10),
         read: (k) async => mem[k],
         write: (k, v) async => mem[k] = v,
-        ownerEmailReader: ownerReader,
       );
       return (sync: sync, requests: requests);
     }
@@ -299,7 +336,7 @@ void main() {
         'hourlyHr': const [],
         'partialError': null,
       });
-      final rig = channelRig(ownerReader: () async => 'a@x.com');
+      final rig = channelRig();
       expect(await rig.sync.maybeUpload(ownerEmail: 'a@x.com', year: 2026),
           isTrue);
       expect(rig.requests, hasLength(1));
@@ -311,7 +348,7 @@ void main() {
 
     test('a null channel response never becomes a valid zero', () async {
       _mockBridge(null);
-      final rig = channelRig(ownerReader: () async => 'a@x.com');
+      final rig = channelRig();
       expect(await rig.sync.maybeUpload(ownerEmail: 'a@x.com', year: 2026),
           isFalse);
       expect(rig.requests, isEmpty);
@@ -338,7 +375,7 @@ void main() {
         },
       ]) {
         _mockBridge(response);
-        final rig = channelRig(ownerReader: () async => 'a@x.com');
+        final rig = channelRig();
         expect(await rig.sync.maybeUpload(ownerEmail: 'a@x.com', year: 2026),
             isFalse);
         expect(rig.requests, isEmpty);
@@ -347,13 +384,125 @@ void main() {
 
     test('an account switch during the read blocks the commit',
         () async {
-      var currentOwner = 'a@x.com';
-      // A fake source whose read flips the signed-in account
-      // mid-flight — exactly the race the commit-time check
-      // exists for (the bridge read can take over a minute).
+      final backend = _FencedBackend();
+      // The switch lands mid-read: a new session (new
+      // generation) signs in while the bridge read is in flight.
       final flippingSource = _CallbackSource(() async {
-        currentOwner = 'b@x.com';
+        backend.currentGeneration = 9;
         return const WrappedRawYearData(exerciseComplete: true);
+      });
+      final mem = <String, String>{};
+      final sync = WrappedDeviceAggregateSync(
+        backendFactory: () => backend,
+        source: flippingSource,
+        now: () => DateTime(2026, 12, 30, 10),
+        read: (k) async => mem[k],
+        write: (k, v) async => mem[k] = v,
+      );
+      expect(await sync.maybeUpload(ownerEmail: 'a@x.com', year: 2026),
+          isFalse);
+      expect(backend.postGenerations, [7],
+          reason: 'the post is fenced to the captured generation');
+      expect(backend.posts, isEmpty,
+          reason: 'the fence refused it — no cross-owner commit');
+      expect(mem, isEmpty, reason: 'no upload stamp on a refused commit');
+    });
+
+    test('sign-out during the read blocks the commit', () async {
+      final backend = _FencedBackend();
+      final flippingSource = _CallbackSource(() async {
+        backend.currentGeneration = null; // signed out mid-read
+        return const WrappedRawYearData(exerciseComplete: true);
+      });
+      final mem = <String, String>{};
+      final sync = WrappedDeviceAggregateSync(
+        backendFactory: () => backend,
+        source: flippingSource,
+        now: () => DateTime(2026, 12, 30, 10),
+        read: (k) async => mem[k],
+        write: (k, v) async => mem[k] = v,
+      );
+      expect(await sync.maybeUpload(ownerEmail: 'a@x.com', year: 2026),
+          isFalse);
+      expect(backend.posts, isEmpty);
+      expect(mem, isEmpty);
+    });
+
+    test('an owner mismatch at the commit never posts', () async {
+      final backend = _FencedBackend();
+      // The account switched during the read: by commit time the
+      // captured session belongs to the NEW account, not the
+      // owner this aggregate was computed for.
+      final flippingSource = _CallbackSource(() async {
+        backend.captured = (owner: 'b@x.com', generation: 9);
+        backend.currentGeneration = 9;
+        return const WrappedRawYearData(exerciseComplete: true);
+      });
+      final sync = WrappedDeviceAggregateSync(
+        backendFactory: () => backend,
+        source: flippingSource,
+        now: () => DateTime(2026, 12, 30, 10),
+        read: (k) async => null,
+        write: (k, v) async {},
+      );
+      expect(await sync.maybeUpload(ownerEmail: 'a@x.com', year: 2026),
+          isFalse);
+      expect(backend.postGenerations, isEmpty,
+          reason: 'the owner check fires before any post attempt');
+      expect(backend.posts, isEmpty);
+    });
+  });
+
+  group('strict exercise rows under a true marker', () {
+    Future<Map<String, dynamic>> payloadFor(dynamic exerciseSessions) async {
+      final json = await _uploadJsonFor({
+        'sleepSessions': [_sleepRow()],
+        'exerciseSessions': exerciseSessions,
+        'exerciseComplete': true,
+        'distanceMeters': null,
+        'hourlyHr': const [],
+        'partialError': null,
+      });
+      return json['payload'] as Map<String, dynamic>;
+    }
+
+    test('a null exerciseSessions voids the marker', () async {
+      final payload = await payloadFor(null);
+      expect(payload.containsKey('workouts'), isFalse);
+      expect(payload.containsKey('sleep'), isTrue);
+    });
+
+    test('a non-list exerciseSessions voids the marker', () async {
+      final payload = await payloadFor('junk');
+      expect(payload.containsKey('workouts'), isFalse);
+    });
+
+    test('one malformed row among valid rows voids the marker',
+        () async {
+      final payload = await payloadFor([
+        _exerciseRow(6, 0, 7, 0),
+        {'startMs': 'six', 'endMs': _ms(2026, 11, 5, 8)},
+      ]);
+      expect(payload.containsKey('workouts'), isFalse);
+    });
+
+    test('a non-map row voids the marker', () async {
+      final payload = await payloadFor([
+        _exerciseRow(6, 0, 7, 0),
+        'junk',
+      ]);
+      expect(payload.containsKey('workouts'), isFalse);
+    });
+
+    test('a malformed exerciseSessions with nothing else is not '
+        'an upload', () async {
+      _mockBridge({
+        'sleepSessions': const [],
+        'exerciseSessions': null,
+        'exerciseComplete': true,
+        'distanceMeters': null,
+        'hourlyHr': const [],
+        'partialError': null,
       });
       final requests = <http.Request>[];
       final mem = <String, String>{};
@@ -368,30 +517,14 @@ void main() {
             return http.Response('{}', 200);
           }),
         ),
-        source: flippingSource,
+        source: HealthConnectWrappedSource(),
         now: () => DateTime(2026, 12, 30, 10),
         read: (k) async => mem[k],
         write: (k, v) async => mem[k] = v,
-        ownerEmailReader: () async => currentOwner,
       );
       expect(await sync.maybeUpload(ownerEmail: 'a@x.com', year: 2026),
           isFalse);
-      expect(requests, isEmpty, reason: 'no cross-owner commit');
-    });
-
-    test('sign-out during the read blocks the commit', () async {
-      _mockBridge({
-        'sleepSessions': const [],
-        'exerciseSessions': const [],
-        'exerciseComplete': true,
-        'distanceMeters': null,
-        'hourlyHr': const [],
-        'partialError': null,
-      });
-      final rig = channelRig(ownerReader: () async => null);
-      expect(await rig.sync.maybeUpload(ownerEmail: 'a@x.com', year: 2026),
-          isFalse);
-      expect(rig.requests, isEmpty);
+      expect(requests, isEmpty);
     });
   });
 

@@ -6,7 +6,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'package:tabs_lab/src/data/health_connect_service.dart';
-import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 
 /// Device aggregates for Wrapped (DESIGN.md §6): the server holds
@@ -132,6 +131,35 @@ class HealthConnectWrappedSource implements WrappedHcSource {
       ];
     }
 
+    // Strict exercise parsing (Dec 25, 2026): the completion
+    // marker is only as good as the rows behind it. When the
+    // bridge claims completion, exerciseSessions must be an
+    // actual List whose every row is a map with numeric
+    // start/end — a null or string exerciseSessions, or any
+    // malformed row, voids the marker (fail-closed) instead of
+    // parsing to an empty list that would upload as a verified
+    // zero or a silently truncated count. A genuinely empty
+    // list stays a valid verified zero.
+    var exerciseWellFormed = true;
+    final exerciseSessions = <WrappedRawExerciseSession>[];
+    final exerciseRaw = raw['exerciseSessions'];
+    if (exerciseRaw is List) {
+      for (final item in exerciseRaw) {
+        if (item is Map<dynamic, dynamic> &&
+            item['startMs'] is num &&
+            item['endMs'] is num) {
+          exerciseSessions.add(WrappedRawExerciseSession(
+            startMs: asInt(item['startMs']),
+            endMs: asInt(item['endMs']),
+          ));
+        } else {
+          exerciseWellFormed = false;
+        }
+      }
+    } else {
+      exerciseWellFormed = false;
+    }
+
     final distanceRaw = raw['distanceMeters'];
     return WrappedRawYearData(
       sleepSessions: parseList(
@@ -145,17 +173,12 @@ class HealthConnectWrappedSource implements WrappedHcSource {
           asleepMinutes: asInt(m['asleepMinutes']),
         ),
       ),
-      exerciseSessions: parseList(
-        raw['exerciseSessions'],
-        (m) => WrappedRawExerciseSession(
-          startMs: asInt(m['startMs']),
-          endMs: asInt(m['endMs']),
-        ),
-      ),
+      exerciseSessions: exerciseSessions,
       // Fail-closed: only the bridge's explicit completion marker
       // admits the exercise rows as totals. A missing marker (an
-      // older bridge shape) reads as incomplete, never complete.
-      exerciseComplete: raw['exerciseComplete'] == true,
+      // older bridge shape) reads as incomplete, never complete —
+      // and a marker backed by malformed rows is void.
+      exerciseComplete: raw['exerciseComplete'] == true && exerciseWellFormed,
       distanceMeters:
           distanceRaw is num && distanceRaw > 0 ? distanceRaw.toDouble() : null,
       hourlyHr: parseList(
@@ -407,12 +430,17 @@ class WrappedDeviceAggregateSync {
   final Future<String?> Function(String key) _read;
   final Future<void> Function(String key, String value) _write;
 
-  /// Who is signed in RIGHT NOW (the session store's email).
-  /// Re-read immediately before the upload commits: the bridge
-  /// read can take over a minute, and an aggregate computed under
-  /// one account must never land under another (owner/session
-  /// authority, Dec 25, 2026).
-  final Future<String?> Function() _ownerEmailReader;
+  /// Captures the (owner, session generation) pair under the
+  /// backend's credentials lock — the existing owner-bound
+  /// session helper (TabsBackend.captureCoachActionSession),
+  /// consulted at the commit. The generation is the actual
+  /// auth-session fence: the upload is posted with it as
+  /// expectedGeneration, and the backend's authed send reads
+  /// the CURRENT token under the same lock and refuses when
+  /// the generation has moved, re-checking after any 401
+  /// refresh. Injectable for tests.
+  final Future<({String owner, int generation})?> Function(
+      TabsBackend backend)? _sessionCapture;
 
   WrappedDeviceAggregateSync({
     TabsBackend Function()? backendFactory,
@@ -420,7 +448,7 @@ class WrappedDeviceAggregateSync {
     DateTime Function()? now,
     Future<String?> Function(String key)? read,
     Future<void> Function(String key, String value)? write,
-    Future<String?> Function()? ownerEmailReader,
+    this._sessionCapture,
   })  : _backendFactory = backendFactory ?? (() => TabsBackend()),
         _source = source ?? HealthConnectWrappedSource(),
         _now = now ?? DateTime.now,
@@ -428,9 +456,7 @@ class WrappedDeviceAggregateSync {
             ((key) => const FlutterSecureStorage().read(key: key)),
         _write = write ??
             ((key, value) =>
-                const FlutterSecureStorage().write(key: key, value: value)),
-        _ownerEmailReader =
-            ownerEmailReader ?? (() => SessionStore().readEmail());
+                const FlutterSecureStorage().write(key: key, value: value));
 
   static String _stampKey(String owner, int year) =>
       'wrapped_device_agg_last_upload_${owner.trim().toLowerCase()}_$year';
@@ -465,14 +491,25 @@ class WrappedDeviceAggregateSync {
         raw: raw,
         computedAt: _now(),
       );
-      // Owner/session authority, checked immediately before the
-      // commit: if the signed-in account changed (or vanished)
-      // during the read, this aggregate belongs to nobody we can
-      // prove — it does not upload.
-      final currentOwner = (await _ownerEmailReader())?.trim().toLowerCase();
-      if (currentOwner == null || currentOwner != owner) return false;
-      final ok = await _backendFactory()
-          .postWrappedDeviceAggregates(payload.toUploadJson());
+      // Owner/session authority at the commit (Dec 25, 2026):
+      // capture the (owner, generation) pair under the
+      // credentials lock NOW, after the long bridge read. If the
+      // signed-in account changed during the read, the captured
+      // owner is no longer the owner this aggregate was computed
+      // for — it does not upload. The post itself is fenced to
+      // the captured generation, so a switch or sign-out in the
+      // remaining instant is refused by the backend's send,
+      // which re-reads the token under the same lock (and
+      // re-checks after any 401 refresh). A token rotation
+      // inside the same session keeps the generation — same
+      // account, the upload still lands.
+      final backend = _backendFactory();
+      final captured = await (_sessionCapture?.call(backend) ??
+          backend.captureCoachActionSession());
+      if (captured == null || captured.owner != owner) return false;
+      final ok = await backend.postWrappedDeviceAggregates(
+          payload.toUploadJson(),
+          expectedGeneration: captured.generation);
       if (ok) {
         await _write(_stampKey(owner, year), today);
       }
