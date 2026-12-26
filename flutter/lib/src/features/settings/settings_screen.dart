@@ -76,6 +76,8 @@ import 'package:tabs_lab/src/theme/theme_mode_controller.dart';
 import 'package:tabs_lab/src/widgets/user_avatar.dart';
 import 'package:tabs_lab/src/theme/slide_page_route.dart';
 import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
+import 'package:tabs_lab/src/features/connections/tracker_setup_button.dart';
+import 'package:tabs_lab/src/features/settings/connected_apps_tiles.dart';
 
 // Dark ink on a primary fill is the NotelColors.onPrimary token
 // (native LegacyDarkChipInk) — the in-app passing precedent for
@@ -518,8 +520,6 @@ class _SettingsScreenState extends State<SettingsScreen>
   bool _pastUpdatesExpanded = false;
   String? _deleteError;
 
-
-
   @override
   void initState() {
     super.initState();
@@ -532,23 +532,25 @@ class _SettingsScreenState extends State<SettingsScreen>
     _page = widget.openEventCounters
         ? _Page.eventCounters
         : widget.openAiKnowledge
-            ? _Page.aiKnowledge
-            : widget.openProgressReports
-                ? _Page.progressReports
-                : widget.openMembership
-                    ? _Page.membership
-                    : widget.openUserProfile
-                        ? _Page.userProfile
-                        : _Page.main;
+        ? _Page.aiKnowledge
+        : widget.openProgressReports
+        ? _Page.progressReports
+        : widget.openMembership
+        ? _Page.membership
+        : widget.openUserProfile
+        ? _Page.userProfile
+        : _Page.main;
     // Analytics (Nov 28, 2026): the Settings screen becomes visible.
-    Analytics.capture(AnalyticsEvent.screenViewed, properties: {
-      'screen': AnalyticsScreen.settings.wireName,
-    });
+    Analytics.capture(
+      AnalyticsEvent.screenViewed,
+      properties: {'screen': AnalyticsScreen.settings.wireName},
+    );
     _backend = widget.backend ?? TabsBackend();
     _onboardingOutbox =
         widget.onboardingSyncOutbox ?? OnboardingSyncOutbox.instance;
     _store = widget.settingsStore ?? SettingsStore();
-    _actions = widget.accountActions ??
+    _actions =
+        widget.accountActions ??
         AccountActions(backend: _backend, settingsStore: _store);
     _notifs = widget.notificationService ?? LocalReminderNotificationService();
     _google = widget.googleSignInService ?? GoogleSignInService();
@@ -644,8 +646,18 @@ class _SettingsScreenState extends State<SettingsScreen>
     }
   }
 
+  /// Connected Apps detail sheets live in their own route, so they
+  /// are rebuilt from this counter rather than by the parent's own
+  /// rebuild (see [_openConnectedDetail]).
+  @override
+  void setState(VoidCallback fn) {
+    super.setState(fn);
+    _detailRefresh.value++;
+  }
+
   @override
   void dispose() {
+    _detailRefresh.dispose();
     WidgetsBinding.instance.removeObserver(this);
     // Deliberately does NOT dispose widget.billingService: it is
     // the app-owned single instance (see _billing). Same for the
@@ -689,8 +701,10 @@ class _SettingsScreenState extends State<SettingsScreen>
       // screen shows for the failure the user actually caused).
       data = _hasRealData ? _data : const SettingsProfileData();
       if (reportLoadFailure && _hasRealData) {
-        _snack('Could not load your settings. '
-            'Check your connection and try again.');
+        _snack(
+          'Could not load your settings. '
+          'Check your connection and try again.',
+        );
       }
     } else {
       data = SettingsProfileData.fromPull(body);
@@ -856,7 +870,8 @@ class _SettingsScreenState extends State<SettingsScreen>
     if (snapshot.bridgeErrorCode != null) {
       // Codes to logs only — never rendered (Juno condition 3).
       debugPrint(
-          'Settings HC status check failed [${snapshot.bridgeErrorCode}]');
+        'Settings HC status check failed [${snapshot.bridgeErrorCode}]',
+      );
     }
     // Defect 1b — the last capture's HRV outcome. Read from
     // memory ONLY (no warm, no channel call on this path): the
@@ -912,9 +927,11 @@ class _SettingsScreenState extends State<SettingsScreen>
     if (sync.postGrantStatus.phase == PostGrantCapturePhase.running) {
       final inFlight = sync.inFlightCapture;
       if (inFlight != null) {
-        unawaited(inFlight.then((_) {
-          if (mounted) unawaited(_loadConnectionState());
-        }, onError: (_) {}));
+        unawaited(
+          inFlight.then((_) {
+            if (mounted) unawaited(_loadConnectionState());
+          }, onError: (_) {}),
+        );
       }
     }
     // Background read grant — a SEPARATE derivation, untouched by
@@ -940,10 +957,14 @@ class _SettingsScreenState extends State<SettingsScreen>
     if (!mounted) return;
     setState(() => _hcRepairing = false);
     if (result.outcome == HcRepairOutcome.cleared) {
-      final granted = _hcSnapshot?.grantedPermissions ??
+      final granted =
+          _hcSnapshot?.grantedPermissions ??
           HealthConnectService.requiredPermissions;
-      unawaited(HealthHistorySync.instance
-          .captureAfterGrant(relevantPermissions: granted));
+      unawaited(
+        HealthHistorySync.instance.captureAfterGrant(
+          relevantPermissions: granted,
+        ),
+      );
     }
     await _loadConnectionState();
   }
@@ -957,8 +978,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     await Navigator.of(context).push(
       SlidePageRoute(
         reducedMotion: animationsDisabled(context),
-        builder: (_) =>
-            ConnectionsScreen(healthConnectService: _hc),
+        builder: (_) => ConnectionsScreen(healthConnectService: _hc),
       ),
     );
     if (!mounted) return;
@@ -1012,12 +1032,16 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// placement. Called from every page-entry path that lands on
   /// _Page.membership.
   void _trackPaywallShown() {
-    Analytics.capture(AnalyticsEvent.screenViewed, properties: {
-      'screen': AnalyticsScreen.paywall.wireName,
-    });
-    Analytics.capture(AnalyticsEvent.paywallViewed, properties: {
-      'placement': AnalyticsPaywallPlacement.settingsMembership.wireName,
-    });
+    Analytics.capture(
+      AnalyticsEvent.screenViewed,
+      properties: {'screen': AnalyticsScreen.paywall.wireName},
+    );
+    Analytics.capture(
+      AnalyticsEvent.paywallViewed,
+      properties: {
+        'placement': AnalyticsPaywallPlacement.settingsMembership.wireName,
+      },
+    );
   }
 
   /// Hands off to Health Connect settings — the only place the
@@ -1048,7 +1072,8 @@ class _SettingsScreenState extends State<SettingsScreen>
   String _hrvDiagnosticsLine(CaptureDiagnostic d) {
     final samples = d.sampleCount ?? 0;
     final days = d.dayCount ?? 0;
-    final counts = '$samples ${samples == 1 ? 'sample' : 'samples'} read, '
+    final counts =
+        '$samples ${samples == 1 ? 'sample' : 'samples'} read, '
         '$days ${days == 1 ? 'day' : 'days'}.';
     if (d.errorCode != null) {
       return 'Last HRV sync check: the read failed. $counts';
@@ -1079,14 +1104,16 @@ class _SettingsScreenState extends State<SettingsScreen>
         streakState: _data.streakState,
         habits: habits,
         events: _counters
-            .map((c) => EventReminderRequest(
-                  counterId: c.id,
-                  name: c.name,
-                  targetDateMs: c.targetDate,
-                  isArchived: c.isArchived,
-                  isUp: c.isUp,
-                  deletedAt: c.deletedAt,
-                ))
+            .map(
+              (c) => EventReminderRequest(
+                counterId: c.id,
+                name: c.name,
+                targetDateMs: c.targetDate,
+                isArchived: c.isArchived,
+                isUp: c.isUp,
+                deletedAt: c.deletedAt,
+              ),
+            )
             .toList(),
       );
       if (_notifError != null && mounted) {
@@ -1129,10 +1156,13 @@ class _SettingsScreenState extends State<SettingsScreen>
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: NotelColors.surface,
-        title: Text('Allow notifications?',
-            style: TextStyle(
-                color: NotelColors.textPrimary,
-                fontWeight: FontWeight.bold)),
+        title: Text(
+          'Allow notifications?',
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
         content: Text(
           checkIn
               ? 'Tabs needs permission to send notifications before it can remind you. The reminder fires at 8:00 PM, only on days you have not checked in yet.'
@@ -1142,14 +1172,18 @@ class _SettingsScreenState extends State<SettingsScreen>
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: Text('Not now',
-                style: TextStyle(color: NotelColors.textSecondary)),
+            child: Text(
+              'Not now',
+              style: TextStyle(color: NotelColors.textSecondary),
+            ),
           ),
           TextButton(
             key: const ValueKey('notif_allow_button'),
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Allow',
-                style: TextStyle(color: NotelColors.primary)),
+            child: const Text(
+              'Allow',
+              style: TextStyle(color: NotelColors.primary),
+            ),
           ),
         ],
       ),
@@ -1190,8 +1224,9 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   void _snack(String msg) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(duration: kAppSnackBarDuration, content: Text(msg)));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(duration: kAppSnackBarDuration, content: Text(msg)),
+    );
   }
 
   // ── R70 WS3 — health-history CSV import flow ───────────────────
@@ -1204,17 +1239,20 @@ class _SettingsScreenState extends State<SettingsScreen>
       text = await (widget.csvFilePicker ?? CsvFilePicker()).pickCsvText();
     } on CsvPickException catch (e) {
       _showHistoryImportError(
-          e.message ?? "Couldn't read this file. Please try a different CSV.");
+        e.message ?? "Couldn't read this file. Please try a different CSV.",
+      );
       return;
     } catch (_) {
       _showHistoryImportError(
-          "Couldn't read this file. Please try a different CSV.");
+        "Couldn't read this file. Please try a different CSV.",
+      );
       return;
     }
     if (text == null || !mounted) return; // user cancelled the picker
     final outcome = await importMetricsCsv(
-        csvText: text,
-        store: widget.historyStore ?? HealthHistoryStore.instance);
+      csvText: text,
+      store: widget.historyStore ?? HealthHistoryStore.instance,
+    );
     if (!mounted) return;
     switch (outcome) {
       case MetricsImportError(:final message):
@@ -1224,18 +1262,23 @@ class _SettingsScreenState extends State<SettingsScreen>
           context: context,
           builder: (dialogContext) => AlertDialog(
             backgroundColor: NotelColors.surface,
-            title: Text('Health History Imported',
-                style: TextStyle(
-                    color: NotelColors.textPrimary,
-                    fontWeight: FontWeight.bold)),
-            content: Text(report.summary,
-                style: TextStyle(
-                    color: NotelColors.textSecondary, fontSize: 14)),
+            title: Text(
+              'Health History Imported',
+              style: TextStyle(
+                color: NotelColors.textPrimary,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            content: Text(
+              report.summary,
+              style: TextStyle(color: NotelColors.textSecondary, fontSize: 14),
+            ),
             actions: [
               FilledButton(
                 onPressed: () => Navigator.of(dialogContext).pop(),
                 style: FilledButton.styleFrom(
-                    backgroundColor: NotelColors.primary),
+                  backgroundColor: NotelColors.primary,
+                ),
                 child: const Text('OK'),
               ),
             ],
@@ -1250,9 +1293,11 @@ class _SettingsScreenState extends State<SettingsScreen>
   Future<void> _startLabsImport() async {
     final exit = await LabsImportFlow.start(context);
     if (exit == null || !exit.viewRequested || !mounted) return;
-    await Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => LabsReportDetailScreen(reportId: exit.reportId),
-    ));
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => LabsReportDetailScreen(reportId: exit.reportId),
+      ),
+    );
   }
 
   void _showHistoryImportError(String message) {
@@ -1261,18 +1306,21 @@ class _SettingsScreenState extends State<SettingsScreen>
       context: context,
       builder: (dialogContext) => AlertDialog(
         backgroundColor: NotelColors.surface,
-        title: Text("Couldn't Import CSV",
-            style: TextStyle(
-                color: NotelColors.textPrimary,
-                fontWeight: FontWeight.bold)),
-        content: Text(message,
-            style: TextStyle(
-                color: NotelColors.textSecondary, fontSize: 14)),
+        title: Text(
+          "Couldn't Import CSV",
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        content: Text(
+          message,
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 14),
+        ),
         actions: [
           FilledButton(
             onPressed: () => Navigator.of(dialogContext).pop(),
-            style: FilledButton.styleFrom(
-                backgroundColor: NotelColors.primary),
+            style: FilledButton.styleFrom(backgroundColor: NotelColors.primary),
             child: const Text('OK'),
           ),
         ],
@@ -1319,7 +1367,8 @@ class _SettingsScreenState extends State<SettingsScreen>
           .toList();
       if (supersededKeys.isNotEmpty) {
         unawaited(
-            _onboardingOutbox.supersedeStagedProfileFields(supersededKeys));
+          _onboardingOutbox.supersedeStagedProfileFields(supersededKeys),
+        );
       }
       // Juno C1: a landed push confirms sync; a failed one drops
       // the chip until the next successful pull/push (the reload
@@ -1340,8 +1389,10 @@ class _SettingsScreenState extends State<SettingsScreen>
       _syncConfirmed = _hasRealData;
     } else {
       _syncConfirmed = false;
-      _snack(result.serverError ??
-          'Could not save. Check your connection and try again.');
+      _snack(
+        result.serverError ??
+            'Could not save. Check your connection and try again.',
+      );
       // The save error above IS the honest surface for this
       // failure; the reload's own load-failure snack is suppressed
       // so the user never gets two queued errors for one failure.
@@ -1367,7 +1418,8 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   Future<void> _openUrl(String url) async {
     final uri = Uri.parse(url);
-    final launch = widget.urlLauncher ??
+    final launch =
+        widget.urlLauncher ??
         (Uri u) => launchUrl(u, mode: LaunchMode.externalApplication);
     try {
       await launch(uri);
@@ -1375,19 +1427,19 @@ class _SettingsScreenState extends State<SettingsScreen>
   }
 
   String get _title => switch (_page) {
-        _Page.main => 'Settings',
-        _Page.membership => 'Membership',
-        _Page.userProfile => 'User Profile',
-        _Page.customize => 'Customize',
-        _Page.connectedApps => 'Connected Apps',
-        _Page.aiKnowledge => 'AI & Clinical Advocate',
-        _Page.eventCounters => 'Event Counters',
-        _Page.notifications => 'Notifications',
-        _Page.syncSettings => 'Sync Settings',
-        _Page.jotLive => 'Tabs Live Beta',
-        _Page.debug => 'Developer Terminal',
-        _Page.progressReports => 'Progress Reports',
-      };
+    _Page.main => 'Settings',
+    _Page.membership => 'Membership',
+    _Page.userProfile => 'User Profile',
+    _Page.customize => 'Customize',
+    _Page.connectedApps => 'Connected Apps',
+    _Page.aiKnowledge => 'AI & Clinical Advocate',
+    _Page.eventCounters => 'Event Counters',
+    _Page.notifications => 'Notifications',
+    _Page.syncSettings => 'Sync Settings',
+    _Page.jotLive => 'Tabs Live Beta',
+    _Page.debug => 'Developer Terminal',
+    _Page.progressReports => 'Progress Reports',
+  };
 
   void _back() {
     // Round 34 — a Settings screen pushed directly at Event Counters
@@ -1444,7 +1496,8 @@ class _SettingsScreenState extends State<SettingsScreen>
     // pop, so that state stays poppable instead of intercepting.
     // On the menu page itself nothing changes: the route pops (or
     // the app exits from the shell tab) exactly as before.
-    final bool interceptBack = _page != _Page.main &&
+    final bool interceptBack =
+        _page != _Page.main &&
         !(widget.openEventCounters && _page == _Page.eventCounters) &&
         !(widget.openAiKnowledge && _page == _Page.aiKnowledge) &&
         !(widget.openProgressReports && _page == _Page.progressReports) &&
@@ -1456,87 +1509,94 @@ class _SettingsScreenState extends State<SettingsScreen>
         _back();
       },
       child: Scaffold(
-      backgroundColor: NotelColors.palette.background,
-      appBar: AppBar(
         backgroundColor: NotelColors.palette.background,
-        elevation: 0,
-        leading: _page == _Page.main
-            ? null
-            : IconButton(
-                icon: Icon(Icons.arrow_back,
-                    color: NotelColors.textSecondary),
-                onPressed: _back,
-              ),
-        title: Text(_title,
+        appBar: AppBar(
+          backgroundColor: NotelColors.palette.background,
+          elevation: 0,
+          leading: _page == _Page.main
+              ? null
+              : IconButton(
+                  icon: Icon(
+                    Icons.arrow_back,
+                    color: NotelColors.textSecondary,
+                  ),
+                  onPressed: _back,
+                ),
+          title: Text(
+            _title,
             style: TextStyle(
-                color: NotelColors.textPrimary,
-                // R49 SE7/S3: explicit root-title size (was inherited
-                // from the M3 default text theme).
-                fontSize: 22,
-                fontWeight: FontWeight.bold)),
-        // Home redesign — the watch/Connections action moved from
-        // the Home header into Settings' top-right corner, on the
-        // main menu page only.
-        actions: [
-          if (_page == _Page.main)
-            IconButton(
-              key: const ValueKey('settings_watch_connections'),
-              onPressed: _openConnections,
-              tooltip: 'Connections',
-              icon: const Icon(
-                Icons.watch,
-                size: 24,
-                color: NotelColors.primary,
+              color: NotelColors.textPrimary,
+              // R49 SE7/S3: explicit root-title size (was inherited
+              // from the M3 default text theme).
+              fontSize: 22,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          // Home redesign — the watch/Connections action moved from
+          // the Home header into Settings' top-right corner, on the
+          // main menu page only.
+          actions: [
+            if (_page == _Page.main)
+              IconButton(
+                key: const ValueKey('settings_watch_connections'),
+                onPressed: _openConnections,
+                tooltip: 'Connections',
+                icon: const Icon(
+                  Icons.watch,
+                  size: 24,
+                  color: NotelColors.primary,
+                ),
               ),
-            ),
-        ],
-      ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 110),
-        children: [
-          if (_page == _Page.main || _page == _Page.membership)
-            _segmentedHeader(),
-          if (_page == _Page.membership) _membershipPage(),
-          if (_page == _Page.main) ..._mainPage(),
-          if (_page == _Page.userProfile) ..._userProfilePage(),
-          if (_page == _Page.customize) ..._customizePage(),
-          if (_page == _Page.connectedApps) ..._connectedAppsPage(),
-          if (_page == _Page.aiKnowledge) ..._aiPage(),
-          if (_page == _Page.eventCounters) ..._countersPage(),
-          if (_page == _Page.notifications) ..._notificationsPage(),
-          if (_page == _Page.syncSettings) ..._syncPage(),
-          if (_page == _Page.jotLive) ..._unavailablePage(
-              'Tabs Live Beta streams live heart data from a connected band over Bluetooth. Bluetooth streaming is not available in this app yet.'),
-          if (_page == _Page.debug) ..._debugPage(),
-          if (_page == _Page.progressReports)
-            ProgressReportsPage(
-              // Round 66 — the real Progress Reports page (native
-              // ProgressReportsScreen.kt port): type/range pickers,
-              // preview, PDF generation via the pure-Dart pdf
-              // package, share confirmation, appointment card.
-              profileData: _data,
-              revenueCatPremium: _isIos && (_rcPremium ?? false),
-              onViewPremiumPlans: () {
-                setState(() => _page = _Page.membership);
-                _trackPaywallShown();
-              },
-              backend: _backend,
-              store: _store,
-              healthConnectService: _hc,
-              notificationService: _notifs,
-              knowledgeStore: _kStore,
-              // The app-level generation owner: the run survives
-              // this page's disposal (body swap / tab switch) and
-              // its completion is presented wherever the user is.
-              generationService: ReportGenerationService.instance,
-              // Background Generation package: the file-backed
-              // cross-process claim for the weekly automation
-              // coordinator (races the background runner's claim
-              // for the same due week; Vera ruling 2026-11-24).
-              weeklyClaim: WeeklyGenerationClaim.lazyProduction(),
-            ),
-        ],
-      ),
+          ],
+        ),
+        body: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 110),
+          children: [
+            if (_page == _Page.main || _page == _Page.membership)
+              _segmentedHeader(),
+            if (_page == _Page.membership) _membershipPage(),
+            if (_page == _Page.main) ..._mainPage(),
+            if (_page == _Page.userProfile) ..._userProfilePage(),
+            if (_page == _Page.customize) ..._customizePage(),
+            if (_page == _Page.connectedApps) ..._connectedAppsPage(),
+            if (_page == _Page.aiKnowledge) ..._aiPage(),
+            if (_page == _Page.eventCounters) ..._countersPage(),
+            if (_page == _Page.notifications) ..._notificationsPage(),
+            if (_page == _Page.syncSettings) ..._syncPage(),
+            if (_page == _Page.jotLive)
+              ..._unavailablePage(
+                'Tabs Live Beta streams live heart data from a connected band over Bluetooth. Bluetooth streaming is not available in this app yet.',
+              ),
+            if (_page == _Page.debug) ..._debugPage(),
+            if (_page == _Page.progressReports)
+              ProgressReportsPage(
+                // Round 66 — the real Progress Reports page (native
+                // ProgressReportsScreen.kt port): type/range pickers,
+                // preview, PDF generation via the pure-Dart pdf
+                // package, share confirmation, appointment card.
+                profileData: _data,
+                revenueCatPremium: _isIos && (_rcPremium ?? false),
+                onViewPremiumPlans: () {
+                  setState(() => _page = _Page.membership);
+                  _trackPaywallShown();
+                },
+                backend: _backend,
+                store: _store,
+                healthConnectService: _hc,
+                notificationService: _notifs,
+                knowledgeStore: _kStore,
+                // The app-level generation owner: the run survives
+                // this page's disposal (body swap / tab switch) and
+                // its completion is presented wherever the user is.
+                generationService: ReportGenerationService.instance,
+                // Background Generation package: the file-backed
+                // cross-process claim for the weekly automation
+                // coordinator (races the background runner's claim
+                // for the same due week; Vera ruling 2026-11-24).
+                weeklyClaim: WeeklyGenerationClaim.lazyProduction(),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -1579,28 +1639,32 @@ class _SettingsScreenState extends State<SettingsScreen>
               // rendering is byte-identical to before.
               color: selected
                   ? (NotelColors.isLight
-                      ? NotelColors.surface
-                      : LabBlackColors.segmentedSelected)
+                        ? NotelColors.surface
+                        : LabBlackColors.segmentedSelected)
                   : Colors.transparent,
               borderRadius: BorderRadius.circular(10),
             ),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(icon,
-                    size: 18,
+                Icon(
+                  icon,
+                  size: 18,
+                  color: selected
+                      ? NotelColors.textPrimary
+                      : NotelColors.textSecondary,
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  label,
+                  style: TextStyle(
                     color: selected
                         ? NotelColors.textPrimary
-                        : NotelColors.textSecondary),
-                const SizedBox(width: 8),
-                Text(label,
-                    style: TextStyle(
-                        color: selected
-                            ? NotelColors.textPrimary
-                            : NotelColors.textSecondary,
-                        fontWeight:
-                            selected ? FontWeight.bold : FontWeight.w500,
-                        fontSize: 14)),
+                        : NotelColors.textSecondary,
+                    fontWeight: selected ? FontWeight.bold : FontWeight.w500,
+                    fontSize: 14,
+                  ),
+                ),
               ],
             ),
           ),
@@ -1617,21 +1681,26 @@ class _SettingsScreenState extends State<SettingsScreen>
             : LabBlackColors.segmentedTrack,
         borderRadius: BorderRadius.circular(14),
       ),
-      child: Row(children: [
-        seg('Settings', Icons.subtitles, _Page.main),
-        seg('Membership', Icons.wallet, _Page.membership),
-      ]),
+      child: Row(
+        children: [
+          seg('Settings', Icons.subtitles, _Page.main),
+          seg('Membership', Icons.wallet, _Page.membership),
+        ],
+      ),
     );
   }
 
   Widget _sectionLabel(String text) => Padding(
-        padding: const EdgeInsets.only(bottom: 8),
-        child: Text(text,
-            style: TextStyle(
-                color: NotelColors.textSecondary,
-                fontSize: 12,
-                fontWeight: FontWeight.w600)),
-      );
+    padding: const EdgeInsets.only(bottom: 8),
+    child: Text(
+      text,
+      style: TextStyle(
+        color: NotelColors.textSecondary,
+        fontSize: 12,
+        fontWeight: FontWeight.w600,
+      ),
+    ),
+  );
 
   Widget _card(List<Widget> children, {EdgeInsets? padding}) {
     return Container(
@@ -1642,13 +1711,19 @@ class _SettingsScreenState extends State<SettingsScreen>
         borderRadius: BorderRadius.circular(16),
       ),
       child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start, children: children),
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: children,
+      ),
     );
   }
 
-  Widget _toggleRow(String title, String subtitle, bool value,
-      ValueChanged<bool> onChanged,
-      {Key? key}) {
+  Widget _toggleRow(
+    String title,
+    String subtitle,
+    bool value,
+    ValueChanged<bool> onChanged, {
+    Key? key,
+  }) {
     return Row(
       key: key,
       children: [
@@ -1656,17 +1731,24 @@ class _SettingsScreenState extends State<SettingsScreen>
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(title,
-                  style: TextStyle(
-                      color: NotelColors.textPrimary,
-                      // R49 SE7: explicit row-title size, unified at
-                      // 16 with the profile card titles (was inherited).
-                      fontSize: 16,
-                      fontWeight: FontWeight.w500)),
+              Text(
+                title,
+                style: TextStyle(
+                  color: NotelColors.textPrimary,
+                  // R49 SE7: explicit row-title size, unified at
+                  // 16 with the profile card titles (was inherited).
+                  fontSize: 16,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
               const SizedBox(height: 2),
-              Text(subtitle,
-                  style: TextStyle(
-                      color: NotelColors.textSecondary, fontSize: 11)),
+              Text(
+                subtitle,
+                style: TextStyle(
+                  color: NotelColors.textSecondary,
+                  fontSize: 11,
+                ),
+              ),
             ],
           ),
         ),
@@ -1691,7 +1773,8 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// fence: no store/backend/metrics references on that path).
   List<Widget> _debugPage() {
     final widgets = _unavailablePage(
-        'The Developer Terminal fires test notifications from the native app. Test notifications are not available in the Flutter Lab yet.');
+      'The Developer Terminal fires test notifications from the native app. Test notifications are not available in the Flutter Lab yet.',
+    );
     if (_data.devAccess) {
       final streakState = StreakStore.instance.state;
       final now = DateTime.now();
@@ -1726,24 +1809,19 @@ class _SettingsScreenState extends State<SettingsScreen>
           const DevGemsEntry(),
         ]),
         const SizedBox(height: 16),
-        _card([
-          StreakRestoreEntry(onRestore: _runStreakRestore),
-        ]),
+        _card([StreakRestoreEntry(onRestore: _runStreakRestore)]),
         const SizedBox(height: 16),
         _card([
           AppBackgroundSection(
             activeColor: AppBackgroundController.instance.color,
-            onPresetSelected: (c) =>
-                unawaited(_applyAppBackground(c)),
+            onPresetSelected: (c) => unawaited(_applyAppBackground(c)),
             onApplyHex: _applyAppBackgroundHex,
             onReset: _resetAppBackground,
           ),
         ]),
         const SizedBox(height: 24),
         _sectionLabel('GEMS & BADGES'),
-        _card([
-          const GrantDiagnosticsCard(),
-        ]),
+        _card([const GrantDiagnosticsCard()]),
         const SizedBox(height: 16),
         _card([
           // Workout sync diagnostics (ROUND 3): same dev gate —
@@ -1842,23 +1920,25 @@ class _SettingsScreenState extends State<SettingsScreen>
       now: DateTime.now(),
       push: (current, best, stateJson, {int? purchasedFreezes}) =>
           _backend.pushStreakRecord(
-        current,
-        best,
-        stateJson,
-        purchasedFreezes: purchasedFreezes,
-      ),
+            current,
+            best,
+            stateJson,
+            purchasedFreezes: purchasedFreezes,
+          ),
     );
     if (result.restoredDay != null) {
       final cache = HomeDataCache.instance;
       if (cache.applyStreak(result.current, result.best)) {
         unawaited(cache.persist());
       }
-      unawaited(WidgetSync.pushStreak(
-        result.state,
-        signedIn: true,
-        nickname: _data.nickname,
-        now: DateTime.now(),
-      ));
+      unawaited(
+        WidgetSync.pushStreak(
+          result.state,
+          signedIn: true,
+          nickname: _data.nickname,
+          now: DateTime.now(),
+        ),
+      );
     }
     return StreakRestoreOutcome(
       restoredDay: result.restoredDay,
@@ -1870,9 +1950,10 @@ class _SettingsScreenState extends State<SettingsScreen>
   List<Widget> _unavailablePage(String message) {
     return [
       _card([
-        Text(message,
-            style: TextStyle(
-                color: NotelColors.textSecondary, fontSize: 13)),
+        Text(
+          message,
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 13),
+        ),
       ]),
     ];
   }
@@ -1890,131 +1971,153 @@ class _SettingsScreenState extends State<SettingsScreen>
       // exactly one of each.
       const SizedBox(height: 16),
       // 2. Grouped menu (native :998-1113)
-      _card(
-        [
-          _menuRow(Icons.person, 'User Profile', _Page.userProfile,
-              key: const ValueKey('menu_user_profile')),
+      _card([
+        _menuRow(
+          Icons.person,
+          'User Profile',
+          _Page.userProfile,
+          key: const ValueKey('menu_user_profile'),
+        ),
+        Divider(color: NotelColors.divider, height: 1),
+        _menuRow(Icons.tune, 'Customize', _Page.customize),
+        Divider(color: NotelColors.divider, height: 1),
+        // Home polish round 5 (founder, Nov 10, 2026): TWO rows
+        // are removed from this menu. The AI & Clinical Advocate
+        // row is gone — its home is the Home drawer's "AI
+        // Advocate" entry, which deep-links here with
+        // openAiKnowledge (the _Page.aiKnowledge plumbing below
+        // is unchanged). The Event Counters row MOVED to the
+        // drawer as its second entry, deep-linking here with
+        // openEventCounters (the _Page.eventCounters plumbing
+        // below is likewise unchanged).
+        _menuRow(Icons.notifications, 'Notifications', _Page.notifications),
+        Divider(color: NotelColors.divider, height: 1),
+        _menuRow(Icons.sync, 'Sync Settings', _Page.syncSettings),
+        if (_data.isAdmin) ...[
           Divider(color: NotelColors.divider, height: 1),
-          _menuRow(Icons.tune, 'Customize', _Page.customize),
-          Divider(color: NotelColors.divider, height: 1),
-          // Home polish round 5 (founder, Nov 10, 2026): TWO rows
-          // are removed from this menu. The AI & Clinical Advocate
-          // row is gone — its home is the Home drawer's "AI
-          // Advocate" entry, which deep-links here with
-          // openAiKnowledge (the _Page.aiKnowledge plumbing below
-          // is unchanged). The Event Counters row MOVED to the
-          // drawer as its second entry, deep-linking here with
-          // openEventCounters (the _Page.eventCounters plumbing
-          // below is likewise unchanged).
-          _menuRow(Icons.notifications, 'Notifications', _Page.notifications),
-          Divider(color: NotelColors.divider, height: 1),
-          _menuRow(Icons.sync, 'Sync Settings', _Page.syncSettings),
-          if (_data.isAdmin) ...[
-            Divider(color: NotelColors.divider, height: 1),
-            _menuRow(Icons.bluetooth, 'Tabs Live Beta', _Page.jotLive),
-          ],
+          _menuRow(Icons.bluetooth, 'Tabs Live Beta', _Page.jotLive),
         ],
-        padding: EdgeInsets.zero,
-      ),
+      ], padding: EdgeInsets.zero),
       const SizedBox(height: 16),
       // 3. Connected Apps singled-out card (native :1118-1137)
-      _card(
-        [
-          _menuRow(Icons.favorite, 'Connected Apps', _Page.connectedApps,
-              iconColor: NotelColors.primary,
-              key: const ValueKey('menu_connected_apps')),
-        ],
-        padding: EdgeInsets.zero,
-      ),
+      _card([
+        _menuRow(
+          Icons.favorite,
+          'Connected Apps',
+          _Page.connectedApps,
+          iconColor: NotelColors.primary,
+          key: const ValueKey('menu_connected_apps'),
+        ),
+      ], padding: EdgeInsets.zero),
       const SizedBox(height: 16),
       // R70 WS3 — health-history import: fills older days in the
       // local history store from a Tabs metrics CSV export
       // (fill-gaps only; existing values always win).
-      _card(
-        [
+      _card([
+        InkWell(
+          key: const ValueKey('import_health_history'),
+          onTap: _startHistoryImport,
+          child: Padding(
+            padding: EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.upload_file,
+                  color: NotelColors.textSecondary,
+                  size: 22,
+                ),
+                SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Import Health History (CSV)',
+                        style: TextStyle(
+                          color: NotelColors.textPrimary,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      SizedBox(height: 2),
+                      Text(
+                        'Fill in older days from a Tabs metrics export. '
+                        'Days already on this device are kept.',
+                        style: TextStyle(
+                          color: NotelColors.textSecondary,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Icon(
+                  Icons.chevron_right,
+                  color: NotelColors.textSecondary,
+                  size: 20,
+                ),
+              ],
+            ),
+          ),
+        ),
+        // Labs (ACCEPTANCE C2): the LabCorp PDF import mirrored
+        // beside the CSV import, running the SAME three-step flow as
+        // the Labs screen. Labs is for every account (Dec 7, 2026):
+        // the pulled labs_access flag decides, dev_access fallback;
+        // the saved verdict paints instantly while it revalidates.
+        if (_labsCachedVerdictOn ||
+            LabsGate.enabledForProfile(
+              labsAccess: _data.labsAccess,
+              devAccess: _data.devAccess,
+            )) ...[
+          Divider(color: NotelColors.divider, height: 1),
           InkWell(
-            key: const ValueKey('import_health_history'),
-            onTap: _startHistoryImport,
+            key: const ValueKey('import_lab_results'),
+            onTap: _startLabsImport,
             child: Padding(
-              padding: EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
               child: Row(
                 children: [
-                  Icon(Icons.upload_file,
-                      color: NotelColors.textSecondary, size: 22),
-                  SizedBox(width: 16),
+                  Icon(
+                    Icons.science,
+                    color: NotelColors.textSecondary,
+                    size: 22,
+                  ),
+                  const SizedBox(width: 16),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('Import Health History (CSV)',
-                            style: TextStyle(
-                                color: NotelColors.textPrimary,
-                                fontSize: 15,
-                                fontWeight: FontWeight.w500)),
-                        SizedBox(height: 2),
                         Text(
-                            'Fill in older days from a Tabs metrics export. '
-                            'Days already on this device are kept.',
-                            style: TextStyle(
-                                color: NotelColors.textSecondary,
-                                fontSize: 12)),
+                          LabsCopy.settingsRowTitle,
+                          style: TextStyle(
+                            color: NotelColors.textPrimary,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          LabsCopy.settingsRowSub,
+                          style: TextStyle(
+                            color: NotelColors.textSecondary,
+                            fontSize: 12,
+                          ),
+                        ),
                       ],
                     ),
                   ),
-                  Icon(Icons.chevron_right,
-                      color: NotelColors.textSecondary, size: 20),
+                  Icon(
+                    Icons.chevron_right,
+                    color: NotelColors.textSecondary,
+                    size: 20,
+                  ),
                 ],
               ),
             ),
           ),
-          // Labs (ACCEPTANCE C2): the LabCorp PDF import mirrored
-          // beside the CSV import, running the SAME three-step flow as
-          // the Labs screen. Labs is for every account (Dec 7, 2026):
-          // the pulled labs_access flag decides, dev_access fallback;
-          // the saved verdict paints instantly while it revalidates.
-          if (_labsCachedVerdictOn ||
-              LabsGate.enabledForProfile(
-                  labsAccess: _data.labsAccess,
-                  devAccess: _data.devAccess)) ...[
-            Divider(color: NotelColors.divider, height: 1),
-            InkWell(
-              key: const ValueKey('import_lab_results'),
-              onTap: _startLabsImport,
-              child: Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-                child: Row(
-                  children: [
-                    Icon(Icons.science,
-                        color: NotelColors.textSecondary, size: 22),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(LabsCopy.settingsRowTitle,
-                              style: TextStyle(
-                                  color: NotelColors.textPrimary,
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w500)),
-                          const SizedBox(height: 2),
-                          Text(LabsCopy.settingsRowSub,
-                              style: TextStyle(
-                                  color: NotelColors.textSecondary,
-                                  fontSize: 12)),
-                        ],
-                      ),
-                    ),
-                    Icon(Icons.chevron_right,
-                        color: NotelColors.textSecondary, size: 20),
-                  ],
-                ),
-              ),
-            ),
-          ],
         ],
-        padding: EdgeInsets.zero,
-      ),
+      ], padding: EdgeInsets.zero),
       const SizedBox(height: 16),
       // Get Help group (Juno, JUNO-HELP-COPY.md §1/§4, signed
       // 2026-11-28): three link rows with Juno's exact labels,
@@ -2024,35 +2127,31 @@ class _SettingsScreenState extends State<SettingsScreen>
       // untouched. No "What's Upcoming" row exists — Juno ruled
       // it out explicitly.
       _sectionLabel('Get Help'),
-      _card(
-        [
-          _helpRow(
-            key: const ValueKey('help_center_row'),
-            icon: Icons.help_outline,
-            title: 'Help Center',
-            subtitle: 'Guides and answers for Tabs features.',
-            url: 'https://jottracker.com/help',
-          ),
-          Divider(color: NotelColors.divider, height: 1),
-          _helpRow(
-            key: const ValueKey('contact_support_row'),
-            icon: Icons.mail_outline,
-            title: 'Contact Support',
-            subtitle:
-                'support@jottracker.com — we aim to reply within 2 business days.',
-            url: 'mailto:support@jottracker.com',
-          ),
-          Divider(color: NotelColors.divider, height: 1),
-          _helpRow(
-            key: const ValueKey('whats_new_row'),
-            icon: Icons.new_releases_outlined,
-            title: "What's New",
-            subtitle: 'What changed in recent updates.',
-            url: 'https://jottracker.com/help/whats-new',
-          ),
-        ],
-        padding: EdgeInsets.zero,
-      ),
+      _card([
+        _helpRow(
+          key: const ValueKey('help_center_row'),
+          icon: Icons.help_outline,
+          title: 'Help Center',
+          subtitle: 'Guides and answers for Tabs features.',
+          url: 'https://jottracker.com/help',
+        ),
+        Divider(color: NotelColors.divider, height: 1),
+        _helpRow(
+          key: const ValueKey('contact_support_row'),
+          icon: Icons.mail_outline,
+          title: 'Contact Support',
+          subtitle: 'support@jottracker.com — we aim to reply within 2 business days.',
+          url: 'mailto:support@jottracker.com',
+        ),
+        Divider(color: NotelColors.divider, height: 1),
+        _helpRow(
+          key: const ValueKey('whats_new_row'),
+          icon: Icons.new_releases_outlined,
+          title: "What's New",
+          subtitle: 'What changed in recent updates.',
+          url: 'https://jottracker.com/help/whats-new',
+        ),
+      ], padding: EdgeInsets.zero),
       const SizedBox(height: 24),
       // 4. Log out pill (native :1142-1154, color 0xFF801515)
       SizedBox(
@@ -2064,11 +2163,14 @@ class _SettingsScreenState extends State<SettingsScreen>
             backgroundColor: NotelColors.logoutRed,
             foregroundColor: Colors.white,
             shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(26)),
+              borderRadius: BorderRadius.circular(26),
+            ),
           ),
           onPressed: _showLogoutDialog,
-          child: const Text('Log out',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+          child: const Text(
+            'Log out',
+            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+          ),
         ),
       ),
       // Founder ruling (Nov 18, 2026) — the Developer Terminal is
@@ -2082,9 +2184,10 @@ class _SettingsScreenState extends State<SettingsScreen>
           child: TextButton(
             key: const ValueKey('developer_terminal_entry'),
             onPressed: () => setState(() => _page = _Page.debug),
-            child: Text('Developer Terminal Options',
-                style: TextStyle(
-                    color: NotelColors.textSecondary, fontSize: 11)),
+            child: Text(
+              'Developer Terminal Options',
+              style: TextStyle(color: NotelColors.textSecondary, fontSize: 11),
+            ),
           ),
         ),
       ],
@@ -2092,11 +2195,14 @@ class _SettingsScreenState extends State<SettingsScreen>
       // 5. Footer (native :1170-1210)
       Column(
         children: [
-          Text('Tabs v1.0',
-              style: TextStyle(
-                  color: NotelColors.textSecondary,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 13)),
+          Text(
+            'Tabs v1.0',
+            style: TextStyle(
+              color: NotelColors.textSecondary,
+              fontWeight: FontWeight.w600,
+              fontSize: 13,
+            ),
+          ),
           const SizedBox(height: 6),
           // R49 SE1: 48dp hit areas for the footer text links (were
           // ≈17dp of bare text); the 12sp labels are unchanged.
@@ -2106,11 +2212,14 @@ class _SettingsScreenState extends State<SettingsScreen>
             child: Container(
               height: 48,
               alignment: Alignment.center,
-              child: const Text('Terms of Use',
-                  style: TextStyle(
-                      color: NotelColors.primary,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500)),
+              child: const Text(
+                'Terms of Use',
+                style: TextStyle(
+                  color: NotelColors.primary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
             ),
           ),
           const SizedBox(height: 2),
@@ -2120,11 +2229,14 @@ class _SettingsScreenState extends State<SettingsScreen>
             child: Container(
               height: 48,
               alignment: Alignment.center,
-              child: const Text('Privacy Policy',
-                  style: TextStyle(
-                      color: NotelColors.primary,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500)),
+              child: const Text(
+                'Privacy Policy',
+                style: TextStyle(
+                  color: NotelColors.primary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
             ),
           ),
           const SizedBox(height: 2),
@@ -2135,31 +2247,42 @@ class _SettingsScreenState extends State<SettingsScreen>
             child: Container(
               height: 48,
               alignment: Alignment.center,
-              child: const Text('Open Source Licenses',
-                  style: TextStyle(
-                      color: NotelColors.primary,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500)),
+              child: const Text(
+                'Open Source Licenses',
+                style: TextStyle(
+                  color: NotelColors.primary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
             ),
           ),
           const SizedBox(height: 4),
           TextButton(
             key: const ValueKey('reset_account_status'),
             onPressed: _showResetAccountDialog,
-            child: Text('Reset Account Status',
-                style: TextStyle(
-                    // R49 SE2: full-opacity error = 6.95:1 on the
-                    // background (was α0.5 = 2.49:1).
-                    color: NotelColors.error,
-                    fontSize: 10)),
+            child: Text(
+              'Reset Account Status',
+              style: TextStyle(
+                // R49 SE2: full-opacity error = 6.95:1 on the
+                // background (was α0.5 = 2.49:1).
+                color: NotelColors.error,
+                fontSize: 10,
+              ),
+            ),
           ),
         ],
       ),
     ];
   }
 
-  Widget _menuRow(IconData icon, String title, _Page page,
-      {Color? iconColor, Key? key}) {
+  Widget _menuRow(
+    IconData icon,
+    String title,
+    _Page page, {
+    Color? iconColor,
+    Key? key,
+  }) {
     return InkWell(
       key: key,
       onTap: () {
@@ -2186,15 +2309,21 @@ class _SettingsScreenState extends State<SettingsScreen>
             Icon(icon, color: iconColor, size: 22),
             const SizedBox(width: 16),
             Expanded(
-              child: Text(title,
-                  style: TextStyle(
-                      color: NotelColors.textPrimary,
-                      fontWeight: FontWeight.w500,
-                      // R49 SE7: row-title role unified at 16.
-                      fontSize: 16)),
+              child: Text(
+                title,
+                style: TextStyle(
+                  color: NotelColors.textPrimary,
+                  fontWeight: FontWeight.w500,
+                  // R49 SE7: row-title role unified at 16.
+                  fontSize: 16,
+                ),
+              ),
             ),
-            Icon(Icons.chevron_right,
-                size: 20, color: NotelColors.textSecondary),
+            Icon(
+              Icons.chevron_right,
+              size: 20,
+              color: NotelColors.textSecondary,
+            ),
           ],
         ),
       ),
@@ -2227,20 +2356,30 @@ class _SettingsScreenState extends State<SettingsScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(title,
-                      style: TextStyle(
-                          color: NotelColors.textPrimary,
-                          fontWeight: FontWeight.w500,
-                          fontSize: 16)),
+                  Text(
+                    title,
+                    style: TextStyle(
+                      color: NotelColors.textPrimary,
+                      fontWeight: FontWeight.w500,
+                      fontSize: 16,
+                    ),
+                  ),
                   const SizedBox(height: 2),
-                  Text(subtitle,
-                      style: TextStyle(
-                          color: NotelColors.textSecondary, fontSize: 12)),
+                  Text(
+                    subtitle,
+                    style: TextStyle(
+                      color: NotelColors.textSecondary,
+                      fontSize: 12,
+                    ),
+                  ),
                 ],
               ),
             ),
-            Icon(Icons.chevron_right,
-                size: 20, color: NotelColors.textSecondary),
+            Icon(
+              Icons.chevron_right,
+              size: 20,
+              color: NotelColors.textSecondary,
+            ),
           ],
         ),
       ),
@@ -2291,8 +2430,11 @@ class _SettingsScreenState extends State<SettingsScreen>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _membershipCard(tier,
-            effectiveUnlimited: effectiveUnlimited, isAdmin: d.isAdmin),
+        _membershipCard(
+          tier,
+          effectiveUnlimited: effectiveUnlimited,
+          isAdmin: d.isAdmin,
+        ),
         if (tier == MembershipTier.free) ...[
           const SizedBox(height: 24),
           ..._membershipSubscribeSection(),
@@ -2304,23 +2446,23 @@ class _SettingsScreenState extends State<SettingsScreen>
             'Tabs Premium is for education and personal self tracking only. It does not provide medical advice, diagnosis, or treatment. Talk to a qualified health professional about any health decisions.',
             textAlign: TextAlign.center,
             style: TextStyle(
-                color: NotelColors.textSecondary.withValues(alpha: 0.8),
-                fontSize: 11,
-                height: 16 / 11),
+              color: NotelColors.textSecondary.withValues(alpha: 0.8),
+              fontSize: 11,
+              height: 16 / 11,
+            ),
           ),
         ),
         const SizedBox(height: 24),
         Padding(
           padding: const EdgeInsets.only(left: 4),
           child: Text(
-            gridUnlocked
-                ? 'WHAT YOU HAVE ACCESS TO'
-                : 'WHAT PREMIUM UNLOCKS',
+            gridUnlocked ? 'WHAT YOU HAVE ACCESS TO' : 'WHAT PREMIUM UNLOCKS',
             style: TextStyle(
-                color: NotelColors.textSecondary,
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 1.2),
+              color: NotelColors.textSecondary,
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 1.2,
+            ),
           ),
         ),
         const SizedBox(height: 12),
@@ -2339,8 +2481,11 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// line, the tier's account row, and the quiet Refresh status
   /// action (the same [_refreshMembership] the old outlined
   /// button called).
-  Widget _membershipCard(MembershipTier tier,
-      {required bool effectiveUnlimited, required bool isAdmin}) {
+  Widget _membershipCard(
+    MembershipTier tier, {
+    required bool effectiveUnlimited,
+    required bool isAdmin,
+  }) {
     final tierName = switch (tier) {
       MembershipTier.premium => 'Premium',
       MembershipTier.dev => 'Dev',
@@ -2354,9 +2499,10 @@ class _SettingsScreenState extends State<SettingsScreen>
     final includesLine = switch (tier) {
       MembershipTier.premium =>
         'All features unlocked, including every AI tool.',
-      MembershipTier.dev => effectiveUnlimited
-          ? 'All features unlocked, including every AI tool, Labs, and the developer area.'
-          : 'Labs and the developer area are unlocked on this account.',
+      MembershipTier.dev =>
+        effectiveUnlimited
+            ? 'All features unlocked, including every AI tool, Labs, and the developer area.'
+            : 'Labs and the developer area are unlocked on this account.',
       MembershipTier.free =>
         'Premium unlocks every AI tool, Patterns, and Medication timeline.',
     };
@@ -2372,9 +2518,7 @@ class _SettingsScreenState extends State<SettingsScreen>
         children: [
           Positioned.fill(
             child: IgnorePointer(
-              child: CustomPaint(
-                painter: NotelGlass.rimPainter(18),
-              ),
+              child: CustomPaint(painter: NotelGlass.rimPainter(18)),
             ),
           ),
           Padding(
@@ -2400,18 +2544,17 @@ class _SettingsScreenState extends State<SettingsScreen>
                         ),
                       ),
                     ),
-                    if (tier != MembershipTier.free)
-                      _membershipStatusPill(),
+                    if (tier != MembershipTier.free) _membershipStatusPill(),
                   ],
                 ),
                 const SizedBox(height: 8),
                 Text(
                   includesLine,
                   style: TextStyle(
-                      color:
-                          NotelColors.textPrimary.withValues(alpha: 0.78),
-                      fontSize: 14.5,
-                      height: 1.4),
+                    color: NotelColors.textPrimary.withValues(alpha: 0.78),
+                    fontSize: 14.5,
+                    height: 1.4,
+                  ),
                 ),
                 // Rows key on the flags, never the label alone:
                 // a premium account holding its own subscription
@@ -2424,7 +2567,9 @@ class _SettingsScreenState extends State<SettingsScreen>
                   _membershipManageRow(),
                 if (tier == MembershipTier.premium && isAdmin)
                   _membershipAccountRow(
-                      Icons.workspace_premium, 'Premium account'),
+                    Icons.workspace_premium,
+                    'Premium account',
+                  ),
                 if (tier == MembershipTier.dev)
                   _membershipAccountRow(Icons.code, 'Dev account'),
                 const SizedBox(height: 12),
@@ -2450,12 +2595,13 @@ class _SettingsScreenState extends State<SettingsScreen>
       child: Text(
         'ACTIVE',
         style: TextStyle(
-            color: NotelColors.isLight
-                ? NotelColors.success
-                : const Color(0xFF57D977),
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 1),
+          color: NotelColors.isLight
+              ? NotelColors.success
+              : const Color(0xFF57D977),
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 1,
+        ),
       ),
     );
   }
@@ -2469,9 +2615,10 @@ class _SettingsScreenState extends State<SettingsScreen>
           ? NotelColors.surfaceHigh
           : Colors.black.withValues(alpha: 0.28),
       border: Border.all(
-          color: NotelColors.isLight
-              ? NotelColors.fieldBorderIdle
-              : const Color(0xFF302E3A)),
+        color: NotelColors.isLight
+            ? NotelColors.fieldBorderIdle
+            : const Color(0xFF302E3A),
+      ),
       borderRadius: BorderRadius.circular(11),
     );
   }
@@ -2488,10 +2635,13 @@ class _SettingsScreenState extends State<SettingsScreen>
         color: Colors.transparent,
         child: InkWell(
           key: ValueKey(
-              ios ? 'manage_subscription_ios' : 'manage_subscription_play'),
-          onTap: () => _openUrl(ios
-              ? appStoreSubscriptionManagementUrl
-              : BillingProducts.subscriptionManagementUrl),
+            ios ? 'manage_subscription_ios' : 'manage_subscription_play',
+          ),
+          onTap: () => _openUrl(
+            ios
+                ? appStoreSubscriptionManagementUrl
+                : BillingProducts.subscriptionManagementUrl,
+          ),
           borderRadius: BorderRadius.circular(11),
           child: Container(
             height: 48,
@@ -2499,22 +2649,35 @@ class _SettingsScreenState extends State<SettingsScreen>
             decoration: _membershipInsetDecoration(),
             child: Row(
               children: [
-                Icon(Icons.credit_card,
-                    size: 18, color: NotelColors.primaryText),
+                Icon(
+                  Icons.credit_card,
+                  size: 18,
+                  color: NotelColors.primaryText,
+                ),
                 const SizedBox(width: 10),
                 Expanded(
-                  child: Text('Manage subscription',
-                      style: TextStyle(
-                          color: NotelColors.textPrimary,
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.w600)),
-                ),
-                Text(ios ? 'App Store' : 'Google Play',
+                  child: Text(
+                    'Manage subscription',
                     style: TextStyle(
-                        color: NotelColors.textSecondary, fontSize: 12.5)),
+                      color: NotelColors.textPrimary,
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                Text(
+                  ios ? 'App Store' : 'Google Play',
+                  style: TextStyle(
+                    color: NotelColors.textSecondary,
+                    fontSize: 12.5,
+                  ),
+                ),
                 const SizedBox(width: 4),
-                Icon(Icons.chevron_right,
-                    size: 15, color: NotelColors.textSecondary),
+                Icon(
+                  Icons.chevron_right,
+                  size: 15,
+                  color: NotelColors.textSecondary,
+                ),
               ],
             ),
           ),
@@ -2538,11 +2701,14 @@ class _SettingsScreenState extends State<SettingsScreen>
           children: [
             Icon(icon, size: 18, color: NotelColors.primaryText),
             const SizedBox(width: 10),
-            Text(label,
-                style: TextStyle(
-                    color: NotelColors.textPrimary,
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w600)),
+            Text(
+              label,
+              style: TextStyle(
+                color: NotelColors.textPrimary,
+                fontSize: 14.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
           ],
         ),
       ),
@@ -2555,8 +2721,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// load lands, as before.
   Widget _membershipRefreshAction() {
     final enabled = _loaded;
-    final color =
-        enabled ? NotelColors.primaryText : NotelColors.textSecondary;
+    final color = enabled ? NotelColors.primaryText : NotelColors.textSecondary;
     return InkWell(
       key: const ValueKey('refresh_membership'),
       onTap: enabled ? _refreshMembership : null,
@@ -2568,11 +2733,14 @@ class _SettingsScreenState extends State<SettingsScreen>
           children: [
             Icon(Icons.refresh, size: 15, color: color),
             const SizedBox(width: 7),
-            Text('Refresh status',
-                style: TextStyle(
-                    color: color,
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600)),
+            Text(
+              'Refresh status',
+              style: TextStyle(
+                color: color,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
           ],
         ),
       ),
@@ -2638,15 +2806,18 @@ class _SettingsScreenState extends State<SettingsScreen>
           child: ElevatedButton.icon(
             key: const ValueKey('membership_cta'),
             style: ElevatedButton.styleFrom(
-                backgroundColor: NotelColors.primary,
-                // R49 SE6/S1+S2: dark-ink foreground (5.21:1 on
-                // primary; white was 3.80:1) and 48dp height.
-                foregroundColor: NotelColors.onPrimary,
-                minimumSize: const Size(64, 48)),
+              backgroundColor: NotelColors.primary,
+              // R49 SE6/S1+S2: dark-ink foreground (5.21:1 on
+              // primary; white was 3.80:1) and 48dp height.
+              foregroundColor: NotelColors.onPrimary,
+              minimumSize: const Size(64, 48),
+            ),
             onPressed: _showPurchaseUnavailable,
             icon: const Icon(Icons.star, size: 18),
-            label: const Text('Subscribe with Google Play',
-                style: TextStyle(fontWeight: FontWeight.bold)),
+            label: const Text(
+              'Subscribe with Google Play',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
           ),
         ),
         const SizedBox(height: 10),
@@ -2659,10 +2830,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       // Android only: on iOS, subscription management is the App
       // Store's; the RC panel carries Restore + the App Store
       // cancel line, so no link is rendered (no substituted URL).
-      if (!_isIos) ...[
-      const SizedBox(height: 12),
-      _playManageRow(),
-      ],
+      if (!_isIos) ...[const SizedBox(height: 12), _playManageRow()],
     ];
   }
 
@@ -2676,27 +2844,29 @@ class _SettingsScreenState extends State<SettingsScreen>
         key: const ValueKey('manage_subscription_play'),
         behavior: HitTestBehavior.opaque,
         onTap: () => _openUrl(
-            // Takeover Phase 2 fix: this link named the LAB
-            // package (com.notel.notel.playground.flutter),
-            // whose Play subscriptions page does not exist.
-            // Subscriptions live under the production package.
-            //
-            // Audit 1c fix: the sku must be the ONE Play
-            // product ID (jot_membership_monthly) for both
-            // base plans — the old ternary sent the
-            // non-existent product jot_membership_yearly when
-            // the yearly plan was selected. See
-            // BillingProducts.subscriptionManagementUrl.
-            BillingProducts.subscriptionManagementUrl),
+          // Takeover Phase 2 fix: this link named the LAB
+          // package (com.notel.notel.playground.flutter),
+          // whose Play subscriptions page does not exist.
+          // Subscriptions live under the production package.
+          //
+          // Audit 1c fix: the sku must be the ONE Play
+          // product ID (jot_membership_monthly) for both
+          // base plans — the old ternary sent the
+          // non-existent product jot_membership_yearly when
+          // the yearly plan was selected. See
+          // BillingProducts.subscriptionManagementUrl.
+          BillingProducts.subscriptionManagementUrl,
+        ),
         // R49 SE4: 48dp hit area (was ≈15dp of bare text);
         // the 11sp label itself is unchanged.
         child: Container(
           height: 48,
           alignment: Alignment.center,
           child: const Text(
-              'Manage or cancel anytime in Google Play Subscriptions',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: NotelColors.primary, fontSize: 11)),
+            'Manage or cancel anytime in Google Play Subscriptions',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: NotelColors.primary, fontSize: 11),
+          ),
         ),
       ),
     );
@@ -2720,9 +2890,11 @@ class _SettingsScreenState extends State<SettingsScreen>
         child: Container(
           height: 48,
           alignment: Alignment.center,
-          child: const Text('Cancel anytime in the App Store',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: NotelColors.primary, fontSize: 11)),
+          child: const Text(
+            'Cancel anytime in the App Store',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: NotelColors.primary, fontSize: 11),
+          ),
         ),
       ),
     );
@@ -2759,8 +2931,13 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
   }
 
-  Widget _planCard(String id, String title, String chip, Color chipColor,
-      {String priceLine = 'Pricing shown in Google Play'}) {
+  Widget _planCard(
+    String id,
+    String title,
+    String chip,
+    Color chipColor, {
+    String priceLine = 'Pricing shown in Google Play',
+  }) {
     final selected = _selectedPlan == id;
     return GestureDetector(
       onTap: () => setState(() => _selectedPlan = id),
@@ -2772,10 +2949,11 @@ class _SettingsScreenState extends State<SettingsScreen>
               : NotelColors.surfaceHigh,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
-              color: selected
-                  ? NotelColors.primary
-                  : NotelColors.primary.withValues(alpha: 0.15),
-              width: selected ? 2 : 1),
+            color: selected
+                ? NotelColors.primary
+                : NotelColors.primary.withValues(alpha: 0.15),
+            width: selected ? 2 : 1,
+          ),
         ),
         child: Row(
           children: [
@@ -2791,18 +2969,24 @@ class _SettingsScreenState extends State<SettingsScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(title,
-                      style: TextStyle(
-                          color: NotelColors.textPrimary,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 16)),
+                  Text(
+                    title,
+                    style: TextStyle(
+                      color: NotelColors.textPrimary,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 16,
+                    ),
+                  ),
                   const SizedBox(height: 2),
                   // Native reads live Play pricing; the Lab has no Play
                   // catalog, so native's own fallback copy is shown.
-                  Text(priceLine,
-                      style: TextStyle(
-                          color: NotelColors.textSecondary,
-                          fontSize: 13)),
+                  Text(
+                    priceLine,
+                    style: TextStyle(
+                      color: NotelColors.textSecondary,
+                      fontSize: 13,
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -2811,18 +2995,20 @@ class _SettingsScreenState extends State<SettingsScreen>
             // cannot verify against a live catalog).
             if (chip.isNotEmpty)
               Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
                   color: chipColor.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(8),
                 ),
-                child: Text(chip,
-                    style: TextStyle(
-                        color: chipColor,
-                        // R49 SE8: minimum text size is 10 (was 9).
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold)),
+                child: Text(
+                  chip,
+                  style: TextStyle(
+                    color: chipColor,
+                    // R49 SE8: minimum text size is 10 (was 9).
+                    fontSize: 10,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
               ),
           ],
         ),
@@ -2840,18 +3026,24 @@ class _SettingsScreenState extends State<SettingsScreen>
         context: context,
         builder: (ctx) => AlertDialog(
           backgroundColor: NotelColors.surface,
-          title: Text('App Store',
-              style: TextStyle(
-                  color: NotelColors.textPrimary,
-                  fontWeight: FontWeight.bold)),
+          title: Text(
+            'App Store',
+            style: TextStyle(
+              color: NotelColors.textPrimary,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
           content: Text(
-              'Subscriptions are purchased through the App Store in the Tabs app. This build cannot start a subscription yet.',
-              style: TextStyle(color: NotelColors.textSecondary)),
+            'Subscriptions are purchased through the App Store in the Tabs app. This build cannot start a subscription yet.',
+            style: TextStyle(color: NotelColors.textSecondary),
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('OK',
-                  style: TextStyle(color: NotelColors.primary)),
+              child: const Text(
+                'OK',
+                style: TextStyle(color: NotelColors.primary),
+              ),
             ),
           ],
         ),
@@ -2863,17 +3055,24 @@ class _SettingsScreenState extends State<SettingsScreen>
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: NotelColors.surface,
-        title: Text('Google Play',
-            style: TextStyle(
-                color: NotelColors.textPrimary,
-                fontWeight: FontWeight.bold)),
+        title: Text(
+          'Google Play',
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
         content: Text(
-            'Subscriptions are purchased through Google Play in the Tabs app. This build cannot start a subscription yet.',
-            style: TextStyle(color: NotelColors.textSecondary)),
+          'Subscriptions are purchased through Google Play in the Tabs app. This build cannot start a subscription yet.',
+          style: TextStyle(color: NotelColors.textSecondary),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('OK', style: TextStyle(color: NotelColors.primary)),
+            child: const Text(
+              'OK',
+              style: TextStyle(color: NotelColors.primary),
+            ),
           ),
         ],
       ),
@@ -2897,8 +3096,9 @@ class _SettingsScreenState extends State<SettingsScreen>
     final heightIn = d.heightCm == null ? null : (d.heightCm! / 2.54).round();
     final ft = heightIn == null ? null : heightIn ~/ 12;
     final inch = heightIn == null ? null : heightIn % 12;
-    final weightLbs =
-        d.weightKg == null ? null : (d.weightKg! * 2.20462).round();
+    final weightLbs = d.weightKg == null
+        ? null
+        : (d.weightKg! * 2.20462).round();
     return [
       _sectionLabel('USER PROFILE'),
       _card([
@@ -2937,15 +3137,18 @@ class _SettingsScreenState extends State<SettingsScreen>
           child: ElevatedButton(
             key: const ValueKey('edit_profile_picture_button'),
             style: ElevatedButton.styleFrom(
-                backgroundColor: NotelColors.surfaceHigh,
-                foregroundColor: NotelColors.textPrimary,
-                // R49 SE6/S2: 48dp height (stock default is 40).
-                minimumSize: const Size(64, 48)),
+              backgroundColor: NotelColors.surfaceHigh,
+              foregroundColor: NotelColors.textPrimary,
+              // R49 SE6/S2: 48dp height (stock default is 40).
+              minimumSize: const Size(64, 48),
+            ),
             onPressed: _showAvatarPicker,
             // Juno copy ruling (Nov 23, 2026): Title Case, matching
             // this card's existing 'Edit Profile' button.
-            child: const Text('Edit Profile Picture',
-                style: TextStyle(fontWeight: FontWeight.bold)),
+            child: const Text(
+              'Edit Profile Picture',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
           ),
         ),
         const SizedBox(height: 16),
@@ -2957,32 +3160,39 @@ class _SettingsScreenState extends State<SettingsScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('Nickname',
-                      style: TextStyle(
-                          color: NotelColors.textPrimary,
-                          // R49 SE7: explicit card-title size (was
-                          // inherited), unified at 16.
-                          fontSize: 16,
-                          fontWeight: FontWeight.w500)),
+                  Text(
+                    'Nickname',
+                    style: TextStyle(
+                      color: NotelColors.textPrimary,
+                      // R49 SE7: explicit card-title size (was
+                      // inherited), unified at 16.
+                      fontSize: 16,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
                   Row(
                     children: [
                       Text(
                         d.nickname.isEmpty ? 'Not set' : d.nickname,
                         key: const ValueKey('nickname_value'),
                         style: TextStyle(
-                            color: d.nickname.isEmpty
-                                ? NotelColors.textSecondary
-                                : NotelColors.primary,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600),
+                          color: d.nickname.isEmpty
+                              ? NotelColors.textSecondary
+                              : NotelColors.primary,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                       if (d.nickname.isNotEmpty && d.tag.isNotEmpty) ...[
                         const SizedBox(width: 4),
-                        Text('#${d.tag}',
-                            style: TextStyle(
-                                color: NotelColors.textSecondary,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w500)),
+                        Text(
+                          '#${d.tag}',
+                          style: TextStyle(
+                            color: NotelColors.textSecondary,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
                       ],
                     ],
                   ),
@@ -2992,12 +3202,12 @@ class _SettingsScreenState extends State<SettingsScreen>
             TextButton(
               key: const ValueKey('nickname_edit'),
               // R49 SE6/S2: 48dp button height (stock default is 40).
-              style:
-                  TextButton.styleFrom(minimumSize: const Size(64, 48)),
+              style: TextButton.styleFrom(minimumSize: const Size(64, 48)),
               onPressed: _showNicknameDialog,
-              child: Text('Edit',
-                  style: TextStyle(
-                      color: NotelColors.textPrimary, fontSize: 12)),
+              child: Text(
+                'Edit',
+                style: TextStyle(color: NotelColors.textPrimary, fontSize: 12),
+              ),
             ),
           ],
         ),
@@ -3012,16 +3222,23 @@ class _SettingsScreenState extends State<SettingsScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('Personal Health Profile',
-                      style: TextStyle(
-                          color: NotelColors.textPrimary,
-                          // R49 SE7: explicit card-title size (was
-                          // inherited), unified at 16.
-                          fontSize: 16,
-                          fontWeight: FontWeight.w500)),
-                  Text('Fetched from Fitbit or manually updated',
-                      style: TextStyle(
-                          color: NotelColors.textSecondary, fontSize: 12)),
+                  Text(
+                    'Personal Health Profile',
+                    style: TextStyle(
+                      color: NotelColors.textPrimary,
+                      // R49 SE7: explicit card-title size (was
+                      // inherited), unified at 16.
+                      fontSize: 16,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  Text(
+                    'Fetched from Fitbit or manually updated',
+                    style: TextStyle(
+                      color: NotelColors.textSecondary,
+                      fontSize: 12,
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -3029,34 +3246,41 @@ class _SettingsScreenState extends State<SettingsScreen>
         ),
         const SizedBox(height: 16),
         if (d.age != null && d.age! > 0)
-          Text('Age: ${d.age}',
-              style: TextStyle(
-                  color: NotelColors.textSecondary, fontSize: 13)),
+          Text(
+            'Age: ${d.age}',
+            style: TextStyle(color: NotelColors.textSecondary, fontSize: 13),
+          ),
         if (heightIn != null && heightIn > 0)
-          Text('Height: $ft\'$inch" ($heightIn in)',
-              style: TextStyle(
-                  color: NotelColors.textSecondary, fontSize: 13)),
+          Text(
+            'Height: $ft\'$inch" ($heightIn in)',
+            style: TextStyle(color: NotelColors.textSecondary, fontSize: 13),
+          ),
         if (weightLbs != null && weightLbs > 0)
-          Text('Weight: $weightLbs lbs',
-              style: TextStyle(
-                  color: NotelColors.textSecondary, fontSize: 13)),
+          Text(
+            'Weight: $weightLbs lbs',
+            style: TextStyle(color: NotelColors.textSecondary, fontSize: 13),
+          ),
         if (d.gender.isNotEmpty)
-          Text('Gender: ${d.gender}',
-              style: TextStyle(
-                  color: NotelColors.textSecondary, fontSize: 13)),
+          Text(
+            'Gender: ${d.gender}',
+            style: TextStyle(color: NotelColors.textSecondary, fontSize: 13),
+          ),
         const SizedBox(height: 16),
         SizedBox(
           width: double.infinity,
           child: ElevatedButton(
             key: const ValueKey('edit_profile_button'),
             style: ElevatedButton.styleFrom(
-                backgroundColor: NotelColors.surfaceHigh,
-                foregroundColor: NotelColors.textPrimary,
-                // R49 SE6/S2: 48dp height (stock default is 40).
-                minimumSize: const Size(64, 48)),
+              backgroundColor: NotelColors.surfaceHigh,
+              foregroundColor: NotelColors.textPrimary,
+              // R49 SE6/S2: 48dp height (stock default is 40).
+              minimumSize: const Size(64, 48),
+            ),
             onPressed: _showEditProfileDialog,
-            child: const Text('Edit Profile',
-                style: TextStyle(fontWeight: FontWeight.bold)),
+            child: const Text(
+              'Edit Profile',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
           ),
         ),
         const SizedBox(height: 8),
@@ -3065,10 +3289,11 @@ class _SettingsScreenState extends State<SettingsScreen>
           child: ElevatedButton.icon(
             key: const ValueKey('auto_fill_button'),
             style: ElevatedButton.styleFrom(
-                backgroundColor: NotelColors.surfaceHigh,
-                foregroundColor: NotelColors.textPrimary,
-                // R49 SE6/S2: 48dp height (stock default is 40).
-                minimumSize: const Size(64, 48)),
+              backgroundColor: NotelColors.surfaceHigh,
+              foregroundColor: NotelColors.textPrimary,
+              // R49 SE6/S2: 48dp height (stock default is 40).
+              minimumSize: const Size(64, 48),
+            ),
             onPressed: _autoFillFromHealthConnect,
             icon: const Icon(Icons.sync, color: NotelColors.primary),
             label: const Text('Auto-Fill from Connected Apps'),
@@ -3097,22 +3322,26 @@ class _SettingsScreenState extends State<SettingsScreen>
       // When no med is active — even if archived meds exist —
       // the existing empty state below shows (no new copy).
       _card([
-        Text('Medications',
-            style: TextStyle(
-                color: NotelColors.textPrimary,
-                // R49 SE7: same card-title role as the profile cards
-                // above — explicit 16 (was inherited).
-                fontSize: 16,
-                fontWeight: FontWeight.w500)),
-        Text('Track your current medications',
-            style:
-                TextStyle(color: NotelColors.textSecondary, fontSize: 12)),
+        Text(
+          'Medications',
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            // R49 SE7: same card-title role as the profile cards
+            // above — explicit 16 (was inherited).
+            fontSize: 16,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        Text(
+          'Track your current medications',
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+        ),
         const SizedBox(height: 8),
         if (activeMedIndices.isEmpty)
           Text(
-              'No medications added yet. Tap the + button to add one manually.',
-              style:
-                  TextStyle(color: NotelColors.textSecondary, fontSize: 13))
+            'No medications added yet. Tap the + button to add one manually.',
+            style: TextStyle(color: NotelColors.textSecondary, fontSize: 13),
+          )
         else
           ...activeMedIndices.map((rawIndex) {
             final m = d.medications[rawIndex];
@@ -3131,15 +3360,21 @@ class _SettingsScreenState extends State<SettingsScreen>
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('${m['name'] ?? ''}',
-                            style: TextStyle(
-                                color: NotelColors.textPrimary,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 14)),
-                        Text(range,
-                            style: TextStyle(
-                                color: NotelColors.textSecondary,
-                                fontSize: 12)),
+                        Text(
+                          '${m['name'] ?? ''}',
+                          style: TextStyle(
+                            color: NotelColors.textPrimary,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 14,
+                          ),
+                        ),
+                        Text(
+                          range,
+                          style: TextStyle(
+                            color: NotelColors.textSecondary,
+                            fontSize: 12,
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -3152,15 +3387,21 @@ class _SettingsScreenState extends State<SettingsScreen>
                   // this list (Round 44 rule).
                   IconButton(
                     key: ValueKey('archive_medication_at_$rawIndex'),
-                    icon: Icon(Icons.archive,
-                        size: 20, color: NotelColors.textSecondary),
+                    icon: Icon(
+                      Icons.archive,
+                      size: 20,
+                      color: NotelColors.textSecondary,
+                    ),
                     tooltip: 'Archive',
                     onPressed: () => _archiveMedication(rawIndex),
                   ),
                   IconButton(
                     key: ValueKey('delete_medication_${m['id'] ?? ''}'),
-                    icon: Icon(Icons.delete,
-                        size: 18, color: NotelColors.error),
+                    icon: Icon(
+                      Icons.delete,
+                      size: 18,
+                      color: NotelColors.error,
+                    ),
                     onPressed: () => _deleteMedication('${m['id'] ?? ''}'),
                   ),
                 ],
@@ -3183,32 +3424,37 @@ class _SettingsScreenState extends State<SettingsScreen>
       // list of plain name strings native's ConditionRepository
       // persists (SyncManager.kt:430 sends it as `conditions`).
       _card([
-        Text('Conditions',
-            style: TextStyle(
-                color: NotelColors.textPrimary, fontWeight: FontWeight.w500)),
-        Text('Diagnosed or suspected conditions',
-            style:
-                TextStyle(color: NotelColors.textSecondary, fontSize: 12)),
+        Text(
+          'Conditions',
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        Text(
+          'Diagnosed or suspected conditions',
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+        ),
         const SizedBox(height: 8),
         if (d.conditions.isEmpty)
           Text(
-              'No conditions added yet. Tap the + button to search and add one.',
-              style:
-                  TextStyle(color: NotelColors.textSecondary, fontSize: 13))
+            'No conditions added yet. Tap the + button to search and add one.',
+            style: TextStyle(color: NotelColors.textSecondary, fontSize: 13),
+          )
         else
           Wrap(
             spacing: 8,
             children: d.conditions
-                .map((c) => Chip(
-                      key: ValueKey('condition_chip_${c['name'] ?? ''}'),
-                      label: Text('${c['name'] ?? ''}'),
-                      backgroundColor: NotelColors.surfaceHigh,
-                      labelStyle:
-                          TextStyle(color: NotelColors.textPrimary),
-                      onDeleted: () =>
-                          _removeCondition('${c['name'] ?? ''}'),
-                      deleteIconColor: NotelColors.error,
-                    ))
+                .map(
+                  (c) => Chip(
+                    key: ValueKey('condition_chip_${c['name'] ?? ''}'),
+                    label: Text('${c['name'] ?? ''}'),
+                    backgroundColor: NotelColors.surfaceHigh,
+                    labelStyle: TextStyle(color: NotelColors.textPrimary),
+                    onDeleted: () => _removeCondition('${c['name'] ?? ''}'),
+                    deleteIconColor: NotelColors.error,
+                  ),
+                )
                 .toList(),
           ),
         Align(
@@ -3225,8 +3471,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       // Privacy & Deletion (native :3378-3456)
       _card([
         InkWell(
-          onTap: () =>
-              setState(() => _privacyExpanded = !_privacyExpanded),
+          onTap: () => setState(() => _privacyExpanded = !_privacyExpanded),
           child: Row(
             children: [
               Icon(Icons.security, color: NotelColors.primary, size: 28),
@@ -3235,18 +3480,24 @@ class _SettingsScreenState extends State<SettingsScreen>
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Privacy & Deletion',
-                        style: TextStyle(
-                            color: NotelColors.textPrimary,
-                            fontWeight: FontWeight.w500)),
-                    Text('GDPR / CCPA compliance data deletion options',
-                        style: TextStyle(
-                            color: NotelColors.textSecondary, fontSize: 12)),
+                    Text(
+                      'Privacy & Deletion',
+                      style: TextStyle(
+                        color: NotelColors.textPrimary,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    Text(
+                      'GDPR / CCPA compliance data deletion options',
+                      style: TextStyle(
+                        color: NotelColors.textSecondary,
+                        fontSize: 12,
+                      ),
+                    ),
                   ],
                 ),
               ),
-              Icon(Icons.keyboard_arrow_down,
-                  color: NotelColors.textSecondary),
+              Icon(Icons.keyboard_arrow_down, color: NotelColors.textSecondary),
             ],
           ),
         ),
@@ -3272,29 +3523,31 @@ class _SettingsScreenState extends State<SettingsScreen>
           ),
           const SizedBox(height: 16),
           Text(
-              'You have the right to request deletion of all your sync information, logs, files, and credentials from our cloud servers and database permanently.',
-              style:
-                  TextStyle(color: NotelColors.textSecondary, fontSize: 11)),
+            'You have the right to request deletion of all your sync information, logs, files, and credentials from our cloud servers and database permanently.',
+            style: TextStyle(color: NotelColors.textSecondary, fontSize: 11),
+          ),
           const SizedBox(height: 16),
           SizedBox(
             width: double.infinity,
             child: ElevatedButton(
               key: const ValueKey('delete_account_button'),
               style: ElevatedButton.styleFrom(
-                backgroundColor:
-                    NotelColors.error.withValues(alpha: 0.15),
+                backgroundColor: NotelColors.error.withValues(alpha: 0.15),
                 foregroundColor: NotelColors.error,
               ),
               onPressed: _showDeleteAccountDialog,
-              child: const Text('Permanently Delete Account & Data',
-                  style: TextStyle(fontWeight: FontWeight.bold)),
+              child: const Text(
+                'Permanently Delete Account & Data',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
             ),
           ),
           if (_deleteError != null) ...[
             const SizedBox(height: 8),
-            Text(_deleteError!,
-                style: TextStyle(
-                    color: NotelColors.error, fontSize: 12)),
+            Text(
+              _deleteError!,
+              style: TextStyle(color: NotelColors.error, fontSize: 12),
+            ),
           ],
         ],
       ]),
@@ -3309,10 +3562,13 @@ class _SettingsScreenState extends State<SettingsScreen>
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) => AlertDialog(
           backgroundColor: NotelColors.surface,
-          title: Text('Nickname',
-              style: TextStyle(
-                  color: NotelColors.textPrimary,
-                  fontWeight: FontWeight.bold)),
+          title: Text(
+            'Nickname',
+            style: TextStyle(
+              color: NotelColors.textPrimary,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -3330,9 +3586,10 @@ class _SettingsScreenState extends State<SettingsScreen>
                 ],
                 style: TextStyle(color: NotelColors.textPrimary),
                 decoration: InputDecoration(
-                    hintText: 'Enter nickname...',
-                    hintStyle: TextStyle(color: NotelColors.textSecondary),
-                    counterText: ''),
+                  hintText: 'Enter nickname...',
+                  hintStyle: TextStyle(color: NotelColors.textSecondary),
+                  counterText: '',
+                ),
               ),
               CapCounter(
                 controller: controller,
@@ -3342,37 +3599,46 @@ class _SettingsScreenState extends State<SettingsScreen>
               if (error != null)
                 Padding(
                   padding: const EdgeInsets.only(top: 4),
-                  child: Text(error!,
-                      style: TextStyle(
-                          color: NotelColors.error, fontSize: 11)),
+                  child: Text(
+                    error!,
+                    style: TextStyle(color: NotelColors.error, fontSize: 11),
+                  ),
                 ),
             ],
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(),
-              child: Text('Cancel',
-                  style: TextStyle(color: NotelColors.textPrimary)),
+              child: Text(
+                'Cancel',
+                style: TextStyle(color: NotelColors.textPrimary),
+              ),
             ),
             TextButton(
               key: const ValueKey('nickname_save'),
               onPressed: () async {
                 // Native validation (SettingsViewModel.kt:1509-1526).
-                final trimmed =
-                    controller.text.trim().replaceAll(RegExp(r'\s+'), ' ');
+                final trimmed = controller.text.trim().replaceAll(
+                  RegExp(r'\s+'),
+                  ' ',
+                );
                 if (trimmed.length < 2) {
-                  setLocal(() => error =
-                      'Nickname must be at least 2 characters');
+                  setLocal(
+                    () => error = 'Nickname must be at least 2 characters',
+                  );
                   return;
                 }
                 if (!RegExp(r'^[a-zA-Z ]+$').hasMatch(trimmed)) {
-                  setLocal(() => error =
-                      'Nickname can only contain letters and spaces');
+                  setLocal(
+                    () =>
+                        error = 'Nickname can only contain letters and spaces',
+                  );
                   return;
                 }
                 if (' '.allMatches(trimmed).length > 2) {
-                  setLocal(() => error =
-                      'Nickname can contain at most 2 spaces');
+                  setLocal(
+                    () => error = 'Nickname can contain at most 2 spaces',
+                  );
                   return;
                 }
                 final res = await _backend.updateNickname(trimmed);
@@ -3386,15 +3652,20 @@ class _SettingsScreenState extends State<SettingsScreen>
                   });
                   if (ctx.mounted) Navigator.of(ctx).pop();
                 } else {
-                  setLocal(() => error =
-                      res?['error']?.toString() ??
-                          'Could not save nickname. Try again.');
+                  setLocal(
+                    () => error =
+                        res?['error']?.toString() ??
+                        'Could not save nickname. Try again.',
+                  );
                 }
               },
-              child: Text('Save',
-                  style: TextStyle(
-                      color: NotelColors.textPrimary,
-                      fontWeight: FontWeight.bold)),
+              child: Text(
+                'Save',
+                style: TextStyle(
+                  color: NotelColors.textPrimary,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
             ),
           ],
         ),
@@ -3452,11 +3723,13 @@ class _SettingsScreenState extends State<SettingsScreen>
       // added success signal is this accessibility announcement —
       // no snackbar/toast; the closing picker + updated card are
       // the visual feedback.
-      unawaited(SemanticsService.sendAnnouncement(
-        View.of(context),
-        'Profile picture saved.',
-        TextDirection.ltr,
-      ));
+      unawaited(
+        SemanticsService.sendAnnouncement(
+          View.of(context),
+          'Profile picture saved.',
+          TextDirection.ltr,
+        ),
+      );
     }
     return ok;
   }
@@ -3479,69 +3752,85 @@ class _SettingsScreenState extends State<SettingsScreen>
     final d = _data;
     final heightIn = d.heightCm == null ? 0 : (d.heightCm! / 2.54).round();
     final ageC = TextEditingController(
-        text: (d.age != null && d.age! > 0) ? '${d.age}' : '');
+      text: (d.age != null && d.age! > 0) ? '${d.age}' : '',
+    );
     final genderC = TextEditingController(text: d.gender);
     final ftC = TextEditingController(
-        text: heightIn > 0 ? '${heightIn ~/ 12}' : '');
+      text: heightIn > 0 ? '${heightIn ~/ 12}' : '',
+    );
     final inC = TextEditingController(
-        text: heightIn > 0 ? '${heightIn % 12}' : '');
+      text: heightIn > 0 ? '${heightIn % 12}' : '',
+    );
     final weightC = TextEditingController(
-        text: d.weightKg != null
-            ? '${(d.weightKg! * 2.20462).round()}'
-            : '');
+      text: d.weightKg != null ? '${(d.weightKg! * 2.20462).round()}' : '',
+    );
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: NotelColors.surface,
-        title: Text('Edit Profile',
-            style: TextStyle(
-                color: NotelColors.textPrimary,
-                fontWeight: FontWeight.bold)),
+        title: Text(
+          'Edit Profile',
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               TextField(
-                  controller: ageC,
-                  keyboardType: TextInputType.number,
-                  style: TextStyle(color: NotelColors.textPrimary),
-                  decoration: const InputDecoration(labelText: 'Age')),
+                controller: ageC,
+                keyboardType: TextInputType.number,
+                style: TextStyle(color: NotelColors.textPrimary),
+                decoration: const InputDecoration(labelText: 'Age'),
+              ),
               TextField(
-                  controller: genderC,
-                  style: TextStyle(color: NotelColors.textPrimary),
-                  decoration: const InputDecoration(labelText: 'Gender')),
-              Row(children: [
-                Expanded(
+                controller: genderC,
+                style: TextStyle(color: NotelColors.textPrimary),
+                decoration: const InputDecoration(labelText: 'Gender'),
+              ),
+              Row(
+                children: [
+                  Expanded(
                     child: TextField(
-                        controller: ftC,
-                        keyboardType: TextInputType.number,
-                        style:
-                            TextStyle(color: NotelColors.textPrimary),
-                        decoration: const InputDecoration(
-                            labelText: 'Height (ft)'))),
-                const SizedBox(width: 8),
-                Expanded(
+                      controller: ftC,
+                      keyboardType: TextInputType.number,
+                      style: TextStyle(color: NotelColors.textPrimary),
+                      decoration: const InputDecoration(
+                        labelText: 'Height (ft)',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
                     child: TextField(
-                        controller: inC,
-                        keyboardType: TextInputType.number,
-                        style:
-                            TextStyle(color: NotelColors.textPrimary),
-                        decoration: const InputDecoration(
-                            labelText: 'Height (in)'))),
-              ]),
+                      controller: inC,
+                      keyboardType: TextInputType.number,
+                      style: TextStyle(color: NotelColors.textPrimary),
+                      decoration: const InputDecoration(
+                        labelText: 'Height (in)',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
               TextField(
-                  controller: weightC,
-                  keyboardType: TextInputType.number,
-                  style: TextStyle(color: NotelColors.textPrimary),
-                  decoration: const InputDecoration(labelText: 'Weight')),
+                controller: weightC,
+                keyboardType: TextInputType.number,
+                style: TextStyle(color: NotelColors.textPrimary),
+                decoration: const InputDecoration(labelText: 'Weight'),
+              ),
             ],
           ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
-            child: Text('Cancel',
-                style: TextStyle(color: NotelColors.textSecondary)),
+            child: Text(
+              'Cancel',
+              style: TextStyle(color: NotelColors.textSecondary),
+            ),
           ),
           TextButton(
             key: const ValueKey('profile_save'),
@@ -3602,8 +3891,10 @@ class _SettingsScreenState extends State<SettingsScreen>
               }
               if (ctx.mounted) Navigator.of(ctx).pop();
             },
-            child: const Text('Save',
-                style: TextStyle(color: NotelColors.primary)),
+            child: const Text(
+              'Save',
+              style: TextStyle(color: NotelColors.primary),
+            ),
           ),
         ],
       ),
@@ -3651,8 +3942,8 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// (escitalopram still `isPresent:true`, no desvenlafaxine row,
   /// minutes-old whole-list pushes carrying Sep 13 data).
   Future<void> _mutateMedications(
-      List<Map<String, dynamic>>? Function(MedicationDocument fresh)
-          splice) async {
+    List<Map<String, dynamic>>? Function(MedicationDocument fresh) splice,
+  ) async {
     _backend.invalidateSyncPull();
     final body = await _backend.fetchSyncPull();
     if (body == null) {
@@ -3694,16 +3985,18 @@ class _SettingsScreenState extends State<SettingsScreen>
         final entry = MedicationEntry.fromBlobRow(row);
         if (entry != null) afterEntries.add(entry);
       }
-      unawaited(emitMedicationChangeEvents(
-        _backend,
-        diffMedicationLists(
-          before: fresh.entries,
-          after: afterEntries,
-          source: 'settings',
-          now: DateTime.now(),
-          idGen: generateMedicationUuid,
+      unawaited(
+        emitMedicationChangeEvents(
+          _backend,
+          diffMedicationLists(
+            before: fresh.entries,
+            after: afterEntries,
+            source: 'settings',
+            now: DateTime.now(),
+            idGen: generateMedicationUuid,
+          ),
         ),
-      ));
+      );
     }
   }
 
@@ -3768,8 +4061,8 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// stamping this screen's stale load-time snapshot and pushing
   /// it wholesale over newer server state.
   Future<void> _archiveMedication(int rawIndex) async {
-    final rendered =
-        MedicationDocument.fromRawRows(_data.medications).entryAt(rawIndex);
+    final rendered = MedicationDocument.fromRawRows(_data.medications)
+        .entryAt(rawIndex);
     if (rendered == null) {
       _snack('Could not save. Check your connection and try again.');
       return;
@@ -3801,10 +4094,13 @@ class _SettingsScreenState extends State<SettingsScreen>
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) => AlertDialog(
           backgroundColor: NotelColors.surface,
-          title: Text('Add Medication',
-              style: TextStyle(
-                  color: NotelColors.textPrimary,
-                  fontWeight: FontWeight.bold)),
+          title: Text(
+            'Add Medication',
+            style: TextStyle(
+              color: NotelColors.textPrimary,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -3813,26 +4109,31 @@ class _SettingsScreenState extends State<SettingsScreen>
                   key: const ValueKey('medication_name_field'),
                   controller: nameC,
                   style: TextStyle(color: NotelColors.textPrimary),
-                  decoration:
-                      const InputDecoration(labelText: 'Medication Name'),
+                  decoration: const InputDecoration(
+                    labelText: 'Medication Name',
+                  ),
                 ),
                 TextField(
                   key: const ValueKey('medication_start_field'),
                   controller: startC,
                   style: TextStyle(color: NotelColors.textPrimary),
                   decoration: const InputDecoration(
-                      labelText: 'Started Date (e.g. Jun 2026)'),
+                    labelText: 'Started Date (e.g. Jun 2026)',
+                  ),
                 ),
                 Row(
                   children: [
                     Checkbox(
                       value: isPresent,
-                      onChanged: (v) =>
-                          setLocal(() => isPresent = v ?? true),
+                      onChanged: (v) => setLocal(() => isPresent = v ?? true),
                     ),
-                    Text('Still taking (Present)',
-                        style: TextStyle(
-                            color: NotelColors.textPrimary, fontSize: 14)),
+                    Text(
+                      'Still taking (Present)',
+                      style: TextStyle(
+                        color: NotelColors.textPrimary,
+                        fontSize: 14,
+                      ),
+                    ),
                   ],
                 ),
                 if (!isPresent)
@@ -3841,7 +4142,8 @@ class _SettingsScreenState extends State<SettingsScreen>
                     controller: endC,
                     style: TextStyle(color: NotelColors.textPrimary),
                     decoration: const InputDecoration(
-                        labelText: 'Ended Date (e.g. Jul 2026)'),
+                      labelText: 'Ended Date (e.g. Jul 2026)',
+                    ),
                   ),
               ],
             ),
@@ -3849,8 +4151,10 @@ class _SettingsScreenState extends State<SettingsScreen>
           actions: [
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(),
-              child: Text('Cancel',
-                  style: TextStyle(color: NotelColors.textSecondary)),
+              child: Text(
+                'Cancel',
+                style: TextStyle(color: NotelColors.textSecondary),
+              ),
             ),
             TextButton(
               key: const ValueKey('medication_add'),
@@ -3877,12 +4181,13 @@ class _SettingsScreenState extends State<SettingsScreen>
                 // load-time snapshot and pushing it wholesale
                 // would revert any server-side change made since
                 // the screen loaded.
-                await _mutateMedications(
-                    (fresh) => [...fresh.rawRows, med]);
+                await _mutateMedications((fresh) => [...fresh.rawRows, med]);
                 if (ctx.mounted) Navigator.of(ctx).pop();
               },
-              child: const Text('Add',
-                  style: TextStyle(color: NotelColors.primary)),
+              child: const Text(
+                'Add',
+                style: TextStyle(color: NotelColors.primary),
+              ),
             ),
           ],
         ),
@@ -3910,8 +4215,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   }
 
   Future<void> _removeCondition(String name) async {
-    await _saveConditions(
-        _conditionNames.where((n) => n != name).toList());
+    await _saveConditions(_conditionNames.where((n) => n != name).toList());
   }
 
   Future<void> _showAddConditionDialog() async {
@@ -3925,15 +4229,17 @@ class _SettingsScreenState extends State<SettingsScreen>
           final filtered = query.isEmpty
               ? commonConditions
               : commonConditions
-                  .where((c) =>
-                      c.toLowerCase().contains(query.toLowerCase()))
-                  .toList();
+                    .where((c) => c.toLowerCase().contains(query.toLowerCase()))
+                    .toList();
           return AlertDialog(
             backgroundColor: NotelColors.surface,
-            title: Text('Add Condition',
-                style: TextStyle(
-                    color: NotelColors.textPrimary,
-                    fontWeight: FontWeight.bold)),
+            title: Text(
+              'Add Condition',
+              style: TextStyle(
+                color: NotelColors.textPrimary,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
             content: SizedBox(
               width: double.maxFinite,
               height: 350,
@@ -3944,7 +4250,8 @@ class _SettingsScreenState extends State<SettingsScreen>
                     controller: searchC,
                     style: TextStyle(color: NotelColors.textPrimary),
                     decoration: const InputDecoration(
-                        labelText: 'Search Conditions'),
+                      labelText: 'Search Conditions',
+                    ),
                     onChanged: (v) => setLocal(() => query = v),
                   ),
                   const SizedBox(height: 8),
@@ -3956,18 +4263,24 @@ class _SettingsScreenState extends State<SettingsScreen>
                         final isAdded = added.contains(name);
                         return ListTile(
                           key: ValueKey('condition_option_$name'),
-                          title: Text(name,
-                              style: TextStyle(
-                                  color: NotelColors.textPrimary,
-                                  // R49 preservation: ListTile titles
-                                  // inherit theme titleMedium, which R49
-                                  // made bold; w500 preserves the
-                                  // pre-round weight of this picker.
-                                  fontWeight: FontWeight.w500,
-                                  fontSize: 13)),
+                          title: Text(
+                            name,
+                            style: TextStyle(
+                              color: NotelColors.textPrimary,
+                              // R49 preservation: ListTile titles
+                              // inherit theme titleMedium, which R49
+                              // made bold; w500 preserves the
+                              // pre-round weight of this picker.
+                              fontWeight: FontWeight.w500,
+                              fontSize: 13,
+                            ),
+                          ),
                           trailing: isAdded
-                              ? const Icon(Icons.check,
-                                  color: NotelColors.primary, size: 18)
+                              ? const Icon(
+                                  Icons.check,
+                                  color: NotelColors.primary,
+                                  size: 18,
+                                )
                               : null,
                           onTap: () async {
                             // Native toggles the condition in place and
@@ -3975,8 +4288,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                             if (isAdded) {
                               await _removeCondition(name);
                             } else {
-                              await _saveConditions(
-                                  [..._conditionNames, name]);
+                              await _saveConditions([..._conditionNames, name]);
                             }
                             setLocal(() {});
                           },
@@ -3991,8 +4303,10 @@ class _SettingsScreenState extends State<SettingsScreen>
               TextButton(
                 key: const ValueKey('condition_done'),
                 onPressed: () => Navigator.of(ctx).pop(),
-                child: const Text('Done',
-                    style: TextStyle(color: NotelColors.primary)),
+                child: const Text(
+                  'Done',
+                  style: TextStyle(color: NotelColors.primary),
+                ),
               ),
             ],
           );
@@ -4026,9 +4340,11 @@ class _SettingsScreenState extends State<SettingsScreen>
     if ((weightKg == null || weightKg <= 0) &&
         (heightCm == null || heightCm <= 0)) {
       final code = hc.lastReadErrorCode;
-      _snack(code != null
-          ? 'Could not read Health Connect data.'
-          : 'No weight or height found in Health Connect yet.');
+      _snack(
+        code != null
+            ? 'Could not read Health Connect data.'
+            : 'No weight or height found in Health Connect yet.',
+      );
       return;
     }
     final fields = <String, dynamic>{};
@@ -4046,8 +4362,12 @@ class _SettingsScreenState extends State<SettingsScreen>
     }
     final ok = await _pushProfile(fields);
     if (ok && mounted) {
-      setState(() => _data =
-          _data.copyWith(weightKg: newWeightKg, heightCm: newHeightCm));
+      setState(
+        () => _data = _data.copyWith(
+          weightKg: newWeightKg,
+          heightCm: newHeightCm,
+        ),
+      );
       _snack('Profile updated from Health Connect.');
     }
   }
@@ -4082,8 +4402,15 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// profile texts, which are the parts this screen owns.
   bool get _professionalGate {
     const keywords = [
-      'doctor', 'dr.', 'coach', 'physician', 'therapist', 'running',
-      'marathon', 'race', 'training',
+      'doctor',
+      'dr.',
+      'coach',
+      'physician',
+      'therapist',
+      'running',
+      'marathon',
+      'race',
+      'training',
     ];
     final ctx = _data.userContext.toLowerCase();
     final kb = _data.knowledgeBase.toLowerCase();
@@ -4157,8 +4484,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       picked = await _kPicker.pickDocument();
     } on KnowledgePickException catch (e) {
       if (!mounted) return;
-      setState(() => _kError =
-          e.message ?? "Couldn't open the file picker.");
+      setState(() => _kError = e.message ?? "Couldn't open the file picker.");
       return;
     } catch (_) {
       if (!mounted) return;
@@ -4229,13 +4555,15 @@ class _SettingsScreenState extends State<SettingsScreen>
     if (route.decision != LabsRouteDecision.fileAsDocument) {
       setState(() => _kProcessing = false);
       if (route.decision == LabsRouteDecision.routeToLabs) {
-        await runLabsRouting(context,
-            fileName: picked.name,
-            pdfBytes: route.pdfBytes!,
-            // F-C1-1: the S-04 ordinary-coach-eligibility callback —
-            // the one caller that owed it. An S-04 outcome files the
-            // picked document through this screen's own flow.
-            onOrdinaryCoachEligibility: fileAsDocument);
+        await runLabsRouting(
+          context,
+          fileName: picked.name,
+          pdfBytes: route.pdfBytes!,
+          // F-C1-1: the S-04 ordinary-coach-eligibility callback —
+          // the one caller that owed it. An S-04 outcome files the
+          // picked document through this screen's own flow.
+          onOrdinaryCoachEligibility: fileAsDocument,
+        );
       } else {
         await showLabsTextHeldOut(context);
       }
@@ -4257,10 +4585,13 @@ class _SettingsScreenState extends State<SettingsScreen>
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) => AlertDialog(
           backgroundColor: NotelColors.surface,
-          title: Text('Add Text Note',
-              style: TextStyle(
-                  color: NotelColors.textPrimary,
-                  fontWeight: FontWeight.bold)),
+          title: Text(
+            'Add Text Note',
+            style: TextStyle(
+              color: NotelColors.textPrimary,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -4276,7 +4607,9 @@ class _SettingsScreenState extends State<SettingsScreen>
                 ],
                 style: TextStyle(color: NotelColors.textPrimary),
                 decoration: const InputDecoration(
-                    labelText: 'Title (Optional)', counterText: ''),
+                  labelText: 'Title (Optional)',
+                  counterText: '',
+                ),
               ),
               CapCounter(
                 controller: titleC,
@@ -4298,28 +4631,30 @@ class _SettingsScreenState extends State<SettingsScreen>
                 ],
                 style: TextStyle(color: NotelColors.textPrimary),
                 decoration: const InputDecoration(
-                    labelText: 'Note content / Text message',
-                    counterText: ''),
+                  labelText: 'Note content / Text message',
+                  counterText: '',
+                ),
               ),
-              CapCounter(
-                controller: bodyC,
-                cap: TextCaps.noteBody,
-              ),
+              CapCounter(controller: bodyC, cap: TextCaps.noteBody),
             ],
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(),
-              child: Text('Cancel',
-                  style: TextStyle(color: NotelColors.textSecondary)),
+              child: Text(
+                'Cancel',
+                style: TextStyle(color: NotelColors.textSecondary),
+              ),
             ),
             TextButton(
               key: const ValueKey('note_process_button'),
               onPressed: bodyC.text.trim().isEmpty
                   ? null
                   : () => Navigator.of(ctx).pop(),
-              child: const Text('Process',
-                  style: TextStyle(color: NotelColors.primary)),
+              child: const Text(
+                'Process',
+                style: TextStyle(color: NotelColors.primary),
+              ),
             ),
           ],
         ),
@@ -4396,14 +4731,14 @@ class _SettingsScreenState extends State<SettingsScreen>
       if (!mounted) return;
       setState(() {
         if (state == KnowledgeExtractionState.failed) {
-          _kError =
-              'Gemini could not extract text from ${doc.name}.';
+          _kError = 'Gemini could not extract text from ${doc.name}.';
         }
       });
     } catch (_) {
       if (!mounted) return;
-      setState(() => _kError =
-          'Gemini could not extract text from ${doc.name}.');
+      setState(
+        () => _kError = 'Gemini could not extract text from ${doc.name}.',
+      );
     } finally {
       _kBusyDocs.remove(doc.id);
       if (mounted) setState(() {});
@@ -4416,25 +4751,35 @@ class _SettingsScreenState extends State<SettingsScreen>
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: NotelColors.surface,
-        title: Text('Trash File?',
-            style: TextStyle(
-                color: NotelColors.textPrimary,
-                fontWeight: FontWeight.bold)),
+        title: Text(
+          'Trash File?',
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
         content: Text(
-            "Are you sure you want to permanently delete '${doc.name}'?",
-            style: TextStyle(color: NotelColors.textSecondary)),
+          "Are you sure you want to permanently delete '${doc.name}'?",
+          style: TextStyle(color: NotelColors.textSecondary),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: Text('Cancel',
-                style: TextStyle(color: NotelColors.textSecondary)),
+            child: Text(
+              'Cancel',
+              style: TextStyle(color: NotelColors.textSecondary),
+            ),
           ),
           TextButton(
             key: ValueKey('confirm_delete_doc_${doc.id}'),
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: Text('Delete',
-                style: TextStyle(
-                    color: NotelColors.error, fontWeight: FontWeight.bold)),
+            child: Text(
+              'Delete',
+              style: TextStyle(
+                color: NotelColors.error,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
           ),
         ],
       ),
@@ -4447,12 +4792,10 @@ class _SettingsScreenState extends State<SettingsScreen>
       setState(() => _kError = null);
     } on KnowledgeSyncException {
       if (!mounted) return;
-      setState(
-          () => _kError = 'Could not delete ${doc.name}.');
+      setState(() => _kError = 'Could not delete ${doc.name}.');
     } catch (_) {
       if (!mounted) return;
-      setState(
-          () => _kError = 'Could not delete ${doc.name}.');
+      setState(() => _kError = 'Could not delete ${doc.name}.');
     }
   }
 
@@ -4463,25 +4806,35 @@ class _SettingsScreenState extends State<SettingsScreen>
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: NotelColors.surface,
-        title: Text('Clear All Files?',
-            style: TextStyle(
-                color: NotelColors.textPrimary,
-                fontWeight: FontWeight.bold)),
+        title: Text(
+          'Clear All Files?',
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
         content: Text(
-            'This will permanently delete all ${docs.length} uploaded files. This cannot be undone.',
-            style: TextStyle(color: NotelColors.textSecondary)),
+          'This will permanently delete all ${docs.length} uploaded files. This cannot be undone.',
+          style: TextStyle(color: NotelColors.textSecondary),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: Text('Cancel',
-                style: TextStyle(color: NotelColors.textSecondary)),
+            child: Text(
+              'Cancel',
+              style: TextStyle(color: NotelColors.textSecondary),
+            ),
           ),
           TextButton(
             key: const ValueKey('confirm_clear_all_docs'),
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: Text('Delete All',
-                style: TextStyle(
-                    color: NotelColors.error, fontWeight: FontWeight.bold)),
+            child: Text(
+              'Delete All',
+              style: TextStyle(
+                color: NotelColors.error,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
           ),
         ],
       ),
@@ -4511,8 +4864,8 @@ class _SettingsScreenState extends State<SettingsScreen>
   Future<void> _openDocument(KnowledgeDocumentMeta doc) async {
     // One preview fetch/decode for this dialog. Editing or retrying
     // extraction rebuilds the panel, not the original file request.
-    final previewBytes = doc.mimeType == 'text/plain' ||
-            doc.mimeType.startsWith('image/')
+    final previewBytes =
+        doc.mimeType == 'text/plain' || doc.mimeType.startsWith('image/')
         ? _backend.fetchDocumentData(doc.id).then((raw) {
             if (raw == null) return null;
             try {
@@ -4535,17 +4888,21 @@ class _SettingsScreenState extends State<SettingsScreen>
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(doc.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                        color: NotelColors.textPrimary,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 15)),
+                Text(
+                  doc.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: NotelColors.textPrimary,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 15,
+                  ),
+                ),
                 if (state == KnowledgeExtractionState.ready)
-                  Text('AI read · tap below to view or edit',
-                      style: TextStyle(
-                          color: NotelColors.success, fontSize: 10)),
+                  Text(
+                    'AI read · tap below to view or edit',
+                    style: TextStyle(color: NotelColors.success, fontSize: 10),
+                  ),
               ],
             ),
             content: SingleChildScrollView(
@@ -4571,11 +4928,14 @@ class _SettingsScreenState extends State<SettingsScreen>
                         } else {
                           shown = '';
                         }
-                        return Text(shown,
-                            style: TextStyle(
-                                color: NotelColors.textSecondary,
-                                fontSize: 13,
-                                height: 1.5));
+                        return Text(
+                          shown,
+                          style: TextStyle(
+                            color: NotelColors.textSecondary,
+                            fontSize: 13,
+                            height: 1.5,
+                          ),
+                        );
                       },
                     )
                   else if (doc.mimeType.startsWith('image/'))
@@ -4584,40 +4944,51 @@ class _SettingsScreenState extends State<SettingsScreen>
                       builder: (ctx2, snap) {
                         final raw = snap.data;
                         if (raw == null) {
-                          return Text('Preview not available for this file type.',
-                              style: TextStyle(
-                                  color: NotelColors.textSecondary));
+                          return Text(
+                            'Preview not available for this file type.',
+                            style: TextStyle(color: NotelColors.textSecondary),
+                          );
                         }
                         try {
-                          return Image.memory(raw,
-                              fit: BoxFit.contain);
+                          return Image.memory(raw, fit: BoxFit.contain);
                         } catch (_) {
-                          return Text('Preview not available for this file type.',
-                              style: TextStyle(
-                                  color: NotelColors.textSecondary));
+                          return Text(
+                            'Preview not available for this file type.',
+                            style: TextStyle(color: NotelColors.textSecondary),
+                          );
                         }
                       },
                     )
                   else ...[
-                    Text('Preview not available for this file type.',
-                        style:
-                            TextStyle(color: NotelColors.textSecondary)),
-                    Text('Type: ${doc.mimeType}',
-                        style: TextStyle(
-                            color: NotelColors.textSecondary,
-                            fontSize: 12)),
+                    Text(
+                      'Preview not available for this file type.',
+                      style: TextStyle(color: NotelColors.textSecondary),
+                    ),
+                    Text(
+                      'Type: ${doc.mimeType}',
+                      style: TextStyle(
+                        color: NotelColors.textSecondary,
+                        fontSize: 12,
+                      ),
+                    ),
                   ],
                   const SizedBox(height: 16),
                   Row(
                     children: [
-                      Icon(Icons.auto_awesome,
-                          color: NotelColors.primary, size: 18),
+                      Icon(
+                        Icons.auto_awesome,
+                        color: NotelColors.primary,
+                        size: 18,
+                      ),
                       SizedBox(width: 8),
-                      Text('AI Extracted Content',
-                          style: TextStyle(
-                              color: NotelColors.textPrimary,
-                              fontWeight: FontWeight.w600,
-                              fontSize: 14)),
+                      Text(
+                        'AI Extracted Content',
+                        style: TextStyle(
+                          color: NotelColors.textPrimary,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 14,
+                        ),
+                      ),
                     ],
                   ),
                   const SizedBox(height: 4),
@@ -4633,10 +5004,11 @@ class _SettingsScreenState extends State<SettingsScreen>
                         'Processing… check back shortly',
                     },
                     style: TextStyle(
-                        color: state == KnowledgeExtractionState.ready
-                            ? NotelColors.success
-                            : NotelColors.textSecondary,
-                        fontSize: 11),
+                      color: state == KnowledgeExtractionState.ready
+                          ? NotelColors.success
+                          : NotelColors.textSecondary,
+                      fontSize: 11,
+                    ),
                   ),
                   const SizedBox(height: 8),
                   if (state == KnowledgeExtractionState.pending) ...[
@@ -4646,24 +5018,30 @@ class _SettingsScreenState extends State<SettingsScreen>
                           width: 20,
                           height: 20,
                           child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: NotelColors.primary),
+                            strokeWidth: 2,
+                            color: NotelColors.primary,
+                          ),
                         ),
                         SizedBox(width: 12),
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text('Gemini is reading this file…',
-                                  style: TextStyle(
-                                      color: NotelColors.textPrimary,
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w500)),
                               Text(
-                                  'This happens once. Pull down to refresh after a moment.',
-                                  style: TextStyle(
-                                      color: NotelColors.textSecondary,
-                                      fontSize: 11)),
+                                'Gemini is reading this file…',
+                                style: TextStyle(
+                                  color: NotelColors.textPrimary,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                              Text(
+                                'This happens once. Pull down to refresh after a moment.',
+                                style: TextStyle(
+                                  color: NotelColors.textSecondary,
+                                  fontSize: 11,
+                                ),
+                              ),
                             ],
                           ),
                         ),
@@ -4676,14 +5054,19 @@ class _SettingsScreenState extends State<SettingsScreen>
                         await _retryExtraction(doc);
                         if (ctx.mounted) setLocal(() {});
                       },
-                      child: const Text('Extract now',
-                          style: TextStyle(color: NotelColors.primary)),
+                      child: const Text(
+                        'Extract now',
+                        style: TextStyle(color: NotelColors.primary),
+                      ),
                     ),
                   ] else if (state == KnowledgeExtractionState.failed) ...[
                     Text(
-                        'Gemini could not complete extraction for this file. Try again.',
-                        style:
-                            TextStyle(color: NotelColors.textSecondary, fontSize: 13)),
+                      'Gemini could not complete extraction for this file. Try again.',
+                      style: TextStyle(
+                        color: NotelColors.textSecondary,
+                        fontSize: 13,
+                      ),
+                    ),
                     const SizedBox(height: 8),
                     TextButton(
                       key: ValueKey('doc_retry_extract_${doc.id}'),
@@ -4691,16 +5074,21 @@ class _SettingsScreenState extends State<SettingsScreen>
                         await _retryExtraction(doc);
                         if (ctx.mounted) setLocal(() {});
                       },
-                      child: const Text('Retry extraction',
-                          style: TextStyle(color: NotelColors.primary)),
+                      child: const Text(
+                        'Retry extraction',
+                        style: TextStyle(color: NotelColors.primary),
+                      ),
                     ),
                   ] else if (state == KnowledgeExtractionState.empty) ...[
                     // Juno-ruled EMPTY copy, verbatim, with NO
                     // error-code suffix. Manually retryable.
                     Text(
-                        'Gemini read this file and found no readable text in it.',
-                        style:
-                            TextStyle(color: NotelColors.textSecondary, fontSize: 13)),
+                      'Gemini read this file and found no readable text in it.',
+                      style: TextStyle(
+                        color: NotelColors.textSecondary,
+                        fontSize: 13,
+                      ),
+                    ),
                     const SizedBox(height: 8),
                     TextButton(
                       key: ValueKey('doc_retry_extract_${doc.id}'),
@@ -4708,16 +5096,21 @@ class _SettingsScreenState extends State<SettingsScreen>
                         await _retryExtraction(doc);
                         if (ctx.mounted) setLocal(() {});
                       },
-                      child: const Text('Retry extraction',
-                          style: TextStyle(color: NotelColors.primary)),
+                      child: const Text(
+                        'Retry extraction',
+                        style: TextStyle(color: NotelColors.primary),
+                      ),
                     ),
                   ] else ...[
-                    Text(text ?? '',
-                        key: ValueKey('doc_extracted_text_${doc.id}'),
-                        style: TextStyle(
-                            color: NotelColors.textPrimary,
-                            fontSize: 13,
-                            height: 1.4)),
+                    Text(
+                      text ?? '',
+                      key: ValueKey('doc_extracted_text_${doc.id}'),
+                      style: TextStyle(
+                        color: NotelColors.textPrimary,
+                        fontSize: 13,
+                        height: 1.4,
+                      ),
+                    ),
                   ],
                 ],
               ),
@@ -4727,39 +5120,42 @@ class _SettingsScreenState extends State<SettingsScreen>
                 TextButton(
                   key: ValueKey('doc_edit_extract_${doc.id}'),
                   onPressed: () async {
-                    final editC =
-                        TextEditingController(text: text ?? '');
+                    final editC = TextEditingController(text: text ?? '');
                     final saved = await showDialog<bool>(
                       context: ctx,
                       builder: (ectx) => AlertDialog(
                         backgroundColor: NotelColors.surface,
-                        title: Text('Edit extracted text',
-                            style: TextStyle(
-                                color: NotelColors.textPrimary,
-                                fontWeight: FontWeight.bold)),
+                        title: Text(
+                          'Edit extracted text',
+                          style: TextStyle(
+                            color: NotelColors.textPrimary,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
                         content: TextField(
                           key: ValueKey('doc_edit_field_${doc.id}'),
                           controller: editC,
                           minLines: 4,
                           maxLines: 10,
-                          style: TextStyle(
-                              color: NotelColors.textPrimary),
+                          style: TextStyle(color: NotelColors.textPrimary),
                         ),
                         actions: [
                           TextButton(
-                            onPressed: () =>
-                                Navigator.of(ectx).pop(false),
-                            child: Text('Cancel',
-                                style: TextStyle(
-                                    color: NotelColors.textSecondary)),
+                            onPressed: () => Navigator.of(ectx).pop(false),
+                            child: Text(
+                              'Cancel',
+                              style: TextStyle(
+                                color: NotelColors.textSecondary,
+                              ),
+                            ),
                           ),
                           TextButton(
                             key: ValueKey('doc_edit_save_${doc.id}'),
-                            onPressed: () =>
-                                Navigator.of(ectx).pop(true),
-                            child: const Text('Save',
-                                style: TextStyle(
-                                    color: NotelColors.primary)),
+                            onPressed: () => Navigator.of(ectx).pop(true),
+                            child: const Text(
+                              'Save',
+                              style: TextStyle(color: NotelColors.primary),
+                            ),
                           ),
                         ],
                       ),
@@ -4772,13 +5168,17 @@ class _SettingsScreenState extends State<SettingsScreen>
                     // Controller intentionally not disposed (exit
                     // animation rebuilds the field — see above).
                   },
-                  child: const Text('Edit',
-                      style: TextStyle(color: NotelColors.primary)),
+                  child: const Text(
+                    'Edit',
+                    style: TextStyle(color: NotelColors.primary),
+                  ),
                 ),
               TextButton(
                 onPressed: () => Navigator.of(ctx).pop(),
-                child: Text('Close',
-                    style: TextStyle(color: NotelColors.textSecondary)),
+                child: Text(
+                  'Close',
+                  style: TextStyle(color: NotelColors.textSecondary),
+                ),
               ),
             ],
           );
@@ -4793,10 +5193,13 @@ class _SettingsScreenState extends State<SettingsScreen>
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: NotelColors.surface,
-        title: Text('New Clinical Protocol',
-            style: TextStyle(
-                color: NotelColors.textPrimary,
-                fontWeight: FontWeight.bold)),
+        title: Text(
+          'New Clinical Protocol',
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -4810,24 +5213,24 @@ class _SettingsScreenState extends State<SettingsScreen>
               // entry can never legitimately exceed the field cap.
               maxLength: TextCaps.professionalUpdates,
               inputFormatters: [
-                LengthLimitingTextInputFormatter(
-                    TextCaps.professionalUpdates),
+                LengthLimitingTextInputFormatter(TextCaps.professionalUpdates),
               ],
               style: TextStyle(color: NotelColors.textPrimary),
               decoration: const InputDecoration(
-                  labelText: 'What did they say?', counterText: ''),
+                labelText: 'What did they say?',
+                counterText: '',
+              ),
             ),
-            CapCounter(
-              controller: noteC,
-              cap: TextCaps.professionalUpdates,
-            ),
+            CapCounter(controller: noteC, cap: TextCaps.professionalUpdates),
           ],
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
-            child: Text('Cancel',
-                style: TextStyle(color: NotelColors.textSecondary)),
+            child: Text(
+              'Cancel',
+              style: TextStyle(color: NotelColors.textSecondary),
+            ),
           ),
           TextButton(
             key: const ValueKey('protocol_save'),
@@ -4837,8 +5240,18 @@ class _SettingsScreenState extends State<SettingsScreen>
               // Native addProfessionalUpdate (:779-788): prepend
               // "From the <Type> (<MMM dd, yyyy>): <note>".
               const months = [
-                'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-                'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+                'Jan',
+                'Feb',
+                'Mar',
+                'Apr',
+                'May',
+                'Jun',
+                'Jul',
+                'Aug',
+                'Sep',
+                'Oct',
+                'Nov',
+                'Dec',
               ];
               final now = DateTime.now();
               final dateStr =
@@ -4851,8 +5264,10 @@ class _SettingsScreenState extends State<SettingsScreen>
               await _saveProfessionalUpdates([entry, ...current]);
               if (ctx.mounted) Navigator.of(ctx).pop();
             },
-            child: const Text('Save Update',
-                style: TextStyle(color: NotelColors.primary)),
+            child: const Text(
+              'Save Update',
+              style: TextStyle(color: NotelColors.primary),
+            ),
           ),
         ],
       ),
@@ -4876,10 +5291,13 @@ class _SettingsScreenState extends State<SettingsScreen>
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: NotelColors.surface,
-        title: Text(title,
-            style: TextStyle(
-                color: NotelColors.textPrimary,
-                fontWeight: FontWeight.bold)),
+        title: Text(
+          title,
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -4893,8 +5311,9 @@ class _SettingsScreenState extends State<SettingsScreen>
                 if (cap != null) LengthLimitingTextInputFormatter(cap),
               ],
               style: TextStyle(color: NotelColors.textPrimary),
-              decoration:
-                  cap == null ? null : const InputDecoration(counterText: ''),
+              decoration: cap == null
+                  ? null
+                  : const InputDecoration(counterText: ''),
             ),
             if (cap != null) CapCounter(controller: c, cap: cap),
           ],
@@ -4902,8 +5321,10 @@ class _SettingsScreenState extends State<SettingsScreen>
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
-            child: Text('Cancel',
-                style: TextStyle(color: NotelColors.textSecondary)),
+            child: Text(
+              'Cancel',
+              style: TextStyle(color: NotelColors.textSecondary),
+            ),
           ),
           TextButton(
             key: ValueKey(saveKey),
@@ -4913,8 +5334,10 @@ class _SettingsScreenState extends State<SettingsScreen>
               onSave(text);
               if (ctx.mounted) Navigator.of(ctx).pop();
             },
-            child: const Text('Save',
-                style: TextStyle(color: NotelColors.primary)),
+            child: const Text(
+              'Save',
+              style: TextStyle(color: NotelColors.primary),
+            ),
           ),
         ],
       ),
@@ -4935,9 +5358,12 @@ class _SettingsScreenState extends State<SettingsScreen>
           (v) async {
             setState(() => _showNavLabels = v);
             await _store.setShowNavLabels(v);
-            Analytics.capture(AnalyticsEvent.settingsChanged, properties: {
-              'setting_key': AnalyticsSettingKey.navLabels.wireName,
-            });
+            Analytics.capture(
+              AnalyticsEvent.settingsChanged,
+              properties: {
+                'setting_key': AnalyticsSettingKey.navLabels.wireName,
+              },
+            );
           },
           key: const ValueKey('nav_labels_toggle'),
         ),
@@ -4960,31 +5386,30 @@ class _SettingsScreenState extends State<SettingsScreen>
         // ruling (the full 'Liquid Glass' name is carried by
         // the subtitle): the long forms exceeded the ~14-char
         // single-line segment budget at 360dp.
-        Text('Navigation Bar Style',
-            style: TextStyle(
-                color: NotelColors.textPrimary,
-                fontWeight: FontWeight.w600,
-                fontSize: 14)),
+        Text(
+          'Navigation Bar Style',
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.w600,
+            fontSize: 14,
+          ),
+        ),
         const SizedBox(height: 2),
         Text(
-            'Bottom navigation bar only. Solid is the default. '
-            'The glass options are Liquid Glass, in dark and light.',
-            style:
-                TextStyle(color: NotelColors.textSecondary, fontSize: 11)),
+          'Bottom navigation bar only. Solid is the default. '
+          'The glass options are Liquid Glass, in dark and light.',
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 11),
+        ),
         const SizedBox(height: 10),
         Row(
           children: [
             for (final (style, label, keyName) in const [
               (NavBarStyle.solid, 'Solid', 'nav_style_solid'),
-              (
-                NavBarStyle.liquidGlass,
-                'Dark Glass',
-                'nav_style_liquid_glass'
-              ),
+              (NavBarStyle.liquidGlass, 'Dark Glass', 'nav_style_liquid_glass'),
               (
                 NavBarStyle.liquidGlassLight,
                 'Light Glass',
-                'nav_style_liquid_glass_light'
+                'nav_style_liquid_glass_light',
               ),
             ])
               Expanded(
@@ -5004,11 +5429,13 @@ class _SettingsScreenState extends State<SettingsScreen>
                     onPressed: () async {
                       setState(() => _navBarStyle = style);
                       await _store.setNavBarStyle(style);
-                      Analytics.capture(AnalyticsEvent.settingsChanged,
-                          properties: {
-                            'setting_key':
-                                AnalyticsSettingKey.navBarStyle.wireName,
-                          });
+                      Analytics.capture(
+                        AnalyticsEvent.settingsChanged,
+                        properties: {
+                          'setting_key':
+                              AnalyticsSettingKey.navBarStyle.wireName,
+                        },
+                      );
                     },
                     child: Text(
                       label,
@@ -5032,11 +5459,14 @@ class _SettingsScreenState extends State<SettingsScreen>
       ]),
       const SizedBox(height: 12),
       _card([
-        Text('Appearance',
-            style: TextStyle(
-                color: NotelColors.textPrimary,
-                fontWeight: FontWeight.w600,
-                fontSize: 14)),
+        Text(
+          'Appearance',
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.w600,
+            fontSize: 14,
+          ),
+        ),
         const SizedBox(height: 10),
         // Theme-mode package (Nov 27, 2026): the picker is LIVE.
         // Juno's Nov 27 ruling supersedes her Oct 2026 disabling
@@ -5079,18 +5509,22 @@ class _SettingsScreenState extends State<SettingsScreen>
                       // §3.2): the Appearance picker's theme
                       // selection — the setting_key label only; the
                       // selected mode value is never sent.
-                      Analytics.capture(AnalyticsEvent.settingsChanged,
-                          properties: {
-                            'setting_key':
-                                AnalyticsSettingKey.themeMode.wireName,
-                          });
+                      Analytics.capture(
+                        AnalyticsEvent.settingsChanged,
+                        properties: {
+                          'setting_key': AnalyticsSettingKey.themeMode.wireName,
+                        },
+                      );
                     },
-                    child: Text(label,
-                        style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: mode == _themeMode
-                                ? FontWeight.bold
-                                : FontWeight.w500)),
+                    child: Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: mode == _themeMode
+                            ? FontWeight.bold
+                            : FontWeight.w500,
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -5100,9 +5534,9 @@ class _SettingsScreenState extends State<SettingsScreen>
         // Juno ruling (Nov 27, 2026, verbatim copy) — replaces the
         // Oct 2026 disabled caption in the same slot and style.
         Text(
-            'Light is always light, Dark is always dark, and System follows your device setting.',
-            style:
-                TextStyle(color: NotelColors.textSecondary, fontSize: 11)),
+          'Light is always light, Dark is always dark, and System follows your device setting.',
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 11),
+        ),
       ]),
       const SizedBox(height: 24),
       _sectionLabel('HAPTICS'),
@@ -5136,254 +5570,604 @@ class _SettingsScreenState extends State<SettingsScreen>
     ];
   }
 
-  /// Chunk 5 — the iOS Connected Apps card (Juno §2): the row
-  /// title "Apple Health" plus the state's status line, and
-  /// nothing else — no per-type/missing-types line (HealthKit
-  /// exposes no grant set to name one from) and no
-  /// background-access row (iOS v1 ships foreground reads only).
-  /// Tapping in States 1–3 opens the Connections screen, whose
-  /// detail sheet carries the full Juno §1 strings; State 4 is
-  /// not tappable. While the first probe is in flight the card
-  /// shows the title alone — Juno's file carries no iOS loading
-  /// string, and none is invented.
-  Widget _iosHealthCard() {
-    final state = _iosSnapshot?.state;
-    final card = _card([
-      Text(IosHealthCopy.rowName,
-          style: TextStyle(
-              color: NotelColors.textPrimary, fontWeight: FontWeight.w500)),
-      if (state != null)
-        Text(IosHealthCopy.statusLine(state),
-            style: TextStyle(
-                color: state == IosHealthAvailabilityState.connected
-                    ? NotelColors.success
-                    : NotelColors.textSecondary,
-                fontSize: 12)),
-    ]);
-    if (state == null ||
-        state == IosHealthAvailabilityState.unavailable) {
-      return card;
-    }
-    return GestureDetector(
-      key: const ValueKey('open_connections'),
-      behavior: HitTestBehavior.opaque,
-      onTap: _openConnections,
-      child: card,
+  // ── CONNECTED APPS (tiles, Dec 26, 2026) ─────────────────────────
+  //
+  // Founder direction: "change it to tiles and icons", and the
+  // onboarding health sources had to show up here too — the page knew
+  // only about Health Connect, so a tracker someone picked during
+  // onboarding was invisible in Settings.
+  //
+  // Presentation only. Each tile's status is a short state label; the
+  // ruling-governed copy, the buttons and their widget keys all still
+  // render, verbatim, inside the tile's detail sheet.
+
+  /// Opens a tile's detail sheet: the same card body the page used to
+  /// render inline.
+  /// Bumped on every [setState] so an open detail sheet — built in
+  /// its own route, so the parent's rebuild never reaches it — follows
+  /// the state it is showing. Without it, disconnecting from inside a
+  /// sheet left the sheet showing the old row.
+  final ValueNotifier<int> _detailRefresh = ValueNotifier<int>(0);
+
+  Future<void> _openConnectedDetail(List<Widget> Function() children) {
+    return showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: NotelColors.surface,
+      isScrollControlled: true,
+      useSafeArea: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (_) => ValueListenableBuilder<int>(
+        valueListenable: _detailRefresh,
+        builder: (_, _, _) => SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 18),
+                    decoration: BoxDecoration(
+                      color: NotelColors.surfaceHigh,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                ...children(),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 
-  // ── CONNECTED APPS (native :2240-2710) ───────────────────────────
+  /// The Health Connect / Apple Health tile's short state.
+  ({String status, ConnectedTileState state, bool busy}) _hcTileState() {
+    if (_hc.isIOS) {
+      final state = _iosSnapshot?.state;
+      if (state == null) {
+        return (
+          status: 'Checking…',
+          state: ConnectedTileState.neutral,
+          busy: false,
+        );
+      }
+      return (
+        status: IosHealthCopy.statusLine(state),
+        state: state == IosHealthAvailabilityState.connected
+            ? ConnectedTileState.good
+            : ConnectedTileState.neutral,
+        busy: false,
+      );
+    }
+    final snapshot = _hcSnapshot;
+    final postGrant = HealthHistorySync.instance.postGrantStatus;
+    if (postGrant.phase == PostGrantCapturePhase.running) {
+      return (
+        status: 'Reading your data now',
+        state: ConnectedTileState.neutral,
+        busy: false,
+      );
+    }
+    if (snapshot == null) {
+      return (
+        // No spinner on the tile: a tile that animates forever while
+        // a probe is pending never lets a pumpAndSettle finish, and
+        // the state is already named in words.
+        status: 'Checking status…',
+        state: ConnectedTileState.neutral,
+        busy: false,
+      );
+    }
+    if (snapshot.staleWedged) {
+      // Worded apart from the sheet's own 'Connection problem' line.
+      return (
+        status: 'Needs attention',
+        state: ConnectedTileState.bad,
+        busy: false,
+      );
+    }
+    if (snapshot.status == HealthConnectStatus.unavailable) {
+      return (
+        status: 'Not available here',
+        state: ConnectedTileState.neutral,
+        busy: false,
+      );
+    }
+    if (snapshot.status == HealthConnectStatus.connected) {
+      return (status: 'Active', state: ConnectedTileState.good, busy: false);
+    }
+    if (snapshot.status == HealthConnectStatus.partiallyConnected) {
+      // Worded apart from the sheet's own 'Partially connected'
+      // line: the tile is a summary, the ruling copy stays inside.
+      return (
+        status: 'Some data shared',
+        state: ConnectedTileState.warn,
+        busy: false,
+      );
+    }
+    if (snapshot.status == null) {
+      return (
+        status: 'Status check failed',
+        state: ConnectedTileState.bad,
+        busy: false,
+      );
+    }
+    return (status: 'Connect', state: ConnectedTileState.neutral, busy: false);
+  }
+
+  /// A health source other than the phone hub. Tabs reads every one of
+  /// them THROUGH the hub, so the tile never claims a per-vendor
+  /// connection — it says whether the hub is carrying data and opens
+  /// the same setup guide onboarding shows.
+  Widget _healthSourceTile(HealthPickerSource source) {
+    final hubReady = _hc.isIOS
+        ? _iosSnapshot?.state == IosHealthAvailabilityState.connected
+        : _hcSnapshot?.status == HealthConnectStatus.connected ||
+              _hcSnapshot?.status == HealthConnectStatus.partiallyConnected;
+    return ConnectedAppTile(
+      key: ValueKey('connected_source_${source.name}'),
+      icon: healthSourceIcon(source, isIOS: _hc.isIOS),
+      name: healthSourceName(source),
+      status: hubReady ? 'Sharing through the hub' : 'Set up',
+      state: hubReady ? ConnectedTileState.good : ConnectedTileState.neutral,
+      onTap: () => showHealthSourceGuide(
+        context,
+        source,
+        isIOS: _hc.isIOS,
+        canRequest:
+            !_hc.isIOS &&
+            _hcSnapshot?.status != HealthConnectStatus.unavailable,
+        isConnected: hubReady,
+        unavailable: _hcSnapshot?.status == HealthConnectStatus.unavailable,
+        onContinue: _openConnections,
+      ),
+    );
+  }
 
   List<Widget> _connectedAppsPage() {
-    // Phase 2 PR-2 — Juno's ruling governs this card. State
-    // precedence, evaluated in this order off the ONE snapshot:
-    // Loading (no snapshot yet) → Stale (staleWedged) →
-    // Unavailable (status answered unavailable) → Unknown (status
-    // null: the not-connected fallback card PLUS the plain
-    // failure line in the supplementary slot) → the existing
-    // connected / partially-connected / not-connected branches,
-    // whose copy is byte-untouched.
-    //
-    // Sync-settings package (Nov 23, 2026) — Juno Part 2 states
-    // layer on top, from the shared post-grant capture status:
-    // a RUNNING post-grant capture takes the card over entirely
-    // (Item 1: the working line replaces any stale state for
-    // the duration of the read); a SETTLED outcome rewrites the
-    // connected/partial branches' body lines (Items 2–4, each
-    // shown only under its binding condition — the outcome was
-    // derived from that run's own read evidence, never from
-    // the grant alone).
+    final hcTile = _hcTileState();
+    final bgState = _bgScoreAccess;
+    return [
+      _sectionLabel('HEALTH SOURCES'),
+      const SizedBox(height: 4),
+      ConnectedAppGrid(
+        tiles: [
+          ConnectedAppTile(
+            key: const ValueKey('connected_tile_health_connect'),
+            icon: healthSourceIcon(HealthPickerSource.phone, isIOS: _hc.isIOS),
+            name: _hc.isIOS ? IosHealthCopy.rowName : 'Health Connect',
+            status: hcTile.status,
+            state: hcTile.state,
+            busy: hcTile.busy,
+            onTap: _hc.isIOS
+                ? _openConnections
+                : () => _openConnectedDetail(_hcDetailChildren),
+          ),
+          _healthSourceTile(HealthPickerSource.googleHealth),
+          _healthSourceTile(HealthPickerSource.oura),
+          _healthSourceTile(HealthPickerSource.garmin),
+          _healthSourceTile(HealthPickerSource.galaxy),
+          _healthSourceTile(HealthPickerSource.withings),
+        ],
+      ),
+      if (!_hc.isIOS) ...[
+        const SizedBox(height: 24),
+        _sectionLabel('DAILY SCORE'),
+        const SizedBox(height: 4),
+        ConnectedAppWideTile(
+          key: const ValueKey('connected_tile_background_sync'),
+          icon: ConnectedAppIcon(
+            child: Icon(
+              Icons.sync,
+              size: 22,
+              color: bgState == true
+                  ? NotelColors.success
+                  : NotelColors.warning,
+            ),
+          ),
+          name: 'Background Health Sync',
+          status: bgState == true
+              ? 'On — Tabs can work overnight'
+              : bgState == false
+              ? 'Off — scores may be late'
+              : 'Checking access…',
+          state: bgState == true
+              ? ConnectedTileState.good
+              : bgState == false
+              ? ConnectedTileState.warn
+              : ConnectedTileState.neutral,
+          onTap: () => _openConnectedDetail(_bgSyncDetailChildren),
+        ),
+      ],
+      const SizedBox(height: 24),
+      _sectionLabel('AI APPS'),
+      const SizedBox(height: 4),
+      ConnectedAppWideTile(
+        key: const ValueKey('connected_tile_ai'),
+        icon: const AiAppsStack(),
+        name: ConnectAiCopy.title,
+        status: 'ChatGPT, Claude, Muse and other AI apps',
+        onTap: () => _openConnectedDetail(_aiAppsDetailChildren),
+      ),
+      const SizedBox(height: 24),
+      _sectionLabel('ACCOUNTS'),
+      const SizedBox(height: 4),
+      ConnectedAppGrid(
+        tiles: [
+          ConnectedAppTile(
+            key: const ValueKey('connected_tile_google'),
+            icon: ConnectedAppIcon(
+              background: Colors.white,
+              child: Image.asset(
+                'assets/images/ic_google_logo.png',
+                width: 22,
+                height: 22,
+              ),
+            ),
+            name: 'Google Account',
+            status: _gAccountConnected ? _gAccountEmail : 'Link account',
+            state: _gAccountConnected
+                ? ConnectedTileState.good
+                : ConnectedTileState.neutral,
+            onTap: () => _openConnectedDetail(_googleAccountDetailChildren),
+          ),
+          ConnectedAppTile(
+            key: const ValueKey('connected_tile_apple'),
+            icon: const ConnectedAppIcon(
+              child: Icon(Icons.apple, size: 24, color: Colors.white),
+            ),
+            name: 'Apple Account',
+            status: _appleAccountConnected
+                ? (_appleAccountEmail.isEmpty
+                      ? 'Connected'
+                      : _appleAccountEmail)
+                : 'Link account',
+            state: _appleAccountConnected
+                ? ConnectedTileState.good
+                : ConnectedTileState.neutral,
+            onTap: () => _openConnectedDetail(_appleAccountDetailChildren),
+          ),
+          ConnectedAppTile(
+            key: const ValueKey('connected_tile_calendar'),
+            icon: ConnectedAppIcon(
+              child: Icon(
+                Icons.calendar_month,
+                size: 22,
+                color: NotelColors.primary,
+              ),
+            ),
+            name: 'Google Calendar',
+            status: _gCalConnected ? _gCalEmail : 'Connect',
+            state: _gCalConnected
+                ? ConnectedTileState.good
+                : ConnectedTileState.neutral,
+            onTap: () => _openConnectedDetail(_calendarDetailChildren),
+          ),
+          ConnectedAppTile(
+            key: const ValueKey('shared_entry'),
+            icon: ConnectedAppIcon(
+              child: Icon(
+                Icons.people_alt_outlined,
+                size: 22,
+                color: NotelColors.primary,
+              ),
+            ),
+            name: SharedCopy.title,
+            status: SharedCopy.entrySubline,
+            onTap: _openShared,
+          ),
+        ],
+      ),
+      const SizedBox(height: 24),
+      _sectionLabel('ADVANCED DATA SOURCES'),
+      const SizedBox(height: 4),
+      ConnectedAppWideTile(
+        key: const ValueKey('connected_tile_fitbit_direct'),
+        icon: ConnectedAppIcon(
+          child: Icon(
+            Icons.link_off,
+            size: 22,
+            color: NotelColors.textSecondary,
+          ),
+        ),
+        name: 'Fitbit Direct Sync',
+        status: 'No longer available',
+        onTap: () => _openConnectedDetail(_fitbitDetailChildren),
+      ),
+    ];
+  }
+
+  List<Widget> _hcDetailChildren() {
     final hcSnapshot = _hcSnapshot;
     final postGrant = HealthHistorySync.instance.postGrantStatus;
-    final postGrantRunning =
-        postGrant.phase == PostGrantCapturePhase.running;
-    final postGrantOutcome =
-        postGrant.phase == PostGrantCapturePhase.settled
-            ? postGrant.outcome
-            : null;
+    final postGrantRunning = postGrant.phase == PostGrantCapturePhase.running;
+    final postGrantOutcome = postGrant.phase == PostGrantCapturePhase.settled
+        ? postGrant.outcome
+        : null;
     return [
-      _sectionLabel('LOCAL CONNECTIONS'),
-      // Round 51 — this row used to be STATIC: it rendered the
-      // not-connected card unconditionally and never read Health
-      // Connect state at all, so it showed "Connect Health Data"
-      // while Home showed live data. It now binds the live
-      // availability snapshot, native presentation
-      // (SettingsScreen.kt:2251-2281) for the known branches.
-      if (_hc.isIOS) ...[
-        _iosHealthCard(),
-      ] else ...[
-      _card([
-        if (postGrantRunning) ...[
-          // Juno Part 2, Item 1 — working state: the read is
-          // happening now; no result is claimed while it runs.
-          Text('Google Health Connect',
-              style: TextStyle(
-                  color: NotelColors.textPrimary,
-                  fontWeight: FontWeight.w500)),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              SizedBox(
-                width: 16,
-                height: 16,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: NotelColors.primary,
+      if (postGrantRunning) ...[
+        // Juno Part 2, Item 1 — working state: the read is
+        // happening now; no result is claimed while it runs.
+        Text(
+          'Google Health Connect',
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: NotelColors.primary,
+              ),
+            ),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Reading your health data now.',
+                style: TextStyle(
+                  color: NotelColors.textSecondary,
+                  fontSize: 12,
                 ),
               ),
-              SizedBox(width: 8),
-              Expanded(
-                child: Text('Reading your health data now.',
-                    style: TextStyle(
-                        color: NotelColors.textSecondary, fontSize: 12)),
-              ),
-            ],
+            ),
+          ],
+        ),
+      ] else if (hcSnapshot == null) ...[
+        // Juno §4 Loading — no snapshot has landed and no
+        // last-known status is retained: a neutral checking
+        // line and an EMPTY button slot (the not-connected
+        // card would assert a state nobody has measured).
+        Text(
+          'Google Health Connect',
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.w500,
           ),
-        ] else if (hcSnapshot == null) ...[
-          // Juno §4 Loading — no snapshot has landed and no
-          // last-known status is retained: a neutral checking
-          // line and an EMPTY button slot (the not-connected
-          // card would assert a state nobody has measured).
-          Text('Google Health Connect',
-              style: TextStyle(
-                  color: NotelColors.textPrimary,
-                  fontWeight: FontWeight.w500)),
-          Text('Checking Health Connect status…',
-              style:
-                  TextStyle(color: NotelColors.textSecondary, fontSize: 12)),
-        ] else if (hcSnapshot.staleWedged) ...[
-          // Juno §1 Stale — driven ONLY by staleWedged: the
-          // Connections row label in the Status slot (error
-          // colour), staleGrantMessage referenced from the
-          // constant in the Body slot, and the connected
-          // branch's Manage button unchanged. No Active /
-          // Live-sync strings, no connect or grant CTAs here.
-          Text('Google Health Connect',
-              style: TextStyle(
-                  color: NotelColors.textPrimary,
-                  fontWeight: FontWeight.w500)),
-          Text('Connection problem',
-              style: TextStyle(color: NotelColors.error, fontSize: 12)),
-          const SizedBox(height: 4),
-          Text(HealthConnectService.staleGrantMessage,
-              style:
-                  TextStyle(color: NotelColors.textSecondary, fontSize: 12)),
+        ),
+        Text(
+          'Checking Health Connect status…',
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+        ),
+      ] else if (hcSnapshot.staleWedged) ...[
+        // Juno §1 Stale — driven ONLY by staleWedged: the
+        // Connections row label in the Status slot (error
+        // colour), staleGrantMessage referenced from the
+        // constant in the Body slot, and the connected
+        // branch's Manage button unchanged. No Active /
+        // Live-sync strings, no connect or grant CTAs here.
+        Text(
+          'Google Health Connect',
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        Text(
+          'Connection problem',
+          style: TextStyle(color: NotelColors.error, fontSize: 12),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          HealthConnectService.staleGrantMessage,
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          width: double.infinity,
+          child: ElevatedButton(
+            key: const ValueKey('open_connections'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: NotelColors.surfaceHigh,
+              foregroundColor: NotelColors.textPrimary,
+            ),
+            onPressed: _openConnections,
+            child: const Text(
+              'Manage Health Connect',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+          ),
+        ),
+      ] else if (hcSnapshot.status == HealthConnectStatus.unavailable) ...[
+        // Juno §2 Unavailable — isAvailable() ANSWERED false:
+        // informational only, EMPTY button slot, and the
+        // not-connected "Connect to grab data…" body is
+        // forbidden here.
+        Text(
+          'Google Health Connect',
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        Text(
+          'Not available on this device',
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          "Tabs can't read health data through Health Connect on this device.",
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+        ),
+      ] else if (hcSnapshot.status == HealthConnectStatus.connected) ...[
+        Row(
+          children: [
+            const Icon(Icons.favorite, color: NotelColors.primary, size: 28),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Health Connect Active',
+                    style: TextStyle(
+                      color: NotelColors.textPrimary,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  // Sync-settings package — the subtitle is
+                  // the card's sync claim, so it is where the
+                  // honest states land:
+                  // - a settled post-grant outcome shows its
+                  //   Juno line (Items 2–4) instead of the
+                  //   standing claim;
+                  // - standing, with NO post-grant moment in
+                  //   play: if a capture has RUN and the store
+                  //   still holds no data at all, the claim of
+                  //   live sync is an overclaim — Juno's
+                  //   no-data line stands instead (the narrow
+                  //   form: no capture ever ran → no evidence
+                  //   either way → the standing copy is
+                  //   untouched, exactly as Juno §5 signed it).
+                  if (postGrantOutcome ==
+                      PostGrantCaptureOutcome.dataCameThrough)
+                    Text(
+                      'Connected. Your health data is coming through.',
+                      style: TextStyle(
+                        color: NotelColors.textSecondary,
+                        fontSize: 12,
+                      ),
+                    )
+                  else if (postGrantOutcome ==
+                      PostGrantCaptureOutcome.readFailed)
+                    Text(
+                      'Tabs could not read your health data this time. Tap Re-approve access to try again.',
+                      style: TextStyle(
+                        color: NotelColors.textSecondary,
+                        fontSize: 12,
+                      ),
+                    )
+                  else if (postGrantOutcome ==
+                          PostGrantCaptureOutcome.noDataYet ||
+                      (postGrantOutcome == null &&
+                          _hcCaptureRan &&
+                          !_hcStoreHasData))
+                    Text(
+                      'Connected, but Health Connect does not have any of this data yet. It shows up here after your watch or phone records some.',
+                      style: TextStyle(
+                        color: NotelColors.textSecondary,
+                        fontSize: 12,
+                      ),
+                    )
+                  else
+                    Text(
+                      'Live synchronization active',
+                      style: TextStyle(
+                        color: NotelColors.textSecondary,
+                        fontSize: 12,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        // The sensors line is part of the standing live-sync
+        // claim: it renders only in the standing state (never
+        // under a post-grant outcome or the no-data form).
+        if (postGrantOutcome == null &&
+            !(_hcCaptureRan && !_hcStoreHasData)) ...[
+          Text(
+            '• Connected to local device sensors',
+            style: TextStyle(color: NotelColors.textSecondary, fontSize: 13),
+          ),
           const SizedBox(height: 12),
+        ],
+        if (postGrantOutcome == PostGrantCaptureOutcome.readFailed) ...[
           SizedBox(
             width: double.infinity,
             child: ElevatedButton(
-              key: const ValueKey('open_connections'),
+              key: const ValueKey('post_grant_reapprove'),
               style: ElevatedButton.styleFrom(
-                  backgroundColor: NotelColors.surfaceHigh,
-                  foregroundColor: NotelColors.textPrimary),
-              onPressed: _openConnections,
-              child: const Text('Manage Health Connect',
-                  style: TextStyle(fontWeight: FontWeight.bold)),
+                backgroundColor: NotelColors.primary,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: _hcRepairing ? null : _onPostGrantRepairTap,
+              child: _hcRepairing
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Text(
+                      'Re-approve access',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
             ),
           ),
-        ] else if (hcSnapshot.status ==
-            HealthConnectStatus.unavailable) ...[
-          // Juno §2 Unavailable — isAvailable() ANSWERED false:
-          // informational only, EMPTY button slot, and the
-          // not-connected "Connect to grab data…" body is
-          // forbidden here.
-          Text('Google Health Connect',
-              style: TextStyle(
-                  color: NotelColors.textPrimary,
-                  fontWeight: FontWeight.w500)),
-          Text('Not available on this device',
-              style: TextStyle(
-                  color: NotelColors.textSecondary, fontSize: 12)),
+          const SizedBox(height: 12),
+        ],
+        SizedBox(
+          width: double.infinity,
+          child: ElevatedButton(
+            key: const ValueKey('open_connections'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: NotelColors.surfaceHigh,
+              foregroundColor: NotelColors.textPrimary,
+            ),
+            onPressed: _openConnections,
+            child: const Text(
+              'Manage Health Connect',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+          ),
+        ),
+      ] else if (hcSnapshot.status ==
+          HealthConnectStatus.partiallyConnected) ...[
+        Text(
+          'Google Health Connect',
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        Text(
+          'Partially connected',
+          style: TextStyle(color: NotelColors.warning, fontSize: 12),
+        ),
+        // Sync-settings package — a settled post-grant
+        // outcome line also lands on the partial branch (a
+        // partial grant is exactly where new grants happen):
+        // Juno Items 2–4, verbatim, above the missing-types
+        // message, which stays — it names what is still not
+        // shared.
+        if (postGrantOutcome != null) ...[
           const SizedBox(height: 4),
           Text(
-              "Tabs can't read health data through Health Connect on this device.",
-              style:
-                  TextStyle(color: NotelColors.textSecondary, fontSize: 12)),
-        ] else if (hcSnapshot.status ==
-            HealthConnectStatus.connected) ...[
-          Row(
-            children: [
-              const Icon(Icons.favorite,
-                  color: NotelColors.primary, size: 28),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Health Connect Active',
-                        style: TextStyle(
-                            color: NotelColors.textPrimary,
-                            fontWeight: FontWeight.w500)),
-                    // Sync-settings package — the subtitle is
-                    // the card's sync claim, so it is where the
-                    // honest states land:
-                    // - a settled post-grant outcome shows its
-                    //   Juno line (Items 2–4) instead of the
-                    //   standing claim;
-                    // - standing, with NO post-grant moment in
-                    //   play: if a capture has RUN and the store
-                    //   still holds no data at all, the claim of
-                    //   live sync is an overclaim — Juno's
-                    //   no-data line stands instead (the narrow
-                    //   form: no capture ever ran → no evidence
-                    //   either way → the standing copy is
-                    //   untouched, exactly as Juno §5 signed it).
-                    if (postGrantOutcome ==
-                        PostGrantCaptureOutcome.dataCameThrough)
-                      Text(
-                          'Connected. Your health data is coming through.',
-                          style: TextStyle(
-                              color: NotelColors.textSecondary,
-                              fontSize: 12))
-                    else if (postGrantOutcome ==
-                            PostGrantCaptureOutcome.readFailed)
-                      Text(
-                          'Tabs could not read your health data this time. Tap Re-approve access to try again.',
-                          style: TextStyle(
-                              color: NotelColors.textSecondary,
-                              fontSize: 12))
-                    else if (postGrantOutcome ==
-                            PostGrantCaptureOutcome.noDataYet ||
-                        (postGrantOutcome == null &&
-                            _hcCaptureRan &&
-                            !_hcStoreHasData))
-                      Text(
-                          'Connected, but Health Connect does not have any of this data yet. It shows up here after your watch or phone records some.',
-                          style: TextStyle(
-                              color: NotelColors.textSecondary,
-                              fontSize: 12))
-                    else
-                      Text('Live synchronization active',
-                          style: TextStyle(
-                              color: NotelColors.textSecondary,
-                              fontSize: 12)),
-                  ],
-                ),
-              ),
-            ],
+            postGrantOutcome == PostGrantCaptureOutcome.dataCameThrough
+                ? 'Connected. Your health data is coming through.'
+                : postGrantOutcome == PostGrantCaptureOutcome.readFailed
+                ? 'Tabs could not read your health data this time. Tap Re-approve access to try again.'
+                : 'Connected, but Health Connect does not have any of this data yet. It shows up here after your watch or phone records some.',
+            style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
           ),
-          const SizedBox(height: 16),
-          // The sensors line is part of the standing live-sync
-          // claim: it renders only in the standing state (never
-          // under a post-grant outcome or the no-data form).
-          if (postGrantOutcome == null &&
-              !(_hcCaptureRan && !_hcStoreHasData)) ...[
-            Text('• Connected to local device sensors',
-                style: TextStyle(
-                    color: NotelColors.textSecondary, fontSize: 13)),
+          if (postGrantOutcome == PostGrantCaptureOutcome.readFailed) ...[
             const SizedBox(height: 12),
-          ],
-          if (postGrantOutcome ==
-              PostGrantCaptureOutcome.readFailed) ...[
             SizedBox(
               width: double.infinity,
               child: ElevatedButton(
                 key: const ValueKey('post_grant_reapprove'),
                 style: ElevatedButton.styleFrom(
-                    backgroundColor: NotelColors.primary,
-                    foregroundColor: Colors.white),
-                onPressed:
-                    _hcRepairing ? null : _onPostGrantRepairTap,
+                  backgroundColor: NotelColors.primary,
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: _hcRepairing ? null : _onPostGrantRepairTap,
                 child: _hcRepairing
                     ? const SizedBox(
                         width: 20,
@@ -5393,460 +6177,438 @@ class _SettingsScreenState extends State<SettingsScreen>
                           color: Colors.white,
                         ),
                       )
-                    : const Text('Re-approve access',
-                        style: TextStyle(fontWeight: FontWeight.bold)),
+                    : const Text(
+                        'Re-approve access',
+                        style: TextStyle(fontWeight: FontWeight.bold),
+                      ),
               ),
             ),
-            const SizedBox(height: 12),
           ],
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton(
-              key: const ValueKey('open_connections'),
-              style: ElevatedButton.styleFrom(
-                  backgroundColor: NotelColors.surfaceHigh,
-                  foregroundColor: NotelColors.textPrimary),
-              onPressed: _openConnections,
-              child: const Text('Manage Health Connect',
-                  style: TextStyle(fontWeight: FontWeight.bold)),
-            ),
-          ),
-        ] else if (hcSnapshot.status ==
-            HealthConnectStatus.partiallyConnected) ...[
-          Text('Google Health Connect',
-              style: TextStyle(
-                  color: NotelColors.textPrimary,
-                  fontWeight: FontWeight.w500)),
-          Text('Partially connected',
-              style: TextStyle(
-                  color: NotelColors.warning, fontSize: 12)),
-          // Sync-settings package — a settled post-grant
-          // outcome line also lands on the partial branch (a
-          // partial grant is exactly where new grants happen):
-          // Juno Items 2–4, verbatim, above the missing-types
-          // message, which stays — it names what is still not
-          // shared.
-          if (postGrantOutcome != null) ...[
-            const SizedBox(height: 4),
-            Text(
-                postGrantOutcome == PostGrantCaptureOutcome.dataCameThrough
-                    ? 'Connected. Your health data is coming through.'
-                    : postGrantOutcome ==
-                            PostGrantCaptureOutcome.readFailed
-                        ? 'Tabs could not read your health data this time. Tap Re-approve access to try again.'
-                        : 'Connected, but Health Connect does not have any of this data yet. It shows up here after your watch or phone records some.',
-                style: TextStyle(
-                    color: NotelColors.textSecondary, fontSize: 12)),
-            if (postGrantOutcome ==
-                PostGrantCaptureOutcome.readFailed) ...[
-              const SizedBox(height: 12),
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  key: const ValueKey('post_grant_reapprove'),
-                  style: ElevatedButton.styleFrom(
-                      backgroundColor: NotelColors.primary,
-                      foregroundColor: Colors.white),
-                  onPressed:
-                      _hcRepairing ? null : _onPostGrantRepairTap,
-                  child: _hcRepairing
-                      ? const SizedBox(
-                          width: 20,
-                          height: 20,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.white,
-                          ),
-                        )
-                      : const Text(
-                          'Re-approve access',
-                          style: TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                ),
-              ),
-            ],
-          ],
-          const SizedBox(height: 4),
-          // HRV grant visibility: when the missing set is known,
-          // NAME the data types that are not shared and give the
-          // exact remedy (HealthConnectService.missingPermissionsMessage,
-          // STALE_GRANT copy pattern — plain language, no codes);
-          // the generic line stays as the fallback when it is not.
-          if (_hcMissingLabels.isNotEmpty)
-            Text(
-                HealthConnectService.missingPermissionsMessage(
-                    _hcMissingLabels),
-                style: TextStyle(
-                    color: NotelColors.textSecondary, fontSize: 12))
-          else
-            Text(
-                'Some health permissions are still missing. Grant the remaining permissions to sync everything.',
-                style: TextStyle(
-                    color: NotelColors.textSecondary, fontSize: 12)),
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton(
-              key: const ValueKey('open_connections'),
-              style: ElevatedButton.styleFrom(
-                  backgroundColor: NotelColors.primary,
-                  foregroundColor: Colors.white),
-              onPressed: _openConnections,
-              child: const Text('Grant New Permissions',
-                  style: TextStyle(fontWeight: FontWeight.bold)),
-            ),
-          ),
-        ] else if (hcSnapshot.status == null) ...[
-          // UNKNOWN (sync-settings package, Nov 23, 2026) —
-          // the probe errored, so the state is NOT KNOWN: this
-          // card must not verdict "not connected". It renders
-          // NEUTRALLY — title plus the plain failure line (the
-          // Juno §3 line, moved inline from the supplementary
-          // slot below) — with NO connect body and NO
-          // "Connect Health Data" CTA. The connected
-          // presentation is likewise never manufactured from a
-          // persisted flag in this state. Supersedes the old
-          // Juno §3 fallback presentation per this package's
-          // brief; flagged for Vera/Juno in the stage log.
-          Text('Google Health Connect',
-              style: TextStyle(
-                  color: NotelColors.textPrimary,
-                  fontWeight: FontWeight.w500)),
-          const SizedBox(height: 4),
-          Text('Health Connect status check failed.',
-              style: TextStyle(color: NotelColors.error, fontSize: 12)),
-        ] else ...[
-          // Known not-connected (Juno §5): the grant set is
-          // KNOWN empty, so the connect card is a finding.
-          Text('Google Health Connect',
-              style: TextStyle(
-                  color: NotelColors.textPrimary,
-                  fontWeight: FontWeight.w500)),
-          Text('Connect to grab data from Garmin, Oura, Fitbit and more.',
-              style:
-                  TextStyle(color: NotelColors.textSecondary, fontSize: 12)),
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton(
-              key: const ValueKey('open_connections'),
-              style: ElevatedButton.styleFrom(
-                  backgroundColor: NotelColors.primary,
-                  foregroundColor: Colors.white),
-              onPressed: _openConnections,
-              child: const Text('Connect Health Data',
-                  style: TextStyle(fontWeight: FontWeight.bold)),
-            ),
-          ),
         ],
-        // (The Juno §3 supplementary failure line that used to
-        // sit in this slot now renders INSIDE the UNKNOWN
-        // branch above — sync-settings package; see its note.)
-        // Defect 1b — diagnostics line: the last capture's HRV
-        // outcome (counts + any code) from the persisted capture
-        // diagnostics, so a missing-HRV recurrence is diagnosable
-        // from this one screenshot. Counts are operational
-        // metadata, not health values; codes ride in brackets in
-        // this diagnostics line by its own ruling.
-        if (_hrvDiag != null) ...[
-          const SizedBox(height: 8),
-          Text(_hrvDiagnosticsLine(_hrvDiag!),
-              style: TextStyle(
-                  color: NotelColors.textSecondary, fontSize: 12)),
-        ],
-      ]),
-      const SizedBox(height: 24),
-      _sectionLabel('DAILY SCORE'),
-      // Founder amendment #2 — the background-sync enablement
-      // surface. The background read grant lives ONLY in Health
-      // Connect settings (it is never in the runtime request set),
-      // so this card explains it and hands off there; Tabs itself
-      // never prompts for it. Copy is Juno-final: the title and
-      // both body branches were widened under Juno condition C1
-      // (Background Health Connect Sync package, Dec 1, 2026) —
-      // the grant now also syncs workouts and health data in the
-      // background, not just the Daily Score, and the card says
-      // so byte-exactly as ruled. The unknown grant state
-      // (MF-10: not yet read, or the read threw) renders a
-      // neutral checking line — no grant claim and no enablement
-      // button until the state is known.
-      _card([
-        Text('Background Health Sync',
-            style: TextStyle(
-                color: NotelColors.textPrimary,
-                fontWeight: FontWeight.w500)),
         const SizedBox(height: 4),
-        if (_bgScoreAccess == true)
+        // HRV grant visibility: when the missing set is known,
+        // NAME the data types that are not shared and give the
+        // exact remedy (HealthConnectService.missingPermissionsMessage,
+        // STALE_GRANT copy pattern — plain language, no codes);
+        // the generic line stays as the fallback when it is not.
+        if (_hcMissingLabels.isNotEmpty)
           Text(
-              'Background access is on. Tabs can keep your Health Connect data up to date in the background, including workouts, and work on your Daily Score, a few times a day at most. Android may delay that work to save battery. When a background run creates a new Daily Score, Tabs can notify you if notifications are turned on for Tabs.',
-              style:
-                  TextStyle(color: NotelColors.textSecondary, fontSize: 12))
-        else if (_bgScoreAccess == false)
-          Text(
-              'Tabs can keep your Health Connect data up to date in the background, including workouts, and build your Daily Score, so your data and a score may be ready even on days you do not open the app. Android may delay background work to save battery, so updates are not guaranteed by a set time. To allow it, tap Open Health Connect Settings below, then tap Tabs, App permissions, Additional access, and turn on Background access.',
-              style:
-                  TextStyle(color: NotelColors.textSecondary, fontSize: 12))
+            HealthConnectService.missingPermissionsMessage(_hcMissingLabels),
+            style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+          )
         else
-          Text('Checking background access…',
-              style:
-                  TextStyle(color: NotelColors.textSecondary, fontSize: 12)),
-        if (_bgScoreAccess == false) ...[
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton(
-              key: const ValueKey('open_hc_settings_background'),
-              style: ElevatedButton.styleFrom(
-                  backgroundColor: NotelColors.surfaceHigh,
-                  foregroundColor: NotelColors.textPrimary),
-              onPressed: _openHcSettingsForBackground,
-              child: const Text('Open Health Connect Settings',
-                  style: TextStyle(fontWeight: FontWeight.bold)),
-            ),
-          ),
-        ],
-      ]),
-      ],
-      const SizedBox(height: 24),
-      _sectionLabel('INTEGRATED APPS'),
-      _card([
-        // Google Calendar (native :2293-2360): native's connect is a
-        // Google sign-in chooser whose returned account email is
-        // stored LOCALLY (SettingsViewModel.connectGoogleCalendar,
-        // SettingsViewModel.kt:204-209) — native requests NO Calendar
-        // API scope and makes NO server call for this row; the flag
-        // only gates the AI coach's calendar features
-        // (CoachViewModel.kt:1354, :1463). Mirrored exactly: no new
-        // OAuth scope is requested here.
-        if (_gCalConnected) ...[
-          Text('Google Calendar Active',
-              style: TextStyle(
-                  color: NotelColors.textPrimary,
-                  fontWeight: FontWeight.w500)),
-          Text('Connected as $_gCalEmail',
-              style: TextStyle(
-                  color: NotelColors.textSecondary, fontSize: 12)),
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton(
-              key: const ValueKey('disconnect_calendar_button'),
-              style: ElevatedButton.styleFrom(
-                  backgroundColor: NotelColors.surfaceHigh,
-                  foregroundColor: NotelColors.textPrimary),
-              onPressed: _disconnectGoogleCalendar,
-              child: const Text('Disconnect Google Calendar',
-                  style: TextStyle(fontWeight: FontWeight.bold)),
-            ),
-          ),
-        ] else ...[
-          Text('Google Calendar',
-              style: TextStyle(
-                  color: NotelColors.textPrimary,
-                  fontWeight: FontWeight.w500)),
           Text(
-              'Let your AI Clinical Advocate schedule events and update calendars.',
-              style:
-                  TextStyle(color: NotelColors.textSecondary, fontSize: 12)),
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton.icon(
-              key: const ValueKey('connect_calendar_button'),
-              style: ElevatedButton.styleFrom(
-                  backgroundColor: NotelColors.surfaceHigh,
-                  foregroundColor: NotelColors.textPrimary),
-              onPressed: _showCalendarConnectDisclosure,
-              icon: Image.asset('assets/images/ic_google_logo.png',
-                  width: 20, height: 20),
-              label: const Text('Connect Google Calendar',
-                  style: TextStyle(fontWeight: FontWeight.w600)),
-            ),
+            'Some health permissions are still missing. Grant the remaining permissions to sync everything.',
+            style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
           ),
-        ],
-        const SizedBox(height: 20),
-        // Google Account (native :2362-2710 + SettingsViewModel
-        // .connectGoogleAccount :218-241): sign-in chooser, then the
-        // ID token goes to POST /api/auth/link-google; local state
-        // flips ONLY on the server's success (fail closed).
-        if (_gAccountConnected) ...[
-          Text('Google Account Connected',
-              style: TextStyle(
-                  color: NotelColors.textPrimary,
-                  fontWeight: FontWeight.w500)),
-          Text('Connected as $_gAccountEmail',
-              style: TextStyle(
-                  color: NotelColors.textSecondary, fontSize: 12)),
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton(
-              key: const ValueKey('disconnect_google_button'),
-              style: ElevatedButton.styleFrom(
-                  backgroundColor: NotelColors.surfaceHigh,
-                  foregroundColor: NotelColors.textPrimary),
-              onPressed: _showDisconnectGoogleDialog,
-              child: const Text('Disconnect Google Account',
-                  style: TextStyle(fontWeight: FontWeight.bold)),
-            ),
-          ),
-        ] else ...[
-          Text('Google Account',
-              style: TextStyle(
-                  color: NotelColors.textPrimary,
-                  fontWeight: FontWeight.w500)),
-          Text(
-              'Link your Google account to sign in with Google or email & password.',
-              style:
-                  TextStyle(color: NotelColors.textSecondary, fontSize: 12)),
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton.icon(
-              key: const ValueKey('connect_google_button'),
-              style: ElevatedButton.styleFrom(
-                  backgroundColor: NotelColors.surfaceHigh,
-                  foregroundColor: NotelColors.textPrimary),
-              onPressed: _connectGoogleAccount,
-              icon: Image.asset('assets/images/ic_google_logo.png',
-                  width: 20, height: 20),
-              label: const Text('Connect Google Account',
-                  style: TextStyle(fontWeight: FontWeight.w600)),
-            ),
-          ),
-        ],
-        const SizedBox(height: 20),
-        // Apple Account (Sign in with Apple) — mirrors the Google
-        // Account row above: authorization sheet, then the identity
-        // token goes to POST /api/auth/link-apple; local state
-        // flips ONLY on the server's success (fail closed).
-        if (_appleAccountConnected) ...[
-          Text('Apple Account Connected',
-              style: TextStyle(
-                  color: NotelColors.textPrimary,
-                  fontWeight: FontWeight.w500)),
-          if (_appleAccountEmail.isNotEmpty)
-            Text('Connected as $_appleAccountEmail',
-                style: TextStyle(
-                    color: NotelColors.textSecondary, fontSize: 12)),
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton(
-              key: const ValueKey('disconnect_apple_button'),
-              style: ElevatedButton.styleFrom(
-                  backgroundColor: NotelColors.surfaceHigh,
-                  foregroundColor: NotelColors.textPrimary),
-              onPressed: _showDisconnectAppleDialog,
-              child: const Text('Disconnect Apple Account',
-                  style: TextStyle(fontWeight: FontWeight.bold)),
-            ),
-          ),
-        ] else ...[
-          Text('Apple Account',
-              style: TextStyle(
-                  color: NotelColors.textPrimary,
-                  fontWeight: FontWeight.w500)),
-          Text(
-              'Link your Apple account to sign in with Apple or email & password.',
-              style:
-                  TextStyle(color: NotelColors.textSecondary, fontSize: 12)),
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton.icon(
-              key: const ValueKey('connect_apple_button'),
-              style: ElevatedButton.styleFrom(
-                  backgroundColor: NotelColors.surfaceHigh,
-                  foregroundColor: NotelColors.textPrimary),
-              onPressed: _connectAppleAccount,
-              icon: const Icon(Icons.apple, size: 20),
-              label: const Text('Connect Apple Account',
-                  style: TextStyle(fontWeight: FontWeight.w600)),
-            ),
-          ),
-        ],
-        const SizedBox(height: 20),
-        // MCP v1.1 — Connect an AI entry. Mirrors the blocks
-        // above: title, one-line description, full-width button.
-        // Title + button carry Juno's screen title verbatim and
-        // the description is her how-it-works line verbatim
-        // (JUNO-COPY.md §c); the block heading is page chrome.
-        // The button only OPENS the Connect an AI screen (see +
-        // revoke) — connecting happens in the AI app's sign-in
-        // flow, so there is no creation action here either.
-        Text('AI Apps',
-            style: TextStyle(
-                color: NotelColors.textPrimary,
-                fontWeight: FontWeight.w500)),
-        Text(ConnectAiCopy.howItWorks,
-            style:
-                TextStyle(color: NotelColors.textSecondary, fontSize: 12)),
         const SizedBox(height: 12),
         SizedBox(
           width: double.infinity,
           child: ElevatedButton(
-            key: const ValueKey('connect_ai_entry'),
+            key: const ValueKey('open_connections'),
             style: ElevatedButton.styleFrom(
-                backgroundColor: NotelColors.surfaceHigh,
-                foregroundColor: NotelColors.textPrimary),
-            onPressed: _openConnectAi,
-            child: const Text(ConnectAiCopy.title,
-                style: TextStyle(fontWeight: FontWeight.bold)),
+              backgroundColor: NotelColors.primary,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: _openConnections,
+            child: const Text(
+              'Grant New Permissions',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
           ),
         ),
-      ]),
-      const SizedBox(height: 24),
-      // Shared Home (Dec 6, 2026) — the "Shared" entry: its OWN
-      // section + card, below the connections card and visually
-      // separate from the AI Apps block above (founder
-      // direction: not inside the Connect an AI area). The row
-      // title is the founder's word; the subline is Juno's
-      // Shared Home ruling item 1, verbatim. The section label
-      // is page chrome in this page's label pattern.
-      _sectionLabel('SHARING'),
-      _card([
-        InkWell(
-          key: const ValueKey('shared_entry'),
-          onTap: _openShared,
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(SharedCopy.title,
-                        style: TextStyle(
-                            color: NotelColors.textPrimary,
-                            fontWeight: FontWeight.w500)),
-                    Text(SharedCopy.entrySubline,
-                        style: TextStyle(
-                            color: NotelColors.textSecondary,
-                            fontSize: 12)),
-                  ],
-                ),
-              ),
-              Icon(Icons.chevron_right,
-                  color: NotelColors.textSecondary, size: 20),
-            ],
+      ] else if (hcSnapshot.status == null) ...[
+        // UNKNOWN (sync-settings package, Nov 23, 2026) —
+        // the probe errored, so the state is NOT KNOWN: this
+        // card must not verdict "not connected". It renders
+        // NEUTRALLY — title plus the plain failure line (the
+        // Juno §3 line, moved inline from the supplementary
+        // slot below) — with NO connect body and NO
+        // "Connect Health Data" CTA. The connected
+        // presentation is likewise never manufactured from a
+        // persisted flag in this state. Supersedes the old
+        // Juno §3 fallback presentation per this package's
+        // brief; flagged for Vera/Juno in the stage log.
+        Text(
+          'Google Health Connect',
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.w500,
           ),
         ),
-      ]),
-      const SizedBox(height: 24),
-      _sectionLabel('ADVANCED DATA SOURCES'),
-      _card([
-        Text('Fitbit Direct Sync',
-            style: TextStyle(
-                color: NotelColors.textPrimary, fontWeight: FontWeight.w500)),
-        Text('No longer available',
-            style:
-                TextStyle(color: NotelColors.textSecondary, fontSize: 12)),
+        const SizedBox(height: 4),
+        Text(
+          'Health Connect status check failed.',
+          style: TextStyle(color: NotelColors.error, fontSize: 12),
+        ),
+      ] else ...[
+        // Known not-connected (Juno §5): the grant set is
+        // KNOWN empty, so the connect card is a finding.
+        Text(
+          'Google Health Connect',
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        Text(
+          'Connect to grab data from Garmin, Oura, Fitbit and more.',
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          width: double.infinity,
+          child: ElevatedButton(
+            key: const ValueKey('open_connections'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: NotelColors.primary,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: _openConnections,
+            child: const Text(
+              'Connect Health Data',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+          ),
+        ),
+      ],
+      // (The Juno §3 supplementary failure line that used to
+      // sit in this slot now renders INSIDE the UNKNOWN
+      // branch above — sync-settings package; see its note.)
+      // Defect 1b — diagnostics line: the last capture's HRV
+      // outcome (counts + any code) from the persisted capture
+      // diagnostics, so a missing-HRV recurrence is diagnosable
+      // from this one screenshot. Counts are operational
+      // metadata, not health values; codes ride in brackets in
+      // this diagnostics line by its own ruling.
+      if (_hrvDiag != null) ...[
         const SizedBox(height: 8),
         Text(
-            'Google retired the Fitbit Web API on Oct 30, 2026. Fitbit data still reaches Tabs through Health Connect.',
-            style:
-                TextStyle(color: NotelColors.textSecondary, fontSize: 12)),
-      ]),
+          _hrvDiagnosticsLine(_hrvDiag!),
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+        ),
+      ],
+    ];
+  }
+
+  List<Widget> _bgSyncDetailChildren() {
+    return [
+      Text(
+        'Background Health Sync',
+        style: TextStyle(
+          color: NotelColors.textPrimary,
+          fontWeight: FontWeight.w500,
+        ),
+      ),
+      const SizedBox(height: 4),
+      if (_bgScoreAccess == true)
+        Text(
+          'Background access is on. Tabs can keep your Health Connect data up to date in the background, including workouts, and work on your Daily Score, a few times a day at most. Android may delay that work to save battery. When a background run creates a new Daily Score, Tabs can notify you if notifications are turned on for Tabs.',
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+        )
+      else if (_bgScoreAccess == false)
+        Text(
+          'Tabs can keep your Health Connect data up to date in the background, including workouts, and build your Daily Score, so your data and a score may be ready even on days you do not open the app. Android may delay background work to save battery, so updates are not guaranteed by a set time. To allow it, tap Open Health Connect Settings below, then tap Tabs, App permissions, Additional access, and turn on Background access.',
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+        )
+      else
+        Text(
+          'Checking background access…',
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+        ),
+      if (_bgScoreAccess == false) ...[
+        const SizedBox(height: 12),
+        SizedBox(
+          width: double.infinity,
+          child: ElevatedButton(
+            key: const ValueKey('open_hc_settings_background'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: NotelColors.surfaceHigh,
+              foregroundColor: NotelColors.textPrimary,
+            ),
+            onPressed: _openHcSettingsForBackground,
+            child: const Text(
+              'Open Health Connect Settings',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+          ),
+        ),
+      ],
+    ];
+  }
+
+  List<Widget> _calendarDetailChildren() {
+    return [
+      // Google Calendar (native :2293-2360): native's connect is a
+      // Google sign-in chooser whose returned account email is
+      // stored LOCALLY (SettingsViewModel.connectGoogleCalendar,
+      // SettingsViewModel.kt:204-209) — native requests NO Calendar
+      // API scope and makes NO server call for this row; the flag
+      // only gates the AI coach's calendar features
+      // (CoachViewModel.kt:1354, :1463). Mirrored exactly: no new
+      // OAuth scope is requested here.
+      if (_gCalConnected) ...[
+        Text(
+          'Google Calendar Active',
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        Text(
+          'Connected as $_gCalEmail',
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          width: double.infinity,
+          child: ElevatedButton(
+            key: const ValueKey('disconnect_calendar_button'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: NotelColors.surfaceHigh,
+              foregroundColor: NotelColors.textPrimary,
+            ),
+            onPressed: _disconnectGoogleCalendar,
+            child: const Text(
+              'Disconnect Google Calendar',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+          ),
+        ),
+      ] else ...[
+        Text(
+          'Google Calendar',
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        Text(
+          'Let your AI Clinical Advocate schedule events and update calendars.',
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          width: double.infinity,
+          child: ElevatedButton.icon(
+            key: const ValueKey('connect_calendar_button'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: NotelColors.surfaceHigh,
+              foregroundColor: NotelColors.textPrimary,
+            ),
+            onPressed: _showCalendarConnectDisclosure,
+            icon: Image.asset(
+              'assets/images/ic_google_logo.png',
+              width: 20,
+              height: 20,
+            ),
+            label: const Text(
+              'Connect Google Calendar',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ),
+        ),
+      ],
+    ];
+  }
+
+  List<Widget> _googleAccountDetailChildren() {
+    return [
+      // Google Account (native :2362-2710 + SettingsViewModel
+      // .connectGoogleAccount :218-241): sign-in chooser, then the
+      // ID token goes to POST /api/auth/link-google; local state
+      // flips ONLY on the server's success (fail closed).
+      if (_gAccountConnected) ...[
+        Text(
+          'Google Account Connected',
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        Text(
+          'Connected as $_gAccountEmail',
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          width: double.infinity,
+          child: ElevatedButton(
+            key: const ValueKey('disconnect_google_button'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: NotelColors.surfaceHigh,
+              foregroundColor: NotelColors.textPrimary,
+            ),
+            onPressed: _showDisconnectGoogleDialog,
+            child: const Text(
+              'Disconnect Google Account',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+          ),
+        ),
+      ] else ...[
+        Text(
+          'Google Account',
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        Text(
+          'Link your Google account to sign in with Google or email & password.',
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          width: double.infinity,
+          child: ElevatedButton.icon(
+            key: const ValueKey('connect_google_button'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: NotelColors.surfaceHigh,
+              foregroundColor: NotelColors.textPrimary,
+            ),
+            onPressed: _connectGoogleAccount,
+            icon: Image.asset(
+              'assets/images/ic_google_logo.png',
+              width: 20,
+              height: 20,
+            ),
+            label: const Text(
+              'Connect Google Account',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ),
+        ),
+      ],
+    ];
+  }
+
+  List<Widget> _appleAccountDetailChildren() {
+    return [
+      // Apple Account (Sign in with Apple) — mirrors the Google
+      // Account row above: authorization sheet, then the identity
+      // token goes to POST /api/auth/link-apple; local state
+      // flips ONLY on the server's success (fail closed).
+      if (_appleAccountConnected) ...[
+        Text(
+          'Apple Account Connected',
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        if (_appleAccountEmail.isNotEmpty)
+          Text(
+            'Connected as $_appleAccountEmail',
+            style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+          ),
+        const SizedBox(height: 12),
+        SizedBox(
+          width: double.infinity,
+          child: ElevatedButton(
+            key: const ValueKey('disconnect_apple_button'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: NotelColors.surfaceHigh,
+              foregroundColor: NotelColors.textPrimary,
+            ),
+            onPressed: _showDisconnectAppleDialog,
+            child: const Text(
+              'Disconnect Apple Account',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+          ),
+        ),
+      ] else ...[
+        Text(
+          'Apple Account',
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        Text(
+          'Link your Apple account to sign in with Apple or email & password.',
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          width: double.infinity,
+          child: ElevatedButton.icon(
+            key: const ValueKey('connect_apple_button'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: NotelColors.surfaceHigh,
+              foregroundColor: NotelColors.textPrimary,
+            ),
+            onPressed: _connectAppleAccount,
+            icon: const Icon(Icons.apple, size: 20),
+            label: const Text(
+              'Connect Apple Account',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ),
+        ),
+      ],
+    ];
+  }
+
+  List<Widget> _aiAppsDetailChildren() {
+    return [
+      // MCP v1.1 — Connect an AI entry. Mirrors the blocks
+      // above: title, one-line description, full-width button.
+      // Title + button carry Juno's screen title verbatim and
+      // the description is her how-it-works line verbatim
+      // (JUNO-COPY.md §c); the block heading is page chrome.
+      // The button only OPENS the Connect an AI screen (see +
+      // revoke) — connecting happens in the AI app's sign-in
+      // flow, so there is no creation action here either.
+      Text(
+        'AI Apps',
+        style: TextStyle(
+          color: NotelColors.textPrimary,
+          fontWeight: FontWeight.w500,
+        ),
+      ),
+      Text(
+        ConnectAiCopy.howItWorks,
+        style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+      ),
+      const SizedBox(height: 12),
+      SizedBox(
+        width: double.infinity,
+        child: ElevatedButton(
+          key: const ValueKey('connect_ai_entry'),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: NotelColors.surfaceHigh,
+            foregroundColor: NotelColors.textPrimary,
+          ),
+          onPressed: _openConnectAi,
+          child: const Text(
+            ConnectAiCopy.title,
+            style: TextStyle(fontWeight: FontWeight.bold),
+          ),
+        ),
+      ),
+    ];
+  }
+
+  List<Widget> _fitbitDetailChildren() {
+    return [
+      Text(
+        'Fitbit Direct Sync',
+        style: TextStyle(
+          color: NotelColors.textPrimary,
+          fontWeight: FontWeight.w500,
+        ),
+      ),
+      Text(
+        'No longer available',
+        style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+      ),
+      const SizedBox(height: 8),
+      Text(
+        'Google retired the Fitbit Web API on Oct 30, 2026. Fitbit data still reaches Tabs through Health Connect.',
+        style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+      ),
     ];
   }
 
@@ -5868,24 +6630,33 @@ class _SettingsScreenState extends State<SettingsScreen>
       context: context,
       builder: (dialogContext) => AlertDialog(
         backgroundColor: NotelColors.surface,
-        title: Text('Connect Google Calendar',
-            style: TextStyle(color: NotelColors.textPrimary)),
-        content: Text(calendarCoachDisclosure,
-            style: TextStyle(color: NotelColors.textSecondary)),
+        title: Text(
+          'Connect Google Calendar',
+          style: TextStyle(color: NotelColors.textPrimary),
+        ),
+        content: Text(
+          calendarCoachDisclosure,
+          style: TextStyle(color: NotelColors.textSecondary),
+        ),
         actions: [
           TextButton(
             key: const ValueKey('calendar_disclosure_not_now'),
             onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: Text('Not now',
-                style: TextStyle(color: NotelColors.textSecondary)),
+            child: Text(
+              'Not now',
+              style: TextStyle(color: NotelColors.textSecondary),
+            ),
           ),
           TextButton(
             key: const ValueKey('calendar_disclosure_continue'),
             onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('Continue',
-                style: TextStyle(
-                    color: NotelColors.primary,
-                    fontWeight: FontWeight.bold)),
+            child: const Text(
+              'Continue',
+              style: TextStyle(
+                color: NotelColors.primary,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
           ),
         ],
       ),
@@ -5972,7 +6743,9 @@ class _SettingsScreenState extends State<SettingsScreen>
       if (msg != null && msg.isNotEmpty) _snack(msg);
     } else {
       // Fail closed (native): local state stays disconnected.
-      _snack('Could not verify Google account. Check your connection and try again.');
+      _snack(
+        'Could not verify Google account. Check your connection and try again.',
+      );
     }
   }
 
@@ -5986,30 +6759,39 @@ class _SettingsScreenState extends State<SettingsScreen>
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) => AlertDialog(
           backgroundColor: NotelColors.surface,
-          title: Text('Disconnect Google Account',
-              style: TextStyle(
-                  color: NotelColors.textPrimary,
-                  fontWeight: FontWeight.bold)),
+          title: Text(
+            'Disconnect Google Account',
+            style: TextStyle(
+              color: NotelColors.textPrimary,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                  'Are you sure you want to disconnect this Google account? Tabs will refuse if you do not have another usable sign in method.',
-                  style: TextStyle(
-                      color: NotelColors.textSecondary, fontSize: 13)),
+                'Are you sure you want to disconnect this Google account? Tabs will refuse if you do not have another usable sign in method.',
+                style: TextStyle(
+                  color: NotelColors.textSecondary,
+                  fontSize: 13,
+                ),
+              ),
               if (error != null) ...[
                 const SizedBox(height: 10),
-                Text(error!,
-                    style: TextStyle(
-                        color: NotelColors.error, fontSize: 12)),
+                Text(
+                  error!,
+                  style: TextStyle(color: NotelColors.error, fontSize: 12),
+                ),
               ],
             ],
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(),
-              child: Text('Cancel',
-                  style: TextStyle(color: NotelColors.textSecondary)),
+              child: Text(
+                'Cancel',
+                style: TextStyle(color: NotelColors.textSecondary),
+              ),
             ),
             TextButton(
               key: const ValueKey('confirm_disconnect_google'),
@@ -6028,14 +6810,18 @@ class _SettingsScreenState extends State<SettingsScreen>
                 } else {
                   // Native preserves local state when the server
                   // could not confirm the disconnect.
-                  setLocal(() => error = res?['error']?.toString() ??
-                      'Could not disconnect Google account. Check your connection and try again.');
+                  setLocal(
+                    () => error = res?['error']?.toString() ?? 'Could not disconnect Google account. Check your connection and try again.',
+                  );
                 }
               },
-              child: const Text('Disconnect',
-                  style: TextStyle(
-                      color: NotelColors.primary,
-                      fontWeight: FontWeight.bold)),
+              child: const Text(
+                'Disconnect',
+                style: TextStyle(
+                  color: NotelColors.primary,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
             ),
           ],
         ),
@@ -6063,8 +6849,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     }
     final res = await _backend.linkApple(identity.idToken);
     if (res != null && res['success'] == true) {
-      final email =
-          res['appleEmail']?.toString() ?? identity.email ?? '';
+      final email = res['appleEmail']?.toString() ?? identity.email ?? '';
       await _store.setAppleAccountConnected(true);
       await _store.setAppleAccountEmail(email);
       if (!mounted) return;
@@ -6081,9 +6866,9 @@ class _SettingsScreenState extends State<SettingsScreen>
       // TabsBackend.linkApple decodes and returns — surface its
       // error text when present.
       final err = res?['error']?.toString();
-      _snack((err != null && err.isNotEmpty)
-          ? err
-          : 'Could not verify Apple account. Check your connection and try again.');
+      _snack(
+        (err != null && err.isNotEmpty) ? err : 'Could not verify Apple account. Check your connection and try again.',
+      );
     }
   }
 
@@ -6099,30 +6884,39 @@ class _SettingsScreenState extends State<SettingsScreen>
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) => AlertDialog(
           backgroundColor: NotelColors.surface,
-          title: Text('Disconnect Apple Account',
-              style: TextStyle(
-                  color: NotelColors.textPrimary,
-                  fontWeight: FontWeight.bold)),
+          title: Text(
+            'Disconnect Apple Account',
+            style: TextStyle(
+              color: NotelColors.textPrimary,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                  'Are you sure you want to disconnect this Apple account? Tabs will refuse if you do not have another usable sign in method.',
-                  style: TextStyle(
-                      color: NotelColors.textSecondary, fontSize: 13)),
+                'Are you sure you want to disconnect this Apple account? Tabs will refuse if you do not have another usable sign in method.',
+                style: TextStyle(
+                  color: NotelColors.textSecondary,
+                  fontSize: 13,
+                ),
+              ),
               if (error != null) ...[
                 const SizedBox(height: 10),
-                Text(error!,
-                    style: TextStyle(
-                        color: NotelColors.error, fontSize: 12)),
+                Text(
+                  error!,
+                  style: TextStyle(color: NotelColors.error, fontSize: 12),
+                ),
               ],
             ],
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(),
-              child: Text('Cancel',
-                  style: TextStyle(color: NotelColors.textSecondary)),
+              child: Text(
+                'Cancel',
+                style: TextStyle(color: NotelColors.textSecondary),
+              ),
             ),
             TextButton(
               key: const ValueKey('confirm_disconnect_apple'),
@@ -6141,14 +6935,18 @@ class _SettingsScreenState extends State<SettingsScreen>
                 } else {
                   // Local state is preserved when the server could
                   // not confirm the disconnect.
-                  setLocal(() => error = res?['error']?.toString() ??
-                      'Could not disconnect Apple account. Check your connection and try again.');
+                  setLocal(
+                    () => error = res?['error']?.toString() ?? 'Could not disconnect Apple account. Check your connection and try again.',
+                  );
                 }
               },
-              child: const Text('Disconnect',
-                  style: TextStyle(
-                      color: NotelColors.primary,
-                      fontWeight: FontWeight.bold)),
+              child: const Text(
+                'Disconnect',
+                style: TextStyle(
+                  color: NotelColors.primary,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
             ),
           ],
         ),
@@ -6176,21 +6974,27 @@ class _SettingsScreenState extends State<SettingsScreen>
       if (updates.isNotEmpty || _professionalGate) ...[
         _sectionLabel('PHYSICIAN PROTOCOLS'),
         _card([
-          Text('New Physician Protocol',
-              style: TextStyle(
-                  color: NotelColors.textPrimary,
-                  fontWeight: FontWeight.w500)),
+          Text(
+            'New Physician Protocol',
+            style: TextStyle(
+              color: NotelColors.textPrimary,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
           const SizedBox(height: 8),
           SizedBox(
             width: double.infinity,
             child: ElevatedButton(
               key: const ValueKey('add_protocol_button'),
               style: ElevatedButton.styleFrom(
-                  backgroundColor: NotelColors.primary,
-                  foregroundColor: Colors.white),
+                backgroundColor: NotelColors.primary,
+                foregroundColor: Colors.white,
+              ),
               onPressed: _showAddUpdateDialog,
-              child: Text('Add $_professionalType Update',
-                  style: const TextStyle(fontWeight: FontWeight.bold)),
+              child: Text(
+                'Add $_professionalType Update',
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
             ),
           ),
           if (updates.isNotEmpty) ...[
@@ -6203,8 +7007,8 @@ class _SettingsScreenState extends State<SettingsScreen>
             // without expanding anything.
             InkWell(
               key: const ValueKey('past_updates_header'),
-              onTap: () => setState(
-                  () => _pastUpdatesExpanded = !_pastUpdatesExpanded),
+              onTap: () =>
+                  setState(() => _pastUpdatesExpanded = !_pastUpdatesExpanded),
               child: ConstrainedBox(
                 constraints: const BoxConstraints(minHeight: 48),
                 child: Row(
@@ -6212,25 +7016,32 @@ class _SettingsScreenState extends State<SettingsScreen>
                     Expanded(
                       child: Row(
                         children: [
-                          Text('Past $_professionalType Updates',
-                              style: const TextStyle(
-                                  color: NotelColors.primary,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.bold)),
+                          Text(
+                            'Past $_professionalType Updates',
+                            style: const TextStyle(
+                              color: NotelColors.primary,
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
                           const SizedBox(width: 6),
-                          Text('(${updates.length})',
-                              key: const ValueKey('past_updates_count'),
-                              style: TextStyle(
-                                  color: NotelColors.textSecondary,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.bold)),
+                          Text(
+                            '(${updates.length})',
+                            key: const ValueKey('past_updates_count'),
+                            style: TextStyle(
+                              color: NotelColors.textSecondary,
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
                         ],
                       ),
                     ),
                     IconButton(
                       key: const ValueKey('past_updates_toggle'),
-                      onPressed: () => setState(() =>
-                          _pastUpdatesExpanded = !_pastUpdatesExpanded),
+                      onPressed: () => setState(
+                        () => _pastUpdatesExpanded = !_pastUpdatesExpanded,
+                      ),
                       tooltip: _pastUpdatesExpanded
                           ? 'Collapse Past $_professionalType Updates'
                           : 'Expand Past $_professionalType Updates',
@@ -6255,55 +7066,58 @@ class _SettingsScreenState extends State<SettingsScreen>
                       children: updates
                           .asMap()
                           .entries
-                          .map((e) => Padding(
-                                padding:
-                                    const EdgeInsets.symmetric(vertical: 4),
-                                child: Row(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.start,
-                                  children: [
-                                    Expanded(
-                                      child: Text(e.value,
-                                          style: TextStyle(
-                                              color:
-                                                  NotelColors.textPrimary,
-                                              fontSize: 13)),
-                                    ),
-                                    IconButton(
-                                      key: ValueKey('edit_protocol_${e.key}'),
-                                      icon: Icon(Icons.edit,
-                                          size: 18,
-                                          color: NotelColors.textSecondary),
-                                      onPressed: () =>
-                                          _showEditJoinedEntryDialog(
-                                        title:
-                                            'Edit $_professionalType Update',
-                                        initial: e.value,
-                                        fieldKey: 'protocol_edit_field',
-                                        saveKey: 'protocol_edit_save',
-                                        cap: TextCaps.professionalUpdates,
-                                        onSave: (text) {
-                                          final list = [...updates];
-                                          list[e.key] = text;
-                                          _saveProfessionalUpdates(list);
-                                        },
+                          .map(
+                            (e) => Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 4),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      e.value,
+                                      style: TextStyle(
+                                        color: NotelColors.textPrimary,
+                                        fontSize: 13,
                                       ),
                                     ),
-                                    IconButton(
-                                      key:
-                                          ValueKey('delete_protocol_${e.key}'),
-                                      icon: Icon(Icons.delete,
-                                          size: 18,
-                                          color: NotelColors.error),
-                                      onPressed: () {
-                                        final list = [...updates]
-                                          ..removeAt(e.key);
+                                  ),
+                                  IconButton(
+                                    key: ValueKey('edit_protocol_${e.key}'),
+                                    icon: Icon(
+                                      Icons.edit,
+                                      size: 18,
+                                      color: NotelColors.textSecondary,
+                                    ),
+                                    onPressed: () => _showEditJoinedEntryDialog(
+                                      title: 'Edit $_professionalType Update',
+                                      initial: e.value,
+                                      fieldKey: 'protocol_edit_field',
+                                      saveKey: 'protocol_edit_save',
+                                      cap: TextCaps.professionalUpdates,
+                                      onSave: (text) {
+                                        final list = [...updates];
+                                        list[e.key] = text;
                                         _saveProfessionalUpdates(list);
                                       },
                                     ),
-                                  ],
-                                ),
-                              ))
+                                  ),
+                                  IconButton(
+                                    key: ValueKey('delete_protocol_${e.key}'),
+                                    icon: Icon(
+                                      Icons.delete,
+                                      size: 18,
+                                      color: NotelColors.error,
+                                    ),
+                                    onPressed: () {
+                                      final list = [...updates]
+                                        ..removeAt(e.key);
+                                      _saveProfessionalUpdates(list);
+                                    },
+                                  ),
+                                ],
+                              ),
+                            ),
+                          )
                           .toList(),
                     )
                   : const SizedBox.shrink(),
@@ -6321,28 +7135,34 @@ class _SettingsScreenState extends State<SettingsScreen>
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text('Digital Knowledge Extraction',
-                style: TextStyle(
-                    color: NotelColors.textPrimary,
-                    fontWeight: FontWeight.w500)),
+            Text(
+              'Digital Knowledge Extraction',
+              style: TextStyle(
+                color: NotelColors.textPrimary,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
             Row(
               children: [
                 Icon(Icons.storage, size: 12, color: NotelColors.textSecondary),
                 SizedBox(width: 4),
-                Text('On-device',
-                    style: TextStyle(
-                        color: NotelColors.textSecondary,
-                        fontSize: 10,
-                        fontWeight: FontWeight.w500)),
+                Text(
+                  'On-device',
+                  style: TextStyle(
+                    color: NotelColors.textSecondary,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
               ],
             ),
           ],
         ),
         const SizedBox(height: 4),
         Text(
-            'Upload notes or PDFs to extract permanent knowledge (patterns, triggers, facts) that Gemini will remember.',
-            style:
-                TextStyle(color: NotelColors.textSecondary, fontSize: 12)),
+          'Upload notes or PDFs to extract permanent knowledge (patterns, triggers, facts) that Gemini will remember.',
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+        ),
         const SizedBox(height: 16),
         if (_kProcessing)
           Row(
@@ -6351,12 +7171,15 @@ class _SettingsScreenState extends State<SettingsScreen>
                 width: 32,
                 height: 32,
                 child: CircularProgressIndicator(
-                    strokeWidth: 2, color: NotelColors.primary),
+                  strokeWidth: 2,
+                  color: NotelColors.primary,
+                ),
               ),
               SizedBox(width: 12),
-              Text('Gemini is reading your files...',
-                  style: TextStyle(
-                      color: NotelColors.textPrimary, fontSize: 14)),
+              Text(
+                'Gemini is reading your files...',
+                style: TextStyle(color: NotelColors.textPrimary, fontSize: 14),
+              ),
             ],
           )
         else ...[
@@ -6365,8 +7188,9 @@ class _SettingsScreenState extends State<SettingsScreen>
             child: ElevatedButton.icon(
               key: const ValueKey('select_document_button'),
               style: ElevatedButton.styleFrom(
-                  backgroundColor: NotelColors.surfaceHigh,
-                  foregroundColor: NotelColors.textPrimary),
+                backgroundColor: NotelColors.surfaceHigh,
+                foregroundColor: NotelColors.textPrimary,
+              ),
               onPressed: _pickAndAddDocument,
               icon: const Icon(Icons.upload_file, color: NotelColors.primary),
               label: const Text('Select Document / PDF'),
@@ -6378,8 +7202,9 @@ class _SettingsScreenState extends State<SettingsScreen>
             child: ElevatedButton.icon(
               key: const ValueKey('add_text_note_button'),
               style: ElevatedButton.styleFrom(
-                  backgroundColor: NotelColors.surfaceHigh,
-                  foregroundColor: NotelColors.textPrimary),
+                backgroundColor: NotelColors.surfaceHigh,
+                foregroundColor: NotelColors.textPrimary,
+              ),
               onPressed: _showTextNoteDialog,
               icon: const Icon(Icons.post_add, color: NotelColors.primary),
               label: const Text('Add Text Note'),
@@ -6388,10 +7213,11 @@ class _SettingsScreenState extends State<SettingsScreen>
         ],
         if (_kError != null) ...[
           const SizedBox(height: 8),
-          Text(_kError!,
-              key: const ValueKey('knowledge_process_error'),
-              style:
-                  TextStyle(color: NotelColors.error, fontSize: 12)),
+          Text(
+            _kError!,
+            key: const ValueKey('knowledge_process_error'),
+            style: TextStyle(color: NotelColors.error, fontSize: 12),
+          ),
         ],
         // Extracted Facts (native: only when knowledgeBase non-blank).
         if (facts.isNotEmpty) ...[
@@ -6402,105 +7228,126 @@ class _SettingsScreenState extends State<SettingsScreen>
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text('Extracted Facts',
-                    style: TextStyle(
-                        color: NotelColors.primary,
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold)),
+                const Text(
+                  'Extracted Facts',
+                  style: TextStyle(
+                    color: NotelColors.primary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
                 Icon(
-                    _factsExpanded
-                        ? Icons.keyboard_arrow_up
-                        : Icons.keyboard_arrow_down,
-                    color: NotelColors.primary),
+                  _factsExpanded
+                      ? Icons.keyboard_arrow_up
+                      : Icons.keyboard_arrow_down,
+                  color: NotelColors.primary,
+                ),
               ],
             ),
           ),
           if (_factsExpanded) ...[
             const SizedBox(height: 8),
-            ...facts.asMap().entries.map((e) => Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 4),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text('Extraction ${e.key + 1}',
-                                style: const TextStyle(
-                                    color: NotelColors.primary,
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600)),
-                          ),
-                          IconButton(
-                            key: ValueKey('edit_fact_${e.key}'),
-                            icon: const Icon(Icons.edit,
-                                size: 16, color: NotelColors.primary),
-                            onPressed: () => _showEditJoinedEntryDialog(
-                              title: 'Edit Extracted Fact',
-                              initial: e.value,
-                              fieldKey: 'fact_edit_field',
-                              saveKey: 'fact_edit_save',
-                              cap: TextCaps.knowledgeBase,
-                              onSave: (text) {
-                                final list = [...facts];
-                                list[e.key] = text;
-                                _saveKnowledgeBase(list);
-                              },
+            ...facts.asMap().entries.map(
+              (e) => Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Extraction ${e.key + 1}',
+                            style: const TextStyle(
+                              color: NotelColors.primary,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
-                          IconButton(
-                            key: ValueKey('delete_fact_${e.key}'),
-                            icon: Icon(Icons.delete,
-                                size: 16, color: NotelColors.error),
-                            onPressed: () {
-                              final list = [...facts]..removeAt(e.key);
+                        ),
+                        IconButton(
+                          key: ValueKey('edit_fact_${e.key}'),
+                          icon: const Icon(
+                            Icons.edit,
+                            size: 16,
+                            color: NotelColors.primary,
+                          ),
+                          onPressed: () => _showEditJoinedEntryDialog(
+                            title: 'Edit Extracted Fact',
+                            initial: e.value,
+                            fieldKey: 'fact_edit_field',
+                            saveKey: 'fact_edit_save',
+                            cap: TextCaps.knowledgeBase,
+                            onSave: (text) {
+                              final list = [...facts];
+                              list[e.key] = text;
                               _saveKnowledgeBase(list);
                             },
                           ),
+                        ),
+                        IconButton(
+                          key: ValueKey('delete_fact_${e.key}'),
+                          icon: Icon(
+                            Icons.delete,
+                            size: 16,
+                            color: NotelColors.error,
+                          ),
+                          onPressed: () {
+                            final list = [...facts]..removeAt(e.key);
+                            _saveKnowledgeBase(list);
+                          },
+                        ),
+                      ],
+                    ),
+                    InkWell(
+                      onTap: () => setState(() {
+                        if (_expandedFacts.contains(e.key)) {
+                          _expandedFacts.remove(e.key);
+                        } else {
+                          _expandedFacts.add(e.key);
+                        }
+                      }),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            e.value.trim(),
+                            maxLines: _expandedFacts.contains(e.key) ? null : 3,
+                            overflow: _expandedFacts.contains(e.key)
+                                ? TextOverflow.visible
+                                : TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: NotelColors.textPrimary,
+                              fontSize: 13,
+                              height: 18 / 13,
+                            ),
+                          ),
+                          if (!_expandedFacts.contains(e.key)) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              'Tap to expand',
+                              style: TextStyle(
+                                color: NotelColors.textSecondary,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ],
                         ],
                       ),
-                      InkWell(
-                        onTap: () => setState(() {
-                          if (_expandedFacts.contains(e.key)) {
-                            _expandedFacts.remove(e.key);
-                          } else {
-                            _expandedFacts.add(e.key);
-                          }
-                        }),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(e.value.trim(),
-                                maxLines:
-                                    _expandedFacts.contains(e.key) ? null : 3,
-                                overflow: _expandedFacts.contains(e.key)
-                                    ? TextOverflow.visible
-                                    : TextOverflow.ellipsis,
-                                style: TextStyle(
-                                    color: NotelColors.textPrimary,
-                                    fontSize: 13,
-                                    height: 18 / 13)),
-                            if (!_expandedFacts.contains(e.key)) ...[
-                              const SizedBox(height: 4),
-                              Text('Tap to expand',
-                                  style: TextStyle(
-                                      color: NotelColors.textSecondary,
-                                      fontSize: 11)),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                )),
+                    ),
+                  ],
+                ),
+              ),
+            ),
             Align(
               alignment: Alignment.centerRight,
               child: TextButton(
                 key: const ValueKey('clear_knowledge_button'),
                 onPressed: () => _saveKnowledgeBase(const []),
-                child: Text('Clear Knowledge Base',
-                    style:
-                        TextStyle(color: NotelColors.error, fontSize: 12)),
+                child: Text(
+                  'Clear Knowledge Base',
+                  style: TextStyle(color: NotelColors.error, fontSize: 12),
+                ),
               ),
             ),
           ],
@@ -6518,21 +7365,28 @@ class _SettingsScreenState extends State<SettingsScreen>
               children: [
                 Row(
                   children: [
-                    const Icon(Icons.folder,
-                        color: NotelColors.primary, size: 16),
+                    const Icon(
+                      Icons.folder,
+                      color: NotelColors.primary,
+                      size: 16,
+                    ),
                     const SizedBox(width: 6),
-                    Text('Original Documents (${d.documents.length})',
-                        style: const TextStyle(
-                            color: NotelColors.primary,
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold)),
+                    Text(
+                      'Original Documents (${d.documents.length})',
+                      style: const TextStyle(
+                        color: NotelColors.primary,
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
                   ],
                 ),
                 Icon(
-                    _docsExpanded
-                        ? Icons.keyboard_arrow_up
-                        : Icons.keyboard_arrow_down,
-                    color: NotelColors.primary),
+                  _docsExpanded
+                      ? Icons.keyboard_arrow_up
+                      : Icons.keyboard_arrow_down,
+                  color: NotelColors.primary,
+                ),
               ],
             ),
           ),
@@ -6554,8 +7408,8 @@ class _SettingsScreenState extends State<SettingsScreen>
                             doc.mimeType == 'application/pdf'
                                 ? Icons.picture_as_pdf
                                 : (doc.mimeType.startsWith('image/')
-                                    ? Icons.image
-                                    : Icons.description),
+                                      ? Icons.image
+                                      : Icons.description),
                             color: NotelColors.primary,
                             size: 28,
                           ),
@@ -6565,8 +7419,9 @@ class _SettingsScreenState extends State<SettingsScreen>
                               top: 0,
                               child: DecoratedBox(
                                 decoration: BoxDecoration(
-                                    color: NotelColors.success,
-                                    shape: BoxShape.circle),
+                                  color: NotelColors.success,
+                                  shape: BoxShape.circle,
+                                ),
                                 child: SizedBox(width: 10, height: 10),
                               ),
                             ),
@@ -6577,44 +7432,64 @@ class _SettingsScreenState extends State<SettingsScreen>
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(doc.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                    color: NotelColors.textPrimary,
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w500)),
+                            Text(
+                              doc.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: NotelColors.textPrimary,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
                             Row(
                               children: [
-                                Text(doc.typeLabel,
-                                    style: TextStyle(
-                                        color: NotelColors.textSecondary,
-                                        fontSize: 10)),
+                                Text(
+                                  doc.typeLabel,
+                                  style: TextStyle(
+                                    color: NotelColors.textSecondary,
+                                    fontSize: 10,
+                                  ),
+                                ),
                                 const SizedBox(width: 6),
-                                if (busy || state == KnowledgeExtractionState.pending)
-                                  Text('• Extracting…',
-                                      style: TextStyle(
-                                          color: NotelColors.textSecondary,
-                                          fontSize: 10))
-                                else if (state == KnowledgeExtractionState.ready)
-                                  Text('• AI read',
-                                      style: TextStyle(
-                                          color: NotelColors.success,
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.w500))
+                                if (busy ||
+                                    state == KnowledgeExtractionState.pending)
+                                  Text(
+                                    '• Extracting…',
+                                    style: TextStyle(
+                                      color: NotelColors.textSecondary,
+                                      fontSize: 10,
+                                    ),
+                                  )
+                                else if (state ==
+                                    KnowledgeExtractionState.ready)
+                                  Text(
+                                    '• AI read',
+                                    style: TextStyle(
+                                      color: NotelColors.success,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  )
                                 else if (state ==
                                     KnowledgeExtractionState.empty)
-                                  Text('• No readable text found',
-                                      style: TextStyle(
-                                          color: NotelColors.textSecondary,
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.w500))
+                                  Text(
+                                    '• No readable text found',
+                                    style: TextStyle(
+                                      color: NotelColors.textSecondary,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  )
                                 else
-                                  Text('• Extraction failed',
-                                      style: TextStyle(
-                                          color: NotelColors.error,
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.w500)),
+                                  Text(
+                                    '• Extraction failed',
+                                    style: TextStyle(
+                                      color: NotelColors.error,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
                               ],
                             ),
                           ],
@@ -6622,8 +7497,11 @@ class _SettingsScreenState extends State<SettingsScreen>
                       ),
                       IconButton(
                         key: ValueKey('delete_doc_${doc.id}'),
-                        icon: Icon(Icons.delete,
-                            size: 18, color: NotelColors.error),
+                        icon: Icon(
+                          Icons.delete,
+                          size: 18,
+                          color: NotelColors.error,
+                        ),
                         onPressed: () => _confirmDeleteDocument(doc),
                       ),
                     ],
@@ -6639,14 +7517,20 @@ class _SettingsScreenState extends State<SettingsScreen>
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Icon(Icons.delete_sweep,
-                        color: NotelColors.error, size: 14),
+                    Icon(
+                      Icons.delete_sweep,
+                      color: NotelColors.error,
+                      size: 14,
+                    ),
                     SizedBox(width: 4),
-                    Text('Clear All Files',
-                        style: TextStyle(
-                            color: NotelColors.error,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w500)),
+                    Text(
+                      'Clear All Files',
+                      style: TextStyle(
+                        color: NotelColors.error,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -6662,8 +7546,7 @@ class _SettingsScreenState extends State<SettingsScreen>
           'Automatically load smart tiles when opening the app.',
           d.autoAiSuggestions,
           (v) async {
-            setState(() =>
-                _data = _data.copyWith(autoAiSuggestions: v));
+            setState(() => _data = _data.copyWith(autoAiSuggestions: v));
             await _pushProfile({'autoAiSuggestions': v});
           },
           key: const ValueKey('auto_ai_toggle'),
@@ -6684,15 +7567,21 @@ class _SettingsScreenState extends State<SettingsScreen>
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Progress Reports',
-                        style: TextStyle(
-                            color: NotelColors.textPrimary,
-                            fontWeight: FontWeight.w500)),
+                    Text(
+                      'Progress Reports',
+                      style: TextStyle(
+                        color: NotelColors.textPrimary,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
                     SizedBox(height: 4),
                     Text(
-                        'Pick a report type, preview your data, and export a PDF for your physician.',
-                        style: TextStyle(
-                            color: NotelColors.textSecondary, fontSize: 12)),
+                      'Pick a report type, preview your data, and export a PDF for your physician.',
+                      style: TextStyle(
+                        color: NotelColors.textSecondary,
+                        fontSize: 12,
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -6705,31 +7594,38 @@ class _SettingsScreenState extends State<SettingsScreen>
       _sectionLabel('AI INSIGHTS HISTORY'),
       if (displayInsights.isEmpty)
         Text(
-            'No AI insights generated yet. Perform an AI action to see it here.',
-            style:
-                TextStyle(color: NotelColors.textSecondary, fontSize: 14))
+          'No AI insights generated yet. Perform an AI action to see it here.',
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 14),
+        )
       else ...[
         SizedBox(
           width: double.infinity,
           child: ElevatedButton(
             style: ElevatedButton.styleFrom(
-                backgroundColor: NotelColors.surfaceHigh,
-                foregroundColor: NotelColors.textPrimary),
-            onPressed: () =>
-                setState(() => _showInsights = !_showInsights),
+              backgroundColor: NotelColors.surfaceHigh,
+              foregroundColor: NotelColors.textPrimary,
+            ),
+            onPressed: () => setState(() => _showInsights = !_showInsights),
             child: Text(
-                _showInsights ? 'Hide AI Insights' : 'Show Past AI Insights'),
+              _showInsights ? 'Hide AI Insights' : 'Show Past AI Insights',
+            ),
           ),
         ),
         if (_showInsights)
-          ...displayInsights.map((i) => Padding(
-                padding: const EdgeInsets.only(top: 12),
-                child: _card([
-                  Text(i.text,
-                      style: TextStyle(
-                          color: NotelColors.textPrimary, fontSize: 13)),
-                ]),
-              )),
+          ...displayInsights.map(
+            (i) => Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: _card([
+                Text(
+                  i.text,
+                  style: TextStyle(
+                    color: NotelColors.textPrimary,
+                    fontSize: 13,
+                  ),
+                ),
+              ]),
+            ),
+          ),
       ],
     ];
   }
@@ -6768,19 +7664,17 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// on the RAW pulled maps so no other key is rewritten here.
   /// Never throws: a store failure returns [data] unfiltered.
   Future<SettingsProfileData> _applyCounterTombstones(
-      SettingsProfileData data) async {
+    SettingsProfileData data,
+  ) async {
     try {
       final owner = _tombstoneOwnerEmail;
-      final tombstones =
-          await _store.getDeletedCounterIds(ownerEmail: owner);
+      final tombstones = await _store.getDeletedCounterIds(ownerEmail: owner);
       if (tombstones.isEmpty) return data;
       final rawCounters = data.eventCounters;
-      final serverIds =
-          rawCounters.map((m) => '${m['id'] ?? ''}').toSet();
+      final serverIds = rawCounters.map((m) => '${m['id'] ?? ''}').toSet();
       final stillNeeded = pruneCounterTombstones(tombstones, serverIds);
       if (stillNeeded.length != tombstones.length) {
-        await _store.setDeletedCounterIds(stillNeeded,
-            ownerEmail: owner);
+        await _store.setDeletedCounterIds(stillNeeded, ownerEmail: owner);
       }
       if (stillNeeded.isEmpty) return data;
       final filtered = rawCounters
@@ -6803,8 +7697,9 @@ class _SettingsScreenState extends State<SettingsScreen>
     if (!mounted) return;
     if (filtered.eventCountersRaw == before.eventCountersRaw) return;
     if (_data.eventCountersRaw != before.eventCountersRaw) return;
-    setState(() => _data = _data.copyWith(
-        eventCountersRaw: filtered.eventCountersRaw));
+    setState(
+      () => _data = _data.copyWith(eventCountersRaw: filtered.eventCountersRaw),
+    );
   }
 
   /// Defect D — records a deleted counter's tombstone locally.
@@ -6814,8 +7709,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// and by clearDeletedCounterIds on a forced session expiry).
   Future<void> _recordCounterTombstone(String id) async {
     try {
-      await _store.addDeletedCounterId(id,
-          ownerEmail: _tombstoneOwnerEmail);
+      await _store.addDeletedCounterId(id, ownerEmail: _tombstoneOwnerEmail);
     } catch (_) {}
   }
 
@@ -6823,8 +7717,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// counter was never deleted server-side, so nothing may hide it.
   Future<void> _rollbackCounterTombstone(String id) async {
     try {
-      await _store.removeDeletedCounterId(id,
-          ownerEmail: _tombstoneOwnerEmail);
+      await _store.removeDeletedCounterId(id, ownerEmail: _tombstoneOwnerEmail);
     } catch (_) {}
   }
 
@@ -6876,11 +7769,12 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// Returns true only when the push landed.
   Future<bool> _saveCounters(
     List<EventCounterItem> Function(List<EventCounterItem> freshCounters)
-        transform, {
+    transform, {
     List<Map<String, dynamic>>? Function(
-            List<Map<String, dynamic>> freshHistory,
-            List<EventCounterItem> freshCounters)?
-        historyTransform,
+      List<Map<String, dynamic>> freshHistory,
+      List<EventCounterItem> freshCounters,
+    )?
+    historyTransform,
     String? deletedCounterId,
   }) async {
     // Vera F1 — save-in-flight guard: a second counter save while
@@ -6892,9 +7786,11 @@ class _SettingsScreenState extends State<SettingsScreen>
     _counterSaveInFlight = true;
     if (mounted) setState(() {});
     try {
-      return await _saveCountersGuarded(transform,
-          historyTransform: historyTransform,
-          deletedCounterId: deletedCounterId);
+      return await _saveCountersGuarded(
+        transform,
+        historyTransform: historyTransform,
+        deletedCounterId: deletedCounterId,
+      );
     } finally {
       _counterSaveInFlight = false;
       if (mounted) setState(() {});
@@ -6903,11 +7799,12 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   Future<bool> _saveCountersGuarded(
     List<EventCounterItem> Function(List<EventCounterItem> freshCounters)
-        transform, {
+    transform, {
     List<Map<String, dynamic>>? Function(
-            List<Map<String, dynamic>> freshHistory,
-            List<EventCounterItem> freshCounters)?
-        historyTransform,
+      List<Map<String, dynamic>> freshHistory,
+      List<EventCounterItem> freshCounters,
+    )?
+    historyTransform,
     String? deletedCounterId,
   }) async {
     _backend.invalidateSyncPull();
@@ -6919,16 +7816,20 @@ class _SettingsScreenState extends State<SettingsScreen>
       return false;
     }
     final freshData = await _applyCounterTombstones(
-        SettingsProfileData.fromPull(body));
-    final freshCounters =
-        freshData.eventCounters.map(EventCounterItem.fromMap).toList();
+      SettingsProfileData.fromPull(body),
+    );
+    final freshCounters = freshData.eventCounters
+        .map(EventCounterItem.fromMap)
+        .toList();
     // The history transform runs FIRST (see the _saveCounters doc):
     // paired history+counter moves share their fresh-data decision
     // through it before the counter transform is computed.
     String? historyRaw;
     if (historyTransform != null) {
-      final newHistory =
-          historyTransform(freshData.counterHistory, freshCounters);
+      final newHistory = historyTransform(
+        freshData.counterHistory,
+        freshCounters,
+      );
       if (newHistory != null) {
         historyRaw = jsonEncode(newHistory);
       }
@@ -6968,7 +7869,9 @@ class _SettingsScreenState extends State<SettingsScreen>
     if (mounted) {
       setState(() {
         _data = _data.copyWith(
-            eventCountersRaw: raw, counterHistoryRaw: historyRaw);
+          eventCountersRaw: raw,
+          counterHistoryRaw: historyRaw,
+        );
         _hasRealData = true;
         _syncConfirmed = true;
       });
@@ -7004,17 +7907,21 @@ class _SettingsScreenState extends State<SettingsScreen>
             key: const ValueKey('counters_sync_chip'),
             children: [
               Icon(
-                  _syncConfirmed ? Icons.cloud_done : Icons.cloud_off,
-                  color: _syncConfirmed
-                      ? NotelColors.primary
-                      : NotelColors.textSecondary,
-                  size: 16),
+                _syncConfirmed ? Icons.cloud_done : Icons.cloud_off,
+                color: _syncConfirmed
+                    ? NotelColors.primary
+                    : NotelColors.textSecondary,
+                size: 16,
+              ),
               const SizedBox(width: 4),
-              Text(_syncConfirmed ? 'Synced' : 'Not synced',
-                  style: TextStyle(
-                      color: NotelColors.textSecondary,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w500)),
+              Text(
+                _syncConfirmed ? 'Synced' : 'Not synced',
+                style: TextStyle(
+                  color: NotelColors.textSecondary,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
             ],
           ),
         ],
@@ -7024,13 +7931,15 @@ class _SettingsScreenState extends State<SettingsScreen>
         child: ElevatedButton.icon(
           key: const ValueKey('add_counter'),
           style: ElevatedButton.styleFrom(
-              backgroundColor: NotelColors.surfaceHigh,
-              foregroundColor: NotelColors.textPrimary,
-              // R49 SE6/S2: 48dp height, matching this page's own
-              // 48dp counter-row buttons (stock default is 40).
-              minimumSize: const Size(64, 48)),
-          onPressed:
-              _counterSaveInFlight ? null : () => _showCounterDialog(null),
+            backgroundColor: NotelColors.surfaceHigh,
+            foregroundColor: NotelColors.textPrimary,
+            // R49 SE6/S2: 48dp height, matching this page's own
+            // 48dp counter-row buttons (stock default is 40).
+            minimumSize: const Size(64, 48),
+          ),
+          onPressed: _counterSaveInFlight
+              ? null
+              : () => _showCounterDialog(null),
           icon: const Icon(Icons.add, color: NotelColors.primary),
           label: const Text('Add New Counter'),
         ),
@@ -7042,9 +7951,10 @@ class _SettingsScreenState extends State<SettingsScreen>
       // action keeps its exact pre-round behavior.
       if (counters.isEmpty)
         _card([
-          Text('No counters yet.',
-              style:
-                  TextStyle(color: NotelColors.textSecondary, fontSize: 13))
+          Text(
+            'No counters yet.',
+            style: TextStyle(color: NotelColors.textSecondary, fontSize: 13),
+          ),
         ])
       else if (active.isNotEmpty)
         _counterCard(active),
@@ -7055,17 +7965,18 @@ class _SettingsScreenState extends State<SettingsScreen>
         // non-active event counters first, then the ended-counter
         // history entries, as divider-separated muted text rows in
         // a single card; every row's only action is 'Restore'.
-        _card(_pastBoxRows(past, history),
-            padding:
-                const EdgeInsets.symmetric(horizontal: 16, vertical: 8)),
+        _card(
+          _pastBoxRows(past, history),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        ),
       ],
       const SizedBox(height: 12),
       Padding(
         padding: EdgeInsets.symmetric(horizontal: 4),
         child: Text(
-            'Track important upcoming or past events. All active counters will show on the main screen and sync with the AI.',
-            style:
-                TextStyle(color: NotelColors.textSecondary, fontSize: 12)),
+          'Track important upcoming or past events. All active counters will show on the main screen and sync with the AI.',
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+        ),
       ),
     ];
   }
@@ -7082,8 +7993,10 @@ class _SettingsScreenState extends State<SettingsScreen>
       }
       children.add(_counterRow(list[i]));
     }
-    return _card(children,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8));
+    return _card(
+      children,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+    );
   }
 
   /// 'Mon DD, YYYY' — the date format for every row in the
@@ -7091,8 +8004,18 @@ class _SettingsScreenState extends State<SettingsScreen>
   String _monthDayYearLabel(int ms) {
     final date = DateTime.fromMillisecondsSinceEpoch(ms);
     const months = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
     ];
     return '${months[date.month - 1]} ${date.day.toString().padLeft(2, '0')}, ${date.year}';
   }
@@ -7106,12 +8029,13 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// 2026): non-active event counters first, then the
   /// ended-counter history entries — divider-separated muted text
   /// rows in ONE card. Every row's only action is 'Restore'.
-  List<Widget> _pastBoxRows(List<EventCounterItem> past,
-      List<Map<String, dynamic>> history) {
+  List<Widget> _pastBoxRows(
+    List<EventCounterItem> past,
+    List<Map<String, dynamic>> history,
+  ) {
     final rowWidgets = <Widget>[
       for (final c in past) _pastCounterRow(c),
-      for (var i = 0; i < history.length; i++)
-        _pastHistoryRow(history[i], i),
+      for (var i = 0; i < history.length; i++) _pastHistoryRow(history[i], i),
     ];
     final rows = <Widget>[];
     for (var i = 0; i < rowWidgets.length; i++) {
@@ -7127,11 +8051,11 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// target (this page's a11y precedent) while the label itself
   /// stays at the rows' 11px.
   ButtonStyle get _pastRestoreButtonStyle => TextButton.styleFrom(
-        foregroundColor: NotelColors.textSecondary,
-        minimumSize: const Size(48, 48),
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        textStyle: const TextStyle(fontSize: 11),
-      );
+    foregroundColor: NotelColors.textSecondary,
+    minimumSize: const Size(48, 48),
+    padding: const EdgeInsets.symmetric(horizontal: 8),
+    textStyle: const TextStyle(fontSize: 11),
+  );
 
   /// A non-active event counter in the Past Counters style:
   /// 'Name (Deleted: Mon DD, YYYY)' when it carries a delete
@@ -7150,9 +8074,10 @@ class _SettingsScreenState extends State<SettingsScreen>
         Expanded(
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Text(label,
-                style: TextStyle(
-                    color: NotelColors.textSecondary, fontSize: 11)),
+            child: Text(
+              label,
+              style: TextStyle(color: NotelColors.textSecondary, fontSize: 11),
+            ),
           ),
         ),
         TextButton(
@@ -7165,11 +8090,15 @@ class _SettingsScreenState extends State<SettingsScreen>
                   // ABSOLUTE intent: restore THIS row by id —
                   // isArchived false AND the delete stamp cleared,
                   // every other field carried through intact.
-                  await _saveCounters((fresh) => fresh
-                      .map((x) => x.id == c.id
-                          ? x.copyWith(isArchived: false, deletedAt: null)
-                          : x)
-                      .toList());
+                  await _saveCounters(
+                    (fresh) => fresh
+                        .map(
+                          (x) => x.id == c.id
+                              ? x.copyWith(isArchived: false, deletedAt: null)
+                              : x,
+                        )
+                        .toList(),
+                  );
                 },
           // Founder-directed copy (Oct 28, 2026): the action is
           // named 'Restore'. This supersedes Juno's earlier
@@ -7194,9 +8123,10 @@ class _SettingsScreenState extends State<SettingsScreen>
         Expanded(
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Text('$name (Ended: ${_monthDayYearLabel(endedMs)})',
-                style: TextStyle(
-                    color: NotelColors.textSecondary, fontSize: 11)),
+            child: Text(
+              '$name (Ended: ${_monthDayYearLabel(endedMs)})',
+              style: TextStyle(color: NotelColors.textSecondary, fontSize: 11),
+            ),
           ),
         ),
         TextButton(
@@ -7206,7 +8136,10 @@ class _SettingsScreenState extends State<SettingsScreen>
           onPressed: _counterSaveInFlight
               ? null
               : () => _restoreHistoryEntry(
-                  name: name, targetDateMs: targetMs, endedAtMs: endedMs),
+                  name: name,
+                  targetDateMs: targetMs,
+                  endedAtMs: endedMs,
+                ),
           // Founder-directed copy (Oct 28, 2026): 'Restore' (see
           // the note on the event-counter row's button).
           child: const Text('Restore'),
@@ -7248,18 +8181,16 @@ class _SettingsScreenState extends State<SettingsScreen>
         }
         return [
           ...fresh,
-          EventCounterItem(
-            id: '$idMs',
-            name: name,
-            targetDate: targetDateMs,
-          ),
+          EventCounterItem(id: '$idMs', name: name, targetDate: targetDateMs),
         ];
       },
       historyTransform: (freshHistory, freshCounters) {
-        final idx = freshHistory.indexWhere((h) =>
-            '${h['name'] ?? ''}' == name &&
-            _historyInt(h['targetDate']) == targetDateMs &&
-            _historyInt(h['endedAt']) == endedAtMs);
+        final idx = freshHistory.indexWhere(
+          (h) =>
+              '${h['name'] ?? ''}' == name &&
+              _historyInt(h['targetDate']) == targetDateMs &&
+              _historyInt(h['endedAt']) == endedAtMs,
+        );
         if (idx < 0) return null;
         entryStillPresent = true;
         return [...freshHistory]..removeAt(idx);
@@ -7279,15 +8210,22 @@ class _SettingsScreenState extends State<SettingsScreen>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(c.name,
-                    style: TextStyle(
-                        color: NotelColors.textPrimary,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 13)),
+                Text(
+                  c.name,
+                  style: TextStyle(
+                    color: NotelColors.textPrimary,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13,
+                  ),
+                ),
                 const SizedBox(height: 2),
-                Text(c.daysLabel(),
-                    style: const TextStyle(
-                        color: NotelColors.primary, fontSize: 11)),
+                Text(
+                  c.daysLabel(),
+                  style: const TextStyle(
+                    color: NotelColors.primary,
+                    fontSize: 11,
+                  ),
+                ),
               ],
             ),
           ),
@@ -7298,10 +8236,12 @@ class _SettingsScreenState extends State<SettingsScreen>
           IconButton(
             key: ValueKey('counter_delete_${c.id}'),
             tooltip: 'Delete counter',
-            constraints:
-                const BoxConstraints(minWidth: 48, minHeight: 48),
-            icon: Icon(Icons.delete_outline,
-                size: 18, color: NotelColors.textSecondary),
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            icon: Icon(
+              Icons.delete_outline,
+              size: 18,
+              color: NotelColors.textSecondary,
+            ),
             // Vera F1 — disabled while a counter save is in flight.
             onPressed: _counterSaveInFlight
                 ? null
@@ -7316,33 +8256,39 @@ class _SettingsScreenState extends State<SettingsScreen>
                     // mutation would flip back. Single tap, no
                     // confirmation (Juno ruling, Oct 27, 2026): the
                     // Past box's 'Restore' is the undo.
-                    final deletedAtMs =
-                        DateTime.now().millisecondsSinceEpoch;
-                    await _saveCounters((fresh) => fresh
-                        .map((x) => x.id == c.id
-                            ? x.copyWith(
-                                isArchived: true, deletedAt: deletedAtMs)
-                            : x)
-                        .toList());
+                    final deletedAtMs = DateTime.now().millisecondsSinceEpoch;
+                    await _saveCounters(
+                      (fresh) => fresh
+                          .map(
+                            (x) => x.id == c.id
+                                ? x.copyWith(
+                                    isArchived: true,
+                                    deletedAt: deletedAtMs,
+                                  )
+                                : x,
+                          )
+                          .toList(),
+                    );
                   },
           ),
           IconButton(
             key: ValueKey('counter_edit_${c.id}'),
             tooltip: 'Edit counter',
-            constraints:
-                const BoxConstraints(minWidth: 48, minHeight: 48),
-            icon: Icon(Icons.edit,
-                size: 18, color: NotelColors.textSecondary),
-            onPressed:
-                _counterSaveInFlight ? null : () => _showCounterDialog(c),
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            icon: Icon(Icons.edit, size: 18, color: NotelColors.textSecondary),
+            onPressed: _counterSaveInFlight
+                ? null
+                : () => _showCounterDialog(c),
           ),
           IconButton(
             key: ValueKey('counter_end_${c.id}'),
             tooltip: 'End counter',
-            constraints:
-                const BoxConstraints(minWidth: 48, minHeight: 48),
-            icon: Icon(Icons.stop_circle,
-                size: 18, color: NotelColors.textSecondary),
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            icon: Icon(
+              Icons.stop_circle,
+              size: 18,
+              color: NotelColors.textSecondary,
+            ),
             onPressed: _counterSaveInFlight
                 ? null
                 : () async {
@@ -7368,8 +8314,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                           {
                             'name': target.name,
                             'targetDate': target.targetDate,
-                            'endedAt':
-                                DateTime.now().millisecondsSinceEpoch,
+                            'endedAt': DateTime.now().millisecondsSinceEpoch,
                           },
                           ...freshHistory,
                         ].take(20).toList();
@@ -7395,10 +8340,13 @@ class _SettingsScreenState extends State<SettingsScreen>
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) => AlertDialog(
           backgroundColor: NotelColors.surface,
-          title: Text(existing != null ? 'Edit Counter' : 'New Counter',
-              style: TextStyle(
-                  color: NotelColors.textPrimary,
-                  fontWeight: FontWeight.bold)),
+          title: Text(
+            existing != null ? 'Edit Counter' : 'New Counter',
+            style: TextStyle(
+              color: NotelColors.textPrimary,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -7408,20 +8356,23 @@ class _SettingsScreenState extends State<SettingsScreen>
                   controller: nameC,
                   style: TextStyle(color: NotelColors.textPrimary),
                   decoration: const InputDecoration(
-                      labelText: 'Event Name (e.g. Next Doctor Appt)'),
+                    labelText: 'Event Name (e.g. Next Doctor Appt)',
+                  ),
                 ),
                 const SizedBox(height: 12),
                 Row(
                   children: [
                     Expanded(
                       child: Text(
-                          '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}',
-                          style: TextStyle(
-                              color: NotelColors.textPrimary)),
+                        '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}',
+                        style: TextStyle(color: NotelColors.textPrimary),
+                      ),
                     ),
                     IconButton(
-                      icon: const Icon(Icons.calendar_today,
-                          color: NotelColors.primary),
+                      icon: const Icon(
+                        Icons.calendar_today,
+                        color: NotelColors.primary,
+                      ),
                       onPressed: () async {
                         final picked = await showDatePicker(
                           context: ctx,
@@ -7439,26 +8390,35 @@ class _SettingsScreenState extends State<SettingsScreen>
                 Row(
                   children: [
                     Expanded(
-                        child: Text('Count Up (Past Event)?',
-                            style: TextStyle(
-                                color: NotelColors.textPrimary,
-                                fontSize: 12))),
+                      child: Text(
+                        'Count Up (Past Event)?',
+                        style: TextStyle(
+                          color: NotelColors.textPrimary,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
                     Switch(
-                        value: isUp,
-                        onChanged: (v) => setLocal(() => isUp = v)),
+                      value: isUp,
+                      onChanged: (v) => setLocal(() => isUp = v),
+                    ),
                   ],
                 ),
                 Row(
                   children: [
                     Expanded(
-                        child: Text(
-                            'Auto switch to Count Up when day arrives?',
-                            style: TextStyle(
-                                color: NotelColors.textPrimary,
-                                fontSize: 12))),
+                      child: Text(
+                        'Auto switch to Count Up when day arrives?',
+                        style: TextStyle(
+                          color: NotelColors.textPrimary,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
                     Switch(
-                        value: autoUp,
-                        onChanged: (v) => setLocal(() => autoUp = v)),
+                      value: autoUp,
+                      onChanged: (v) => setLocal(() => autoUp = v),
+                    ),
                   ],
                 ),
               ],
@@ -7467,27 +8427,37 @@ class _SettingsScreenState extends State<SettingsScreen>
           actions: [
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(),
-              child: Text('Cancel',
-                  style: TextStyle(color: NotelColors.textSecondary)),
+              child: Text(
+                'Cancel',
+                style: TextStyle(color: NotelColors.textSecondary),
+              ),
             ),
             TextButton(
               key: const ValueKey('counter_save'),
               onPressed: () async {
                 final name = nameC.text.trim();
                 if (name.isEmpty) return;
-                final ms = DateTime(date.year, date.month, date.day)
-                    .millisecondsSinceEpoch;
+                final ms = DateTime(
+                  date.year,
+                  date.month,
+                  date.day,
+                ).millisecondsSinceEpoch;
                 final bool ok;
                 if (existing != null) {
-                  ok = await _saveCounters((fresh) => fresh
-                      .map((x) => x.id == existing.id
-                          ? x.copyWith(
-                              name: name,
-                              targetDate: ms,
-                              isUp: isUp,
-                              autoUp: autoUp)
-                          : x)
-                      .toList());
+                  ok = await _saveCounters(
+                    (fresh) => fresh
+                        .map(
+                          (x) => x.id == existing.id
+                              ? x.copyWith(
+                                  name: name,
+                                  targetDate: ms,
+                                  isUp: isUp,
+                                  autoUp: autoUp,
+                                )
+                              : x,
+                        )
+                        .toList(),
+                  );
                 } else {
                   ok = await _saveCounters((fresh) {
                     // Native dedupes duplicate names with (2), (3)…
@@ -7516,8 +8486,10 @@ class _SettingsScreenState extends State<SettingsScreen>
                 // error already shown — never pop as if it saved.
                 if (ok && ctx.mounted) Navigator.of(ctx).pop();
               },
-              child: const Text('Save',
-                  style: TextStyle(color: NotelColors.primary)),
+              child: const Text(
+                'Save',
+                style: TextStyle(color: NotelColors.primary),
+              ),
             ),
           ],
         ),
@@ -7561,8 +8533,7 @@ class _SettingsScreenState extends State<SettingsScreen>
           d.projectReminderEnabled,
           (v) async {
             if (v && !await _ensureNotificationPermission()) return;
-            setState(
-                () => _data = _data.copyWith(projectReminderEnabled: v));
+            setState(() => _data = _data.copyWith(projectReminderEnabled: v));
             await _pushProfile({'projectReminderEnabled': v});
             await _syncReminders(report: true);
           },
@@ -7595,9 +8566,12 @@ class _SettingsScreenState extends State<SettingsScreen>
             }
             setState(() => _checkInEnabled = v);
             await _store.setCheckInReminderEnabled(v);
-            Analytics.capture(AnalyticsEvent.settingsChanged, properties: {
-              'setting_key': AnalyticsSettingKey.checkinReminder.wireName,
-            });
+            Analytics.capture(
+              AnalyticsEvent.settingsChanged,
+              properties: {
+                'setting_key': AnalyticsSettingKey.checkinReminder.wireName,
+              },
+            );
             await _syncReminders(report: true);
           },
           key: const ValueKey('checkin_reminder_toggle'),
@@ -7605,9 +8579,9 @@ class _SettingsScreenState extends State<SettingsScreen>
         if (_checkInDenied) ...[
           const SizedBox(height: 4),
           Text(
-              'Notifications are turned off on this phone, so the reminder cannot fire. You can turn them on in system settings.',
-              style:
-                  TextStyle(color: NotelColors.textSecondary, fontSize: 11)),
+            'Notifications are turned off on this phone, so the reminder cannot fire. You can turn them on in system settings.',
+            style: TextStyle(color: NotelColors.textSecondary, fontSize: 11),
+          ),
         ],
         const SizedBox(height: 20),
         _toggleRow(
@@ -7616,8 +8590,7 @@ class _SettingsScreenState extends State<SettingsScreen>
           d.hrSpikeAlertsEnabled,
           (v) async {
             if (v && !await _ensureNotificationPermission()) return;
-            setState(
-                () => _data = _data.copyWith(hrSpikeAlertsEnabled: v));
+            setState(() => _data = _data.copyWith(hrSpikeAlertsEnabled: v));
             final fields = <String, dynamic>{'hrSpikeAlertsEnabled': v};
             if (v && d.spikeThreshold < 40) {
               fields['spikeThreshold'] = 110;
@@ -7656,8 +8629,7 @@ class _SettingsScreenState extends State<SettingsScreen>
             final fields = <String, dynamic>{'hrDeltaEnabled': v};
             if (v && d.spikeDeltaThreshold < 5) {
               fields['spikeDeltaThreshold'] = 30;
-              setState(
-                  () => _data = _data.copyWith(spikeDeltaThreshold: 30));
+              setState(() => _data = _data.copyWith(spikeDeltaThreshold: 30));
             }
             await _pushProfile(fields);
           },
@@ -7677,29 +8649,29 @@ class _SettingsScreenState extends State<SettingsScreen>
             max: 99,
             maxLength: 2,
             onSave: (v) async {
-              setState(
-                  () => _data = _data.copyWith(spikeDeltaThreshold: v));
+              setState(() => _data = _data.copyWith(spikeDeltaThreshold: v));
               await _pushProfile({'spikeDeltaThreshold': v});
             },
           ),
         ],
         const SizedBox(height: 16),
         Text(
-            'Habit, project, and check-in reminders are scheduled on this device and fire daily at the times shown while their toggle is on. Event reminders fire at 9:00 AM on the day of each active event counter. HR spike and delta alert preferences save exactly as in the native app, but the alerts do not fire from the Flutter app yet: in the native app they run from an always-on heart rate monitor service.',
-            style:
-                TextStyle(color: NotelColors.textSecondary, fontSize: 11)),
+          'Habit, project, and check-in reminders are scheduled on this device and fire daily at the times shown while their toggle is on. Event reminders fire at 9:00 AM on the day of each active event counter. HR spike and delta alert preferences save exactly as in the native app, but the alerts do not fire from the Flutter app yet: in the native app they run from an always-on heart rate monitor service.',
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 11),
+        ),
         if (_notifDenied) ...[
           const SizedBox(height: 8),
           Text(
-              'Notifications are turned off on this phone, so reminders cannot fire. You can turn them on in system settings.',
-              style:
-                  TextStyle(color: NotelColors.textSecondary, fontSize: 11)),
+            'Notifications are turned off on this phone, so reminders cannot fire. You can turn them on in system settings.',
+            style: TextStyle(color: NotelColors.textSecondary, fontSize: 11),
+          ),
         ],
         if (_notifError != null) ...[
           const SizedBox(height: 8),
-          Text('Notification scheduling hit a problem.',
-              style:
-                  TextStyle(color: NotelColors.error, fontSize: 11)),
+          Text(
+            'Notification scheduling hit a problem.',
+            style: TextStyle(color: NotelColors.error, fontSize: 11),
+          ),
         ],
       ]),
     ];
@@ -7717,8 +8689,18 @@ class _SettingsScreenState extends State<SettingsScreen>
     if (_lastSyncMs > 0) {
       final dt = DateTime.fromMillisecondsSinceEpoch(_lastSyncMs);
       const months = [
-        'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-        'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+        'Jan',
+        'Feb',
+        'Mar',
+        'Apr',
+        'May',
+        'Jun',
+        'Jul',
+        'Aug',
+        'Sep',
+        'Oct',
+        'Nov',
+        'Dec',
       ];
       var hour = dt.hour % 12;
       if (hour == 0) hour = 12;
@@ -7739,8 +8721,7 @@ class _SettingsScreenState extends State<SettingsScreen>
           'Allow mutual friends to see your daily sleep, heart rate, and score. Your streak and gems are always visible to friends.',
           d.shareDataWithFriends,
           (v) async {
-            setState(
-                () => _data = _data.copyWith(shareDataWithFriends: v));
+            setState(() => _data = _data.copyWith(shareDataWithFriends: v));
             await _pushProfile({'shareDataWithFriends': v});
           },
           key: const ValueKey('share_data_toggle'),
@@ -7750,51 +8731,59 @@ class _SettingsScreenState extends State<SettingsScreen>
       _sectionLabel('MANUAL SYNC'),
       _card([
         Text(
-            'Manually push all your local data to the cloud and pull the latest from the server. This happens automatically in the background, but you can trigger it here anytime.',
-            style:
-                TextStyle(color: NotelColors.textSecondary, fontSize: 12)),
+          'Manually push all your local data to the cloud and pull the latest from the server. This happens automatically in the background, but you can trigger it here anytime.',
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+        ),
         const SizedBox(height: 12),
         SizedBox(
           width: double.infinity,
           child: ElevatedButton.icon(
             key: const ValueKey('sync_now_button'),
             style: ElevatedButton.styleFrom(
-                backgroundColor: NotelColors.primary,
-                foregroundColor: Colors.white),
+              backgroundColor: NotelColors.primary,
+              foregroundColor: Colors.white,
+            ),
             onPressed: (_syncing || _recovering) ? null : _manualSync,
             icon: const Icon(Icons.cloud_upload, color: Colors.white),
-            label: Text(_syncing ? 'Syncing...' : 'Sync Now',
-                style: const TextStyle(fontWeight: FontWeight.bold)),
+            label: Text(
+              _syncing ? 'Syncing...' : 'Sync Now',
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
           ),
         ),
         if (lastSyncLabel != null) ...[
           const SizedBox(height: 8),
-          Text(lastSyncLabel,
-              style: TextStyle(
-                  color: NotelColors.textSecondary.withValues(alpha: 0.6),
-                  fontSize: 11)),
+          Text(
+            lastSyncLabel,
+            style: TextStyle(
+              color: NotelColors.textSecondary.withValues(alpha: 0.6),
+              fontSize: 11,
+            ),
+          ),
         ],
       ]),
       const SizedBox(height: 24),
       _sectionLabel('RECOVERY'),
       _card([
         Text(
-            'If your data appears missing or out of date, use this to pull a fresh copy from the server and restore everything.',
-            style:
-                TextStyle(color: NotelColors.textSecondary, fontSize: 12)),
+          'If your data appears missing or out of date, use this to pull a fresh copy from the server and restore everything.',
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+        ),
         const SizedBox(height: 12),
         SizedBox(
           width: double.infinity,
           child: ElevatedButton.icon(
             key: const ValueKey('recover_button'),
             style: ElevatedButton.styleFrom(
-                backgroundColor: NotelColors.surfaceHigh,
-                foregroundColor: NotelColors.textPrimary),
+              backgroundColor: NotelColors.surfaceHigh,
+              foregroundColor: NotelColors.textPrimary,
+            ),
             onPressed: (_syncing || _recovering) ? null : _recover,
-            icon:
-                const Icon(Icons.cloud_download, color: NotelColors.primary),
-            label: Text(_recovering ? 'Recovering...' : 'Recover Account Data',
-                style: const TextStyle(fontWeight: FontWeight.bold)),
+            icon: const Icon(Icons.cloud_download, color: NotelColors.primary),
+            label: Text(
+              _recovering ? 'Recovering...' : 'Recover Account Data',
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
           ),
         ),
       ]),
@@ -7812,43 +8801,45 @@ class _SettingsScreenState extends State<SettingsScreen>
       _sectionLabel('LOCAL CACHE'),
       _card([
         Text(
-            'Delete all locally cached Key Metrics (weights, breathing rates, SpO2, and resting heart rates) saved on this device. This triggers a fresh sync from Health Connect or Fitbit on your next reload.',
-            style:
-                TextStyle(color: NotelColors.textSecondary, fontSize: 12)),
+          'Delete all locally cached Key Metrics (weights, breathing rates, SpO2, and resting heart rates) saved on this device. This triggers a fresh sync from Health Connect or Fitbit on your next reload.',
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+        ),
         const SizedBox(height: 12),
         Text(
-            'This app does not keep a Key Metrics cache, so there is nothing to clear here yet.',
-            style:
-                TextStyle(color: NotelColors.textSecondary, fontSize: 11)),
+          'This app does not keep a Key Metrics cache, so there is nothing to clear here yet.',
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 11),
+        ),
       ]),
       const SizedBox(height: 24),
       _sectionLabel('MOVE YOUR DATA'),
       _card([
         Text(
-            'Some of your data lives only on this device: what your '
-            'Health Coach remembers about you, your health history, '
-            'the text extracted from your Knowledge Base documents, '
-            'your food-checker history, and settings like these. '
-            'Export it here, '
-            'then sign in with the same account in the app you are '
-            'moving to and choose Import on this same screen. '
-            'The file contains health information, so send it only '
-            'to yourself and delete it after importing.',
-            style:
-                TextStyle(color: NotelColors.textSecondary, fontSize: 12)),
+          'Some of your data lives only on this device: what your '
+          'Health Coach remembers about you, your health history, '
+          'the text extracted from your Knowledge Base documents, '
+          'your food-checker history, and settings like these. '
+          'Export it here, '
+          'then sign in with the same account in the app you are '
+          'moving to and choose Import on this same screen. '
+          'The file contains health information, so send it only '
+          'to yourself and delete it after importing.',
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+        ),
         const SizedBox(height: 12),
         SizedBox(
           width: double.infinity,
           child: ElevatedButton.icon(
             key: const ValueKey('migration_export_button'),
             style: ElevatedButton.styleFrom(
-                backgroundColor: NotelColors.primary,
-                foregroundColor: Colors.white),
+              backgroundColor: NotelColors.primary,
+              foregroundColor: Colors.white,
+            ),
             onPressed: _migrationBusy ? null : _exportMigration,
             icon: const Icon(Icons.ios_share, color: Colors.white),
             label: Text(
-                _migrationBusy ? 'Working...' : 'Export your data',
-                style: const TextStyle(fontWeight: FontWeight.bold)),
+              _migrationBusy ? 'Working...' : 'Export your data',
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
           ),
         ),
         const SizedBox(height: 8),
@@ -7857,21 +8848,24 @@ class _SettingsScreenState extends State<SettingsScreen>
           child: ElevatedButton.icon(
             key: const ValueKey('migration_import_button'),
             style: ElevatedButton.styleFrom(
-                backgroundColor: NotelColors.surfaceHigh,
-                foregroundColor: NotelColors.textPrimary),
+              backgroundColor: NotelColors.surfaceHigh,
+              foregroundColor: NotelColors.textPrimary,
+            ),
             onPressed: _migrationBusy ? null : _importMigration,
-            icon:
-                const Icon(Icons.file_download, color: NotelColors.primary),
-            label: const Text('Import your data',
-                style: TextStyle(fontWeight: FontWeight.bold)),
+            icon: const Icon(Icons.file_download, color: NotelColors.primary),
+            label: const Text(
+              'Import your data',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
           ),
         ),
         if (_migrationStatus != null) ...[
           const SizedBox(height: 12),
-          Text(_migrationStatus!,
-              key: const ValueKey('migration_status'),
-              style: TextStyle(
-                  color: NotelColors.textPrimary, fontSize: 12)),
+          Text(
+            _migrationStatus!,
+            key: const ValueKey('migration_status'),
+            style: TextStyle(color: NotelColors.textPrimary, fontSize: 12),
+          ),
         ],
       ]),
     ];
@@ -7908,22 +8902,24 @@ class _SettingsScreenState extends State<SettingsScreen>
         content: json,
       );
       if (!mounted) return;
-      setState(() => _migrationStatus = launched
-          ? 'Your export is ready. Send the file to yourself, then '
-              'sign in with the same account in the app you are '
-              'moving to and choose Import on this screen.'
-          : 'Could not open the share sheet. Try again.');
+      setState(
+        () => _migrationStatus = launched
+            ? 'Your export is ready. Send the file to yourself, then '
+                  'sign in with the same account in the app you are '
+                  'moving to and choose Import on this screen.'
+            : 'Could not open the share sheet. Try again.',
+      );
     } on MigrationException catch (e) {
       if (!mounted) return;
       setState(() => _migrationStatus = e.message);
     } on MigrationFileException {
       if (!mounted) return;
-      setState(() => _migrationStatus =
-          'Could not share the export file.');
+      setState(() => _migrationStatus = 'Could not share the export file.');
     } catch (_) {
       if (!mounted) return;
-      setState(() => _migrationStatus =
-          'Export failed unexpectedly. Try again.');
+      setState(
+        () => _migrationStatus = 'Export failed unexpectedly. Try again.',
+      );
     } finally {
       if (mounted) setState(() => _migrationBusy = false);
     }
@@ -7950,8 +8946,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       text = await _migrationPicker.pickMigrationText();
     } on MigrationFileException {
       if (!mounted) return;
-      setState(() => _migrationStatus =
-          'Could not read that file.');
+      setState(() => _migrationStatus = 'Could not read that file.');
       return;
     }
     if (text == null) return; // user cancelled the picker
@@ -7961,8 +8956,10 @@ class _SettingsScreenState extends State<SettingsScreen>
     });
     try {
       final email = await _migrationEmail();
-      final result =
-          await _migration.importBundleJson(text, currentEmail: email);
+      final result = await _migration.importBundleJson(
+        text,
+        currentEmail: email,
+      );
       // Refresh the local-only values this screen renders from the
       // store the import just rewrote (check-in toggle above all —
       // it is a reconcile input below).
@@ -7977,19 +8974,23 @@ class _SettingsScreenState extends State<SettingsScreen>
       } catch (_) {}
       await _reconcileAfterImport();
       if (!mounted) return;
-      setState(() => _migrationStatus =
-          'Imported ${result.importedKeys.length} data '
-          '${result.importedKeys.length == 1 ? 'store' : 'stores'} '
-          'from your export file. Your coach memory, settings, '
-          'and history are now in this app, and your reminders have '
-          'been rescheduled.');
+      setState(
+        () => _migrationStatus =
+            'Imported ${result.importedKeys.length} data '
+            '${result.importedKeys.length == 1 ? 'store' : 'stores'} '
+            'from your export file. Your coach memory, settings, '
+            'and history are now in this app, and your reminders have '
+            'been rescheduled.',
+      );
     } on MigrationException catch (e) {
       if (!mounted) return;
       setState(() => _migrationStatus = e.message);
     } catch (_) {
       if (!mounted) return;
-      setState(() => _migrationStatus =
-          'Import failed unexpectedly. Nothing was changed.');
+      setState(
+        () => _migrationStatus =
+            'Import failed unexpectedly. Nothing was changed.',
+      );
     } finally {
       if (mounted) setState(() => _migrationBusy = false);
     }
@@ -8083,10 +9084,13 @@ class _SettingsScreenState extends State<SettingsScreen>
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: NotelColors.surface,
-        title: Text('Logout?',
-            style: TextStyle(
-                color: NotelColors.textPrimary,
-                fontWeight: FontWeight.bold)),
+        title: Text(
+          'Logout?',
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -8103,22 +9107,25 @@ class _SettingsScreenState extends State<SettingsScreen>
             const SizedBox(height: 8),
             Text(
               "This only takes a few seconds. Anything that hasn't synced yet stays saved on this device and syncs the next time you sign in.",
-              style: TextStyle(
-                  color: NotelColors.textSecondary, fontSize: 14),
+              style: TextStyle(color: NotelColors.textSecondary, fontSize: 14),
             ),
           ],
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: Text('Cancel',
-                style: TextStyle(color: NotelColors.textSecondary)),
+            child: Text(
+              'Cancel',
+              style: TextStyle(color: NotelColors.textSecondary),
+            ),
           ),
           TextButton(
             key: const ValueKey('confirm_logout'),
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Logout',
-                style: TextStyle(color: NotelColors.primary)),
+            child: const Text(
+              'Logout',
+              style: TextStyle(color: NotelColors.primary),
+            ),
           ),
         ],
       ),
@@ -8186,18 +9193,24 @@ class _SettingsScreenState extends State<SettingsScreen>
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: NotelColors.surface,
-        title: Text('Reset Account Status?',
-            style: TextStyle(
-                color: NotelColors.textPrimary,
-                fontWeight: FontWeight.bold)),
+        title: Text(
+          'Reset Account Status?',
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
         content: Text(
-            'This will log you out and reset your account\'s setup status. The next time you sign in, you\'ll go through the app setup again, like a new account.\n\nYour account, password, and server-saved data are not deleted — your logs, profile, and files will still be here when you finish setup. Like any log-out, this clears data stored only on this device: Coach memory is lost for good, and device-only health history is cleared — recent days re-sync from Health Connect, but imported history and past Daily Scores don\'t come back.',
-            style: TextStyle(color: NotelColors.textSecondary)),
+          'This will log you out and reset your account\'s setup status. The next time you sign in, you\'ll go through the app setup again, like a new account.\n\nYour account, password, and server-saved data are not deleted — your logs, profile, and files will still be here when you finish setup. Like any log-out, this clears data stored only on this device: Coach memory is lost for good, and device-only health history is cleared — recent days re-sync from Health Connect, but imported history and past Daily Scores don\'t come back.',
+          style: TextStyle(color: NotelColors.textSecondary),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
-            child: Text('Cancel',
-                style: TextStyle(color: NotelColors.textSecondary)),
+            child: Text(
+              'Cancel',
+              style: TextStyle(color: NotelColors.textSecondary),
+            ),
           ),
           TextButton(
             key: const ValueKey('confirm_reset_account_status'),
@@ -8217,11 +9230,14 @@ class _SettingsScreenState extends State<SettingsScreen>
                 widget.onLogout?.call();
               } else {
                 _snack(
-                    'Could not reset your account status. Check your connection and try again.');
+                  'Could not reset your account status. Check your connection and try again.',
+                );
               }
             },
-            child: const Text('Reset',
-                style: TextStyle(color: NotelColors.primary)),
+            child: const Text(
+              'Reset',
+              style: TextStyle(color: NotelColors.primary),
+            ),
           ),
         ],
       ),
@@ -8236,20 +9252,24 @@ class _SettingsScreenState extends State<SettingsScreen>
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) => AlertDialog(
           backgroundColor: NotelColors.surface,
-          title: Text('Delete Account and Data?',
-              style: TextStyle(
-                  color: NotelColors.textPrimary,
-                  fontWeight: FontWeight.bold)),
+          title: Text(
+            'Delete Account and Data?',
+            style: TextStyle(
+              color: NotelColors.textPrimary,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
           content: Text(
-              'This action is permanent and cannot be undone. All your notes, history, files, health sync logs, and account profiles will be instantly purged from our servers and database.',
-              style: TextStyle(
-                  color: NotelColors.textSecondary, fontSize: 14)),
+            'This action is permanent and cannot be undone. All your notes, history, files, health sync logs, and account profiles will be instantly purged from our servers and database.',
+            style: TextStyle(color: NotelColors.textSecondary, fontSize: 14),
+          ),
           actions: [
             TextButton(
-              onPressed:
-                  deleting ? null : () => Navigator.of(ctx).pop(),
-              child: Text('Cancel',
-                  style: TextStyle(color: NotelColors.textSecondary)),
+              onPressed: deleting ? null : () => Navigator.of(ctx).pop(),
+              child: Text(
+                'Cancel',
+                style: TextStyle(color: NotelColors.textSecondary),
+              ),
             ),
             TextButton(
               key: const ValueKey('confirm_delete_account'),
@@ -8269,12 +9289,15 @@ class _SettingsScreenState extends State<SettingsScreen>
                         widget.onLogout?.call();
                       } else {
                         if (ctx.mounted) Navigator.of(ctx).pop();
-                        setState(() => _deleteError =
-                            'Could not delete your account. Check your connection and try again.');
+                        setState(
+                          () => _deleteError = 'Could not delete your account. Check your connection and try again.',
+                        );
                       }
                     },
-              child: Text(deleting ? 'Deleting...' : 'Delete Permanently',
-                  style: TextStyle(color: NotelColors.error)),
+              child: Text(
+                deleting ? 'Deleting...' : 'Delete Permanently',
+                style: TextStyle(color: NotelColors.error),
+              ),
             ),
           ],
         ),
@@ -8318,8 +9341,9 @@ class _ThresholdField extends StatefulWidget {
 }
 
 class _ThresholdFieldState extends State<_ThresholdField> {
-  late final TextEditingController _controller =
-      TextEditingController(text: '${widget.value}');
+  late final TextEditingController _controller = TextEditingController(
+    text: '${widget.value}',
+  );
 
   @override
   void didUpdateWidget(_ThresholdField oldWidget) {
@@ -8355,11 +9379,14 @@ class _ThresholdFieldState extends State<_ThresholdField> {
     return Row(
       children: [
         Expanded(
-          child: Text(widget.label,
-              style: TextStyle(
-                  color: NotelColors.textPrimary,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w500)),
+          child: Text(
+            widget.label,
+            style: TextStyle(
+              color: NotelColors.textPrimary,
+              fontSize: 14,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
         ),
         SizedBox(
           width: 110,
@@ -8376,7 +9403,9 @@ class _ThresholdFieldState extends State<_ThresholdField> {
               suffixText: widget.suffix,
               prefixText: widget.prefix,
               suffixStyle: TextStyle(
-                  color: NotelColors.textSecondary, fontSize: 12),
+                color: NotelColors.textSecondary,
+                fontSize: 12,
+              ),
             ),
             onSubmitted: _submit,
           ),
@@ -8436,10 +9465,13 @@ class _AvatarPickerDialogState extends State<_AvatarPickerDialog> {
       backgroundColor: NotelColors.surface,
       title: Semantics(
         header: true,
-        child: Text('Choose a Profile Picture',
-            style: TextStyle(
-                color: NotelColors.textPrimary,
-                fontWeight: FontWeight.bold)),
+        child: Text(
+          'Choose a Profile Picture',
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
       ),
       content: SizedBox(
         width: double.maxFinite,
@@ -8451,15 +9483,16 @@ class _AvatarPickerDialogState extends State<_AvatarPickerDialog> {
               Text(
                 'Tap a picture to save it. Your friends will see it next to your name.',
                 style: TextStyle(
-                    color: NotelColors.textSecondary, fontSize: 13),
+                  color: NotelColors.textSecondary,
+                  fontSize: 13,
+                ),
               ),
               const SizedBox(height: 16),
               GridView.builder(
                 shrinkWrap: true,
                 physics: const NeverScrollableScrollPhysics(),
                 itemCount: kAvatarCatalog.length,
-                gridDelegate:
-                    const SliverGridDelegateWithFixedCrossAxisCount(
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                   crossAxisCount: 3,
                   mainAxisSpacing: 12,
                   crossAxisSpacing: 12,
@@ -8487,14 +9520,12 @@ class _AvatarPickerDialogState extends State<_AvatarPickerDialog> {
                               // full 480×480 for all 15 cells.
                               child: LayoutBuilder(
                                 builder: (ctx, constraints) {
-                                  final extent = constraints.maxWidth
-                                          .isFinite
+                                  final extent = constraints.maxWidth.isFinite
                                       ? constraints.maxWidth
                                       : constraints.maxHeight;
                                   final decode = avatarDecodeExtent(
-                                      extent.isFinite && extent > 0
-                                          ? extent
-                                          : 48);
+                                    extent.isFinite && extent > 0 ? extent : 48,
+                                  );
                                   return ClipOval(
                                     child: Image.asset(
                                       option.asset,
@@ -8548,8 +9579,10 @@ class _AvatarPickerDialogState extends State<_AvatarPickerDialog> {
       actions: [
         TextButton(
           onPressed: _saving ? null : () => Navigator.of(context).pop(),
-          child: Text('Cancel',
-              style: TextStyle(color: NotelColors.textSecondary)),
+          child: Text(
+            'Cancel',
+            style: TextStyle(color: NotelColors.textSecondary),
+          ),
         ),
       ],
     );

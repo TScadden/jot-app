@@ -595,6 +595,12 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('menu_connected_apps')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
+      // Tile grid (Dec 26, 2026): the working line is in the tile's
+      // detail sheet — bounded pumps again, for the same reason.
+      await tester.tap(
+          find.byKey(const ValueKey('connected_tile_health_connect')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
       expect(find.text('Reading your health data now.'), findsOneWidget);
       expect(find.byType(CircularProgressIndicator), findsWidgets);
       captureHc.restingHrGate!.complete();
@@ -616,6 +622,9 @@ void main() {
       final hc = r51.FakeHCService(HealthConnectStatus.connected);
       await r51.pumpSettings(tester, backend: backend, map: {}, hc: hc);
       await r51.openConnectedApps(tester);
+      // Tile grid (Dec 26, 2026): the Juno lines live in the
+      // Health Connect tile's detail sheet.
+      await r51.openConnectedTile(tester, 'connected_tile_health_connect');
       expect(
           find.text(
               'Connected, but Health Connect does not have any of this data yet. It shows up here after your watch or phone records some.'),
@@ -635,6 +644,9 @@ void main() {
       final hc = r51.FakeHCService(HealthConnectStatus.connected);
       await r51.pumpSettings(tester, backend: backend, map: {}, hc: hc);
       await r51.openConnectedApps(tester);
+      // Tile grid (Dec 26, 2026): the Juno lines live in the
+      // Health Connect tile's detail sheet.
+      await r51.openConnectedTile(tester, 'connected_tile_health_connect');
       expect(
           find.text(
               'Tabs could not read your health data this time. Tap Re-approve access to try again.'),
@@ -662,6 +674,9 @@ void main() {
       ));
       await tester.pumpAndSettle();
       await r51.openConnectedApps(tester);
+      // Tile grid (Dec 26, 2026): the Juno lines live in the
+      // Health Connect tile's detail sheet.
+      await r51.openConnectedTile(tester, 'connected_tile_health_connect');
       expect(
           find.text(
               'Connected, but Health Connect does not have any of this data yet. It shows up here after your watch or phone records some.'),

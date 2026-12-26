@@ -521,6 +521,7 @@ void main() {
       final hc = _SettingsFakeHc(const ['Heart rate variability']);
       await r51.pumpSettings(tester, backend: backend, map: {}, hc: hc);
       await r51.openConnectedApps(tester);
+      await r51.openConnectedTile(tester, 'connected_tile_health_connect');
       expect(find.text('Partially connected'), findsOneWidget);
       expect(find.text(expectedCopy), findsOneWidget);
       // The generic line is replaced, not stacked on top.
@@ -537,6 +538,7 @@ void main() {
       final hc = _SettingsFakeHc(const []);
       await r51.pumpSettings(tester, backend: backend, map: {}, hc: hc);
       await r51.openConnectedApps(tester);
+      await r51.openConnectedTile(tester, 'connected_tile_health_connect');
       expect(find.text('Partially connected'), findsOneWidget);
       expect(
           find.text(
@@ -582,6 +584,7 @@ void main() {
       await pumpSettingsWithHistory(tester,
           historyStore: store, hc: _SettingsFakeHc(const []));
       await r51.openConnectedApps(tester);
+      await r51.openConnectedTile(tester, 'connected_tile_health_connect');
       expect(
           find.text('Last HRV sync check: the read failed. '
               '0 samples read, 0 days.'),
@@ -603,6 +606,7 @@ void main() {
       await pumpSettingsWithHistory(tester,
           historyStore: store, hc: _SettingsFakeHc(const []));
       await r51.openConnectedApps(tester);
+      await r51.openConnectedTile(tester, 'connected_tile_health_connect');
       expect(
           find.text('Last HRV sync check: some data could not be read. '
               '132 samples read, 29 days.'),
@@ -623,6 +627,7 @@ void main() {
       await pumpSettingsWithHistory(tester,
           historyStore: store, hc: _SettingsFakeHc(const []));
       await r51.openConnectedApps(tester);
+      await r51.openConnectedTile(tester, 'connected_tile_health_connect');
       expect(find.text('Last HRV sync check: 132 samples read, 29 days.'),
           findsOneWidget);
     });
@@ -641,6 +646,7 @@ void main() {
       await pumpSettingsWithHistory(tester,
           historyStore: store, hc: _SettingsFakeHc(const []));
       await r51.openConnectedApps(tester);
+      await r51.openConnectedTile(tester, 'connected_tile_health_connect');
       expect(find.text('Last HRV sync check: 1 sample read, 1 day.'),
           findsOneWidget);
     });
@@ -652,6 +658,7 @@ void main() {
       await pumpSettingsWithHistory(tester,
           historyStore: store, hc: _SettingsFakeHc(const []));
       await r51.openConnectedApps(tester);
+      await r51.openConnectedTile(tester, 'connected_tile_health_connect');
       expect(find.textContaining('Last HRV sync check'), findsNothing);
     });
   });

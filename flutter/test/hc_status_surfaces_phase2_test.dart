@@ -417,6 +417,9 @@ void main() {
       final backend = r30g.LinkBackend()..pullBody = r29.pull();
       await r51.pumpSettings(tester, backend: backend, map: {}, hc: hc);
       await r51.openConnectedApps(tester);
+      // Tile grid (Dec 26, 2026): the Juno copy lives in the Health
+      // Connect tile's detail sheet.
+      await r51.openConnectedTile(tester, 'connected_tile_health_connect');
     }
 
     testWidgets('loading (no snapshot yet) → checking line, EMPTY '
@@ -429,6 +432,7 @@ void main() {
       // frames, so the settings shell still settles around it.
       await r51.pumpSettings(tester, backend: backend, map: {}, hc: hc);
       await r51.openConnectedApps(tester);
+      await r51.openConnectedTile(tester, 'connected_tile_health_connect');
       expect(find.text('Google Health Connect'), findsWidgets);
       expect(find.text('Checking Health Connect status…'),
           findsOneWidget);

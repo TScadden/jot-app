@@ -142,6 +142,23 @@ Future<void> openConnectedApps(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+/// Connected Apps is a tile grid (Dec 26, 2026): each tile's copy and
+/// buttons live in its detail sheet, so a test that asserts that copy
+/// opens the tile first.
+Future<void> openConnectedTile(WidgetTester tester, String key) async {
+  final finder = find.byKey(ValueKey(key));
+  await tester.scrollUntilVisible(finder, 200);
+  await tester.pumpAndSettle();
+  await tester.tap(finder);
+  await tester.pumpAndSettle();
+}
+
+Future<void> closeConnectedSheet(WidgetTester tester) async {
+  Navigator.of(tester.element(find.byType(SingleChildScrollView).last))
+      .pop();
+  await tester.pumpAndSettle();
+}
+
 Future<void> backToMenu(WidgetTester tester) async {
   await tester.tap(find.byIcon(Icons.arrow_back));
   await tester.pumpAndSettle();
@@ -155,6 +172,7 @@ void main() {
       final hc = FakeHCService(HealthConnectStatus.connected);
       await pumpSettings(tester, backend: backend, map: {}, hc: hc);
       await openConnectedApps(tester);
+      await openConnectedTile(tester, 'connected_tile_health_connect');
       expect(find.text('Health Connect Active'), findsOneWidget);
       expect(find.text('Live synchronization active'), findsOneWidget);
       expect(find.text('• Connected to local device sensors'),
@@ -174,6 +192,7 @@ void main() {
       final hc = FakeHCService(HealthConnectStatus.partiallyConnected);
       await pumpSettings(tester, backend: backend, map: {}, hc: hc);
       await openConnectedApps(tester);
+      await openConnectedTile(tester, 'connected_tile_health_connect');
       expect(find.text('Partially connected'), findsOneWidget);
       expect(find.text('Grant New Permissions'), findsOneWidget);
       expect(find.text('Connect Health Data'), findsNothing);
@@ -185,6 +204,7 @@ void main() {
       final hc = FakeHCService(HealthConnectStatus.notConnected);
       await pumpSettings(tester, backend: backend, map: {}, hc: hc);
       await openConnectedApps(tester);
+      await openConnectedTile(tester, 'connected_tile_health_connect');
       expect(find.text('Connect Health Data'), findsOneWidget);
       expect(find.text('Health Connect Active'), findsNothing);
     });
@@ -198,6 +218,7 @@ void main() {
       final hc = FakeHCService(HealthConnectStatus.unavailable);
       await pumpSettings(tester, backend: backend, map: {}, hc: hc);
       await openConnectedApps(tester);
+      await openConnectedTile(tester, 'connected_tile_health_connect');
       expect(find.text('Not available on this device'), findsOneWidget);
       expect(
           find.text(
@@ -227,6 +248,7 @@ void main() {
       );
       await pumpSettings(tester, backend: backend, map: {}, hc: hc);
       await openConnectedApps(tester);
+      await openConnectedTile(tester, 'connected_tile_health_connect');
       expect(find.text('Connect Health Data'), findsNothing);
       expect(
           find.text(
@@ -247,13 +269,16 @@ void main() {
       final hc = FakeHCService(HealthConnectStatus.notConnected);
       await pumpSettings(tester, backend: backend, map: {}, hc: hc);
       await openConnectedApps(tester);
+      await openConnectedTile(tester, 'connected_tile_health_connect');
       expect(find.text('Connect Health Data'), findsOneWidget);
       final callsBefore = hc.statusCalls;
+      await closeConnectedSheet(tester);
       await backToMenu(tester);
       // The connection happens "elsewhere" (e.g. the Data
       // Connections screen / system permissions).
       hc.status = HealthConnectStatus.connected;
       await openConnectedApps(tester);
+      await openConnectedTile(tester, 'connected_tile_health_connect');
       expect(hc.statusCalls, greaterThan(callsBefore));
       expect(find.text('Health Connect Active'), findsOneWidget);
       expect(find.text('Connect Health Data'), findsNothing);
@@ -273,6 +298,7 @@ void main() {
           map: map,
           hc: FakeHCService(HealthConnectStatus.notConnected));
       await openConnectedApps(tester);
+      await openConnectedTile(tester, 'connected_tile_google');
       expect(find.text('Google Account Connected'), findsOneWidget);
       expect(find.text('Connected as person@example.com'),
           findsOneWidget);
@@ -289,6 +315,7 @@ void main() {
           map: {},
           hc: FakeHCService(HealthConnectStatus.notConnected));
       await openConnectedApps(tester);
+      await openConnectedTile(tester, 'connected_tile_google');
       expect(find.byKey(const ValueKey('connect_google_button')),
           findsOneWidget);
       expect(find.text('Google Account Connected'), findsNothing);
@@ -305,7 +332,9 @@ void main() {
           map: map,
           hc: FakeHCService(HealthConnectStatus.notConnected));
       await openConnectedApps(tester);
+      await openConnectedTile(tester, 'connected_tile_google');
       expect(find.text('Google Account Connected'), findsNothing);
+      await closeConnectedSheet(tester);
       await backToMenu(tester);
       // Simulate the Round 51 login seed landing while Settings
       // stays alive in the shell.
@@ -314,9 +343,12 @@ void main() {
       map[SettingsStore.googleCalendarConnectedKey] = 'true';
       map[SettingsStore.googleCalendarEmailKey] = 'person@example.com';
       await openConnectedApps(tester);
+      await openConnectedTile(tester, 'connected_tile_google');
       expect(find.text('Google Account Connected'), findsOneWidget);
       expect(find.text('Connected as person@example.com'),
           findsWidgets);
+      await closeConnectedSheet(tester);
+      await openConnectedTile(tester, 'connected_tile_calendar');
       expect(find.text('Google Calendar Active'), findsOneWidget);
     });
 
@@ -335,6 +367,7 @@ void main() {
           map: map,
           hc: FakeHCService(HealthConnectStatus.notConnected));
       await openConnectedApps(tester);
+      await openConnectedTile(tester, 'connected_tile_google');
       expect(find.text('Google Account Connected'), findsOneWidget);
       await tester
           .tap(find.byKey(const ValueKey('disconnect_google_button')));
@@ -361,6 +394,7 @@ void main() {
           map: map,
           hc: FakeHCService(HealthConnectStatus.notConnected));
       await openConnectedApps(tester);
+      await openConnectedTile(tester, 'connected_tile_calendar');
       expect(find.text('Google Calendar Active'), findsOneWidget);
       expect(find.text('Connected as person@example.com'),
           findsOneWidget);
@@ -377,6 +411,7 @@ void main() {
           map: {},
           hc: FakeHCService(HealthConnectStatus.notConnected));
       await openConnectedApps(tester);
+      await openConnectedTile(tester, 'connected_tile_calendar');
       expect(find.byKey(const ValueKey('connect_calendar_button')),
           findsOneWidget);
       expect(find.text('Google Calendar Active'), findsNothing);

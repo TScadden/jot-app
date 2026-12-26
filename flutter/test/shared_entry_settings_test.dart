@@ -31,20 +31,19 @@ void main() {
 
     final entry = find.byKey(const ValueKey('shared_entry'));
     expect(entry, findsOneWidget);
-    expect(find.text('SHARING'), findsOneWidget);
     expect(
       find.text("See who you're sharing with and what they can see."),
       findsOneWidget,
     );
 
-    // Positional proof of separateness: the entry's card starts
-    // below the Connect an AI button and ends above the
-    // Advanced Data Sources section.
+    // Positional proof of separateness (tile grid, Dec 26, 2026):
+    // the Shared tile sits in ACCOUNTS, below the AI tile and above
+    // the Advanced Data Sources section — it is never nested in the
+    // Connect an AI area.
     final entryRect = tester.getRect(entry);
-    final connectRect =
-        tester.getRect(find.byKey(const ValueKey('connect_ai_entry')));
+    final aiRect = tester.getRect(find.byKey(const ValueKey('connected_tile_ai')));
     final advancedRect = tester.getRect(find.text('ADVANCED DATA SOURCES'));
-    expect(entryRect.top, greaterThan(connectRect.bottom));
+    expect(entryRect.top, greaterThan(aiRect.bottom));
     expect(entryRect.bottom, lessThan(advancedRect.top));
 
     // Tapping opens the Shared screen: its app-bar title and

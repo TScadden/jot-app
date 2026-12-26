@@ -304,6 +304,8 @@ flutter:
     - assets/images/onboarding_avatar_woman2.png
     - assets/images/ic_health_connect.png
     - assets/health_providers/
+    # AI apps (Dec 26, 2026) — marks for the Connected Apps AI tile.
+    - assets/ai_providers/
     - assets/images/bandit_avatar.png
     - assets/images/bandit_avatar_blink.png
     - assets/images/bandit_full.png

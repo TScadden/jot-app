@@ -55,11 +55,7 @@ Future<void> _openCard(WidgetTester tester, _BgHc hc) async {
   final backend = r30g.LinkBackend()..pullBody = r29.pull();
   await r51.pumpSettings(tester, backend: backend, map: {}, hc: hc);
   await r51.openConnectedApps(tester);
-  await tester.scrollUntilVisible(
-    find.text('Background Health Sync'),
-    200,
-  );
-  await tester.pumpAndSettle();
+  await r51.openConnectedTile(tester, 'connected_tile_background_sync');
 }
 
 void main() {

@@ -71,6 +71,13 @@ Future<void> pumpConnectedApps(
   await tester.pumpAndSettle();
   await tester.tap(find.byKey(const ValueKey('menu_connected_apps')));
   await tester.pumpAndSettle();
+  // Connected Apps is a tile grid (Dec 26, 2026): the Apple row's
+  // copy and buttons live in its detail sheet.
+  final tile = find.byKey(const ValueKey('connected_tile_apple'));
+  await tester.scrollUntilVisible(tile, 200);
+  await tester.pumpAndSettle();
+  await tester.tap(tile);
+  await tester.pumpAndSettle();
 }
 
 Future<void> tapKey(WidgetTester tester, String key) async {
