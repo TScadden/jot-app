@@ -628,7 +628,7 @@ class _RunRow extends StatelessWidget {
         borderRadius: BorderRadius.circular(16),
         onTap: () => onTap(record),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(16),
             border: Border.all(color: NotelColors.cardBorder),
@@ -650,7 +650,7 @@ class _RunRow extends StatelessWidget {
                         color: NotelColors.textPrimary,
                       ),
                     ),
-                    const SizedBox(height: 3),
+                    const SizedBox(height: 4),
                     Text(
                       parts.join(' · '),
                       style: TextStyle(
@@ -698,7 +698,7 @@ class _AutoRunRow extends StatelessWidget {
         borderRadius: BorderRadius.circular(16),
         onTap: () => onTap(summary),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(16),
             border: Border.all(color: NotelColors.cardBorder),
@@ -725,7 +725,7 @@ class _AutoRunRow extends StatelessWidget {
                         color: NotelColors.textPrimary,
                       ),
                     ),
-                    const SizedBox(height: 3),
+                    const SizedBox(height: 4),
                     Text(
                       parts.join(' · '),
                       style: TextStyle(

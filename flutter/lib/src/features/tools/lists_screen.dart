@@ -616,7 +616,7 @@ class _ListsScreenState extends State<ListsScreen> {
     if (_loading) {
       return const SkeletonGroup(
         child: Padding(
-          padding: EdgeInsets.fromLTRB(16, 16, 16, 110),
+          padding: EdgeInsets.fromLTRB(16, 16, 16, 112),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -698,7 +698,7 @@ class _ListsScreenState extends State<ListsScreen> {
       );
     }
     return ListView.separated(
-      padding: EdgeInsets.fromLTRB(16, searchable ? 0 : 8, 16, 110),
+      padding: EdgeInsets.fromLTRB(16, searchable ? 0 : 8, 16, 112),
       itemCount: shown.length + (searchable ? 1 : 0),
       separatorBuilder: (_, _) => const SizedBox(height: 10),
       itemBuilder: (context, i) {
@@ -804,7 +804,7 @@ class _ListsScreenState extends State<ListsScreen> {
           filled: true,
           fillColor: NotelColors.surfaceHigh.withValues(alpha: 0.10),
           contentPadding: const EdgeInsets.symmetric(
-            horizontal: 14,
+            horizontal: 16,
             vertical: 12,
           ),
           border: OutlineInputBorder(
@@ -857,7 +857,7 @@ class _ListsScreenState extends State<ListsScreen> {
               }
             }),
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
+              padding: const EdgeInsets.fromLTRB(16, 12, 10, 12),
               child: Row(
                 children: [
                   Container(
@@ -890,7 +890,7 @@ class _ListsScreenState extends State<ListsScreen> {
                           overflow: TextOverflow.ellipsis,
                         ),
                         if (count == 0) ...[
-                          const SizedBox(height: 3),
+                          const SizedBox(height: 4),
                           Text(
                             'No items yet',
                             style: TextStyle(
@@ -906,8 +906,8 @@ class _ListsScreenState extends State<ListsScreen> {
                   if (count > 0)
                     Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 9,
-                        vertical: 3,
+                        horizontal: 8,
+                        vertical: 4,
                       ),
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(10),
@@ -946,7 +946,7 @@ class _ListsScreenState extends State<ListsScreen> {
             Divider(height: 1, color: NotelColors.legacyDarkDivider),
             if (count == 0)
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
                 child: Align(
                   alignment: Alignment.centerLeft,
                   child: Text(
@@ -977,7 +977,7 @@ class _ListsScreenState extends State<ListsScreen> {
               ),
             Divider(height: 1, color: NotelColors.legacyDarkDivider),
             Padding(
-              padding: const EdgeInsets.fromLTRB(14, 12, 14, 4),
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
               child: _AddItemField(
                 enabled: _canWrite,
                 onAdd: (text) => _mutate(
@@ -1003,7 +1003,7 @@ class _ListsScreenState extends State<ListsScreen> {
     final text = list.items[itemIndex];
     if (_editing == (listIndex, itemIndex)) {
       return Padding(
-        padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
         child: _EditItemField(
           initial: text,
           onSave: (newText) => _mutate(
@@ -1034,14 +1034,14 @@ class _ListsScreenState extends State<ListsScreen> {
             ? null
             : () => setState(() => _editing = (listIndex, itemIndex)),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 9, 8, 9),
+          padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Container(
                 width: 6,
                 height: 6,
-                margin: const EdgeInsets.only(top: 7),
+                margin: const EdgeInsets.only(top: 8),
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   color: NotelColors.primary.withValues(alpha: 0.75),
@@ -1287,7 +1287,7 @@ class _AddItemFieldState extends State<_AddItemField> {
                     ),
                   ),
                   contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 14,
+                    horizontal: 16,
                     vertical: 12,
                   ),
                 ),

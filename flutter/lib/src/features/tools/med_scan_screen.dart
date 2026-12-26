@@ -517,7 +517,7 @@ class _MedScanScreenState extends State<MedScanScreen> {
         ),
         // §6 barcode lookup disclosure, footer of barcode mode.
         Padding(
-          padding: EdgeInsets.fromLTRB(16, 4, 16, 14),
+          padding: EdgeInsets.fromLTRB(16, 4, 16, 16),
           child: Text(
             MedScanStrings.barcodeLookupNote,
             style: TextStyle(fontSize: 11, color: NotelColors.textSecondary),

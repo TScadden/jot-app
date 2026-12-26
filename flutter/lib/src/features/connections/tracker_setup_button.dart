@@ -60,7 +60,7 @@ class UniversalHealthPicker extends StatelessWidget {
                 'You can choose what your phone shares with Tabs.',
                 style: TextStyle(color: NotelColors.textSecondary),
               ),
-              const SizedBox(height: 18),
+              const SizedBox(height: 16),
               for (final option in HealthPickerSource.values)
                 _SourceRow(
                   option: option,

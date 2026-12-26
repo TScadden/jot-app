@@ -83,7 +83,7 @@ class _LabsReportDetailScreenState extends State<LabsReportDetailScreen> {
       children: [
         tile,
         Padding(
-          padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
           child: TextButton(
             key: ValueKey('labs_about_button_${row.id}'),
             onPressed: () => showLabsAboutTestSheet(context,
@@ -311,7 +311,7 @@ class _LabsReportDetailScreenState extends State<LabsReportDetailScreen> {
                       padding: const EdgeInsets.all(16),
                       children: const [
                         SkeletonBox(height: 120, radius: 18),
-                        SizedBox(height: 18),
+                        SizedBox(height: 16),
                         SkeletonBox(height: 220, radius: 18),
                       ],
                     ),
@@ -392,7 +392,7 @@ class _LabsReportDetailScreenState extends State<LabsReportDetailScreen> {
             borderRadius: BorderRadius.circular(18),
             onTap: () => setState(() => _showAllPanels = !_showAllPanels),
             child: LabCard(
-              padding: const EdgeInsets.all(13),
+              padding: const EdgeInsets.all(12),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
@@ -460,7 +460,7 @@ class _Chip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
         decoration: BoxDecoration(
           color: warn
               ? NotelColors.warning.withValues(alpha: 0.14)

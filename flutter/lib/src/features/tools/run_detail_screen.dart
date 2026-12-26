@@ -252,13 +252,13 @@ class _RunDetailScreenState extends State<RunDetailScreen> {
                     children: [
                       SizedBox(height: _hasRoute ? kRunMapWindow : 12),
                       _pills(),
-                      const SizedBox(height: 14),
+                      const SizedBox(height: 16),
                       _splitsSection(),
                       if (rest.isNotEmpty) ...[
-                        const SizedBox(height: 18),
+                        const SizedBox(height: 16),
                         _statsTable(rest),
                       ],
-                      const SizedBox(height: 22),
+                      const SizedBox(height: 24),
                       if (run.hrSeries.isEmpty)
                         Text(
                           kRunNoHeartRate,
@@ -390,11 +390,11 @@ class _RunDetailScreenState extends State<RunDetailScreen> {
     return Row(
       children: [
         for (var i = 0; i < pills.length; i++) ...[
-          if (i > 0) const SizedBox(width: 9),
+          if (i > 0) const SizedBox(width: 8),
           Expanded(
             child: _glass(
               radius: 20,
-              padding: const EdgeInsets.fromLTRB(13, 11, 13, 13),
+              padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -403,7 +403,7 @@ class _RunDetailScreenState extends State<RunDetailScreen> {
                     style: TextStyle(
                         fontSize: 11.5, color: NotelColors.textSecondary),
                   ),
-                  const SizedBox(height: 5),
+                  const SizedBox(height: 4),
                   FittedBox(
                     fit: BoxFit.scaleDown,
                     alignment: Alignment.centerLeft,
@@ -428,7 +428,7 @@ class _RunDetailScreenState extends State<RunDetailScreen> {
   Widget _glass({
     required Widget child,
     double radius = 20,
-    EdgeInsets padding = const EdgeInsets.all(14),
+    EdgeInsets padding = const EdgeInsets.all(16),
     bool accent = false,
   }) =>
       Container(
@@ -504,7 +504,7 @@ class _RunDetailScreenState extends State<RunDetailScreen> {
         child: _glass(
           accent: open,
           radius: open ? 24 : 20,
-          padding: EdgeInsets.fromLTRB(16, open ? 14 : 12, 16, open ? 15 : 13),
+          padding: EdgeInsets.fromLTRB(16, open ? 16 : 12, 16, open ? 16 : 12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -548,7 +548,7 @@ class _RunDetailScreenState extends State<RunDetailScreen> {
                 ],
               ),
               if (open) ...[
-                const SizedBox(height: 14),
+                const SizedBox(height: 16),
                 Row(
                   children: [
                     _splitStat('Time', formatRunDuration(split.durationSec)),
@@ -578,7 +578,7 @@ class _RunDetailScreenState extends State<RunDetailScreen> {
               label,
               style: TextStyle(fontSize: 11, color: NotelColors.textSecondary),
             ),
-            const SizedBox(height: 3),
+            const SizedBox(height: 4),
             Text(
               value,
               style: TextStyle(

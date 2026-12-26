@@ -922,7 +922,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
       body: _loading
           ? const SkeletonGroup(
               child: Padding(
-                padding: EdgeInsets.fromLTRB(16, 16, 16, 110),
+                padding: EdgeInsets.fromLTRB(16, 16, 16, 112),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -936,7 +936,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
               ),
             )
           : ListView(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 110),
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 112),
               children: [
                 if (_readOnly) SavedToolBanner(refreshing: _fetching, onRetry: _load),
                 if (_recordsUnavailable)
@@ -999,7 +999,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
         borderRadius: BorderRadius.circular(26),
         border: Border.all(color: NotelColors.legacyDarkHairline),
       ),
-      padding: const EdgeInsets.fromLTRB(14, 14, 14, 10),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1208,7 +1208,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
   Widget _zoneMarker(_PlacedMarker m) {
     return Container(
       constraints: const BoxConstraints(maxWidth: 168),
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
         color: const Color(0xCC0A0C16),
         borderRadius: BorderRadius.circular(999),
@@ -1260,7 +1260,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
     const day = 24 * 60 * 60 * 1000;
     final items = _clearsToday();
     return Container(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
       decoration: BoxDecoration(
         color: NotelColors.surface.withValues(alpha: 0.85),
         borderRadius: BorderRadius.circular(22),
@@ -1489,7 +1489,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
     required void Function(String) onSelect,
   }) {
     return Container(
-      padding: const EdgeInsets.all(3),
+      padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
         color: NotelColors.legacyDarkHairlineFaint,
         borderRadius: BorderRadius.circular(999),
@@ -1504,7 +1504,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
               onTap: () => onSelect(option),
               child: Container(
                 padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
+                  horizontal: 16,
                   vertical: 6,
                 ),
                 decoration: BoxDecoration(
@@ -1741,7 +1741,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
                       : () => _logWorkout('$label workout'),
                   child: Container(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
+                      horizontal: 16,
                       vertical: 8,
                     ),
                     decoration: BoxDecoration(
@@ -1782,7 +1782,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
                     filled: true,
                     fillColor: NotelColors.legacyDarkHairlineFaint,
                     contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 14,
+                      horizontal: 16,
                       vertical: 12,
                     ),
                     border: OutlineInputBorder(
@@ -2060,7 +2060,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
                 color: _workoutColor,
               ),
             ),
-            const SizedBox(width: 14),
+            const SizedBox(width: 16),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -2187,7 +2187,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
                     ),
                     child: Icon(impact.icon, size: 22, color: impact.color),
                   ),
-                  const SizedBox(width: 14),
+                  const SizedBox(width: 16),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2263,7 +2263,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
                 ],
               ),
               if (expanded) ...[
-                const SizedBox(height: 14),
+                const SizedBox(height: 16),
                 Container(
                   width: double.infinity,
                   padding: const EdgeInsets.all(12),
@@ -2379,7 +2379,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
                 color: NotelColors.primary,
               ),
             ),
-            const SizedBox(width: 14),
+            const SizedBox(width: 16),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,

@@ -227,9 +227,9 @@ class _WeatherSheetState extends State<_WeatherSheet> {
     return SafeArea(
       child: SingleChildScrollView(
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24.0),
+          padding: const EdgeInsets.symmetric(horizontal: 24),
           child: Padding(
-            padding: const EdgeInsets.only(bottom: 64.0),
+            padding: const EdgeInsets.only(bottom: 64),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
@@ -283,7 +283,7 @@ class _WeatherSheetState extends State<_WeatherSheet> {
 
   Widget _buildUnavailable() {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 32.0),
+      padding: const EdgeInsets.symmetric(vertical: 32),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
@@ -570,7 +570,7 @@ class _WeatherSkeletonRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 12.0),
+      padding: const EdgeInsets.symmetric(vertical: 12),
       child: Row(
         children: [
           _skeletonBox(24, 24, 6),
@@ -649,7 +649,7 @@ class _WeatherInfoRow extends StatelessWidget {
       child: Padding(
         // Round 49 (audit H11): v12 padding made the row's tap height
         // ≈40-44dp; v16 brings it to ≥48dp. Content is unchanged.
-        padding: const EdgeInsets.symmetric(vertical: 16.0),
+        padding: const EdgeInsets.symmetric(vertical: 16),
         child: Row(
           children: [
             Text(
@@ -724,7 +724,7 @@ class _WeatherInfoRow extends StatelessWidget {
                 if (valueSuffix != null) ...[
                   const SizedBox(width: 2),
                   Padding(
-                    padding: const EdgeInsets.only(bottom: 1),
+                    padding: const EdgeInsets.only(bottom: 2),
                     child: Text(
                       valueSuffix!,
                       style: TextStyle(

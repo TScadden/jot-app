@@ -881,7 +881,7 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
       body: _loading
           ? const SkeletonGroup(
             child: Padding(
-              padding: EdgeInsets.fromLTRB(16, 16, 16, 110),
+              padding: EdgeInsets.fromLTRB(16, 16, 16, 112),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -1028,7 +1028,7 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
                 'I want to make movement part of my routine.'),
           ],
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 16),
         Text('YOUR FOCUS',
             style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800,
                 letterSpacing: 1.1, color: NotelColors.textSecondary)),
@@ -1044,7 +1044,7 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
             hintStyle: TextStyle(fontSize: 14, color: NotelColors.textSecondary),
             filled: true,
             fillColor: NotelColors.legacyDarkHairlineFaint,
-            contentPadding: const EdgeInsets.all(14),
+            contentPadding: const EdgeInsets.all(16),
             enabledBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(16),
               borderSide: BorderSide(color: NotelColors.legacyDarkHairline),
@@ -1155,7 +1155,7 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
 
   Widget _focusHowItWorks() {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(4, 18, 4, 4),
+      padding: const EdgeInsets.fromLTRB(4, 16, 4, 4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1553,7 +1553,7 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
   Widget _detailsView(FocusTest test) {
     final isCompleted = test.isCompleted;
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 110),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 112),
       children: [
         if (_tests.length > 1) _testSelector(),
         if (_tests.length > 1) const SizedBox(height: 16),
@@ -1616,7 +1616,7 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
                 color: NotelColors.error.withValues(alpha: 0.35)),
             shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(16)),
-            padding: const EdgeInsets.symmetric(vertical: 14),
+            padding: const EdgeInsets.symmetric(vertical: 16),
           ),
           child: Text('Cancel Experiment',
               style: TextStyle(
@@ -1627,7 +1627,7 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
           onTap: _openJotTracker,
           borderRadius: BorderRadius.circular(16),
           child: Container(
-            padding: const EdgeInsets.all(14),
+            padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
               color: NotelColors.primary.withValues(alpha: 0.07),
               borderRadius: BorderRadius.circular(16),
@@ -1691,7 +1691,7 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
       onTap: _openJotTracker,
       borderRadius: BorderRadius.circular(20),
       child: Container(
-        padding: const EdgeInsets.all(18),
+        padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
           color: NotelColors.success.withValues(alpha: 0.1),
           borderRadius: BorderRadius.circular(20),
@@ -1702,7 +1702,7 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
           children: [
             Icon(Icons.open_in_browser,
                 size: 28, color: NotelColors.success),
-            const SizedBox(width: 14),
+            const SizedBox(width: 16),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -2108,7 +2108,7 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
       children: [
         for (final week in weeks)
           Padding(
-            padding: const EdgeInsets.symmetric(vertical: 3),
+            padding: const EdgeInsets.symmetric(vertical: 4),
             child: Row(
               children: [
                 for (final dayOffset in week) ...[

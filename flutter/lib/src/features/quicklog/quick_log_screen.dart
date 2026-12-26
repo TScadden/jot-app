@@ -1555,7 +1555,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
               },
               child: SingleChildScrollView(
                 physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.only(top: 8, bottom: 110),
+                padding: const EdgeInsets.only(top: 8, bottom: 112),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -1570,7 +1570,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
                     const LogSectionTitle(
                       'Suggestions',
                       padding: EdgeInsets.only(
-                          left: 18, right: 18, top: 14, bottom: 2),
+                          left: 16, right: 16, top: 16, bottom: 2),
                     ),
                     _buildAiTray(activeCatColor),
                     _buildQuickNoteCard(activeCatColor),
@@ -1643,8 +1643,8 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
           filled: true,
           fillColor: NotelColors.surface,
           contentPadding: const EdgeInsets.symmetric(
-            horizontal: 18,
-            vertical: 18,
+            horizontal: 16,
+            vertical: 16,
           ),
           enabledBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(18),
@@ -1715,7 +1715,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
   Widget _buildCategoriesLabel() {
     return const LogSectionTitle(
       'Categories',
-      padding: EdgeInsets.only(left: 18, right: 18, top: 14, bottom: 6),
+      padding: EdgeInsets.only(left: 16, right: 16, top: 16, bottom: 6),
     );
   }
 
@@ -1861,7 +1861,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
         child: Center(
           child: Container(
             height: 40,
-            padding: const EdgeInsets.symmetric(horizontal: 14),
+            padding: const EdgeInsets.symmetric(horizontal: 16),
             decoration: logFlatDecoration(),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -1890,7 +1890,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       children: [
         const LogSectionTitle(
           'Recent',
-          padding: EdgeInsets.only(left: 18, right: 18, top: 14, bottom: 6),
+          padding: EdgeInsets.only(left: 16, right: 16, top: 16, bottom: 6),
         ),
         SizedBox(
           // R49 Q2: row 44→48 so the chips' hit area reaches 48dp
@@ -1915,7 +1915,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
                   child: Center(
                     child: Container(
                       height: 40,
-                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
                       decoration: logFlatDecoration(),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
@@ -2053,7 +2053,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       // the bare "No suggestions loaded" line + text link.
       final catName = _selectedCategory?.name;
       body = Container(
-        padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
+        padding: const EdgeInsets.fromLTRB(16, 16, 12, 16),
         decoration: logCardDecoration(radius: 20),
         child: Row(
           children: [
@@ -2066,7 +2066,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
               ),
               child: Icon(Icons.auto_awesome, color: NotelColors.primaryText),
             ),
-            const SizedBox(width: 14),
+            const SizedBox(width: 16),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -2171,7 +2171,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
         constraints: const BoxConstraints(minHeight: 48),
         alignment: Alignment.centerLeft,
         margin: const EdgeInsets.only(right: 10),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         decoration: selected
             ? logFlatDecoration(
                 radius: 14, color: activeCatColor, border: activeCatColor)

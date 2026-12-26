@@ -402,7 +402,7 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
         !data.isEmpty && (_loaded != null || !_loadInFlight || _loadTimedOut);
     final lastSyncedAt = data.lastSyncedAt;
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 6.0),
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       // Home finish (Dec 3, 2026): the SAME shared NotelGlass
       // treatment as the Today card in Dark; in Light the card
       // keeps the flat surface construction below (D-1). The
@@ -654,13 +654,13 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
     }
     final pt = data.points[i];
     return Container(
-      margin: const EdgeInsets.only(bottom: 8.0),
+      margin: const EdgeInsets.only(bottom: 8),
       decoration: BoxDecoration(
         color: NotelColors.surfaceHigh,
         borderRadius: BorderRadius.circular(8),
         border: Border.all(color: NotelColors.legacyDarkDivider, width: 1),
       ),
-      padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 8.0),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
@@ -865,7 +865,7 @@ class _MetricSelectorState extends State<_MetricSelector> {
                 border: Border.all(
                     color: NotelColors.legacyDarkDivider, width: 1),
               ),
-              padding: const EdgeInsets.only(left: 14, right: 8),
+              padding: const EdgeInsets.only(left: 16, right: 8),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -1017,8 +1017,8 @@ class _MetricDropdownPanelState extends State<_MetricDropdownPanel> {
                       constraints: const BoxConstraints(minHeight: 48),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 12.0,
-                          vertical: 12.0,
+                          horizontal: 12,
+                          vertical: 12,
                         ),
                         child: Align(
                           alignment: Alignment.centerLeft,

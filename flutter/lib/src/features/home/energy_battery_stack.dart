@@ -317,7 +317,7 @@ class EnergyBatteryStack extends StatelessWidget {
                 fillColor: fillColor,
                 fillFraction: fillFraction,
               ),
-              if (label != null) ...[const SizedBox(height: 3), label],
+              if (label != null) ...[const SizedBox(height: 4), label],
             ],
           ),
         ),
@@ -347,7 +347,7 @@ class _BatteryGlyph extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         Container(
-          padding: const EdgeInsets.all(1.5),
+          padding: const EdgeInsets.all(2),
           decoration: BoxDecoration(
             border: Border.all(color: outlineColor, width: 1.25),
             borderRadius: BorderRadius.circular(3.5),
@@ -374,7 +374,7 @@ class _BatteryGlyph extends StatelessWidget {
             ),
           ),
         ),
-        const SizedBox(width: 1),
+        const SizedBox(width: 2),
         Container(
           width: 2,
           height: 5,
@@ -399,7 +399,7 @@ class _OverPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
         color: borderColor.withValues(alpha: 0.16),
         border: Border.all(color: borderColor.withValues(alpha: 0.7), width: 1),

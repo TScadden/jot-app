@@ -201,7 +201,7 @@ class RunShareCard extends StatelessWidget {
                 Expanded(child: Padding(padding: const EdgeInsets.symmetric(horizontal: 2), child: _stat(stat))),
             ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 16),
         ],
         if (stacked && route.isNotEmpty) ...[_routeWidget(), const SizedBox(height: 8)],
         Text('Tabs', style: TextStyle(color: ink, fontSize: 23, fontWeight: FontWeight.w900, shadows: shadows)),
@@ -217,7 +217,7 @@ class RunShareCard extends StatelessWidget {
     children: [
       Text(stat.$1, textAlign: TextAlign.center, style: TextStyle(color: ink,
         fontWeight: FontWeight.w500, fontSize: stacked ? 16 : 12, shadows: shadows)),
-      const SizedBox(height: 3),
+      const SizedBox(height: 4),
       FittedBox(fit: BoxFit.scaleDown, child: Text(stat.$2,
         textAlign: TextAlign.center, style: TextStyle(color: ink,
           fontWeight: FontWeight.w800, fontSize: stacked ? 30 : 21, shadows: shadows))),

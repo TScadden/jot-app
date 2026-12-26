@@ -80,7 +80,7 @@ class RunsDashboard extends StatelessWidget {
           style: TextStyle(color: NotelColors.textPrimary, fontSize: 29, fontWeight: FontWeight.w800)),
         Text(summary.partialDistance ? 'Recorded distance · some runs have no distance' : 'Recorded running distance',
           style: TextStyle(color: NotelColors.textSecondary, fontSize: 12)),
-        const SizedBox(height: 14),
+        const SizedBox(height: 16),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [

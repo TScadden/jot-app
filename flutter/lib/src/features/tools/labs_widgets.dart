@@ -25,7 +25,7 @@ class LabFlagChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = labFlagColor(flag);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2.5),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
         color: c.withValues(alpha: 0.16),
         borderRadius: BorderRadius.circular(5),
@@ -78,10 +78,10 @@ class LabSectionLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(2, 18, 2, 10),
+      padding: const EdgeInsets.fromLTRB(2, 16, 2, 10),
       child: Row(
         children: [
-          if (leading != null) ...[leading!, const SizedBox(width: 7)],
+          if (leading != null) ...[leading!, const SizedBox(width: 8)],
           Flexible(
             child: Text(
               text,
@@ -147,7 +147,7 @@ class LabResultTile extends StatelessWidget {
       color: tinted && flag != null
           ? labFlagColor(flag).withValues(alpha: 0.05)
           : null,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
@@ -264,7 +264,7 @@ class LabsDisclaimer extends StatelessWidget {
     final style = TextStyle(
         fontSize: 11.5, height: 1.4, color: NotelColors.textSecondary);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(4, 18, 4, 8),
+      padding: const EdgeInsets.fromLTRB(4, 16, 4, 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

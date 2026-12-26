@@ -413,7 +413,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
             child: Icon(Icons.whatshot,
                 color: NotelColors.error, size: 24),
           ),
-          const SizedBox(width: 14),
+          const SizedBox(width: 16),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -785,7 +785,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
                   ],
                 ),
                 if (expanded) ...[
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 16),
                   Divider(height: 1, color: NotelColors.divider),
                   const SizedBox(height: 12),
                   Text(

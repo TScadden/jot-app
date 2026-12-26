@@ -256,8 +256,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   bottom: -6,
                   child: Container(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 9,
-                      vertical: 3,
+                      horizontal: 8,
+                      vertical: 4,
                     ),
                     decoration: BoxDecoration(
                       color: NotelColors.primary,
@@ -282,7 +282,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ],
             ),
           ),
-          const SizedBox(width: 15),
+          const SizedBox(width: 16),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -295,7 +295,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     fontWeight: FontWeight.w800,
                   ),
                 ),
-                const SizedBox(height: 11),
+                const SizedBox(height: 12),
                 ClipRRect(
                   borderRadius: BorderRadius.circular(999),
                   child: LinearProgressIndicator(
@@ -308,7 +308,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 5),
+                const SizedBox(height: 4),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
@@ -345,12 +345,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
     return Row(
       children: [
         _tile('$_currentStreak', 'Day streak'),
-        const SizedBox(width: 9),
+        const SizedBox(width: 8),
         _tile(
           badges.loaded ? '${badges.earnedBadgeCount}' : '—',
           'Badges',
         ),
-        const SizedBox(width: 9),
+        const SizedBox(width: 8),
         // Not a chest count: chests present themselves the moment
         // they drop, so a number here would almost always read 0
         // and tell nobody anything (Tyson, Dec 23 2026).
@@ -362,7 +362,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   Widget _tile(String value, String label) {
     return Expanded(
       child: _card(
-        padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 8),
+        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
         child: Column(
           children: [
             Text(
@@ -425,7 +425,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
           const SizedBox(height: 4),
           for (final rule in XpCopy.earnRules)
             Padding(
-              padding: const EdgeInsets.symmetric(vertical: 7),
+              padding: const EdgeInsets.symmetric(vertical: 8),
               child: Row(
                 children: [
                   Expanded(
@@ -681,7 +681,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 size: 20,
                 color: NotelColors.textSecondary,
               ),
-              const SizedBox(width: 14),
+              const SizedBox(width: 16),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,

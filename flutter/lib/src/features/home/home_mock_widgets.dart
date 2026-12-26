@@ -56,7 +56,7 @@ class HomeBanditBar extends StatelessWidget {
             child: CustomPaint(
               foregroundPainter: NotelGlass.rimPainter(height / 2),
               child: Padding(
-                padding: const EdgeInsets.only(left: 8, right: 14),
+                padding: const EdgeInsets.only(left: 8, right: 16),
                 child: Row(
                   children: [
                     const CoachMascotAvatar(size: 30),

@@ -367,7 +367,7 @@ class _GemStoreScreenState extends State<GemStoreScreen> {
           children: [
             Image.asset(GemCopy.iconAsset, width: 44, height: 44,
                 excludeFromSemantics: true),
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
             Text(
               'Nothing for sale right now',
               textAlign: TextAlign.center,
@@ -523,7 +523,7 @@ class _GemStoreScreenState extends State<GemStoreScreen> {
             ),
           ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(14, 4, 14, 14),
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -568,7 +568,7 @@ class _GemStoreScreenState extends State<GemStoreScreen> {
 
   Widget _chip(String text) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
         color: NotelColors.surfaceHigh,
         borderRadius: BorderRadius.circular(999),
@@ -588,7 +588,7 @@ class _GemStoreScreenState extends State<GemStoreScreen> {
   Widget _equipErrorBanner() {
     return Container(
       key: const Key('gemStoreEquipError'),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       decoration: BoxDecoration(
         color: NotelColors.surface,
         borderRadius: BorderRadius.circular(14),
@@ -644,7 +644,7 @@ class _GemStoreScreenState extends State<GemStoreScreen> {
       label: totalCover == null ? null : StoreCopy.freezeLabel(totalCover),
       child: Container(
         key: const Key('gemStoreFreezeCard'),
-        padding: const EdgeInsets.all(14),
+        padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
           color: NotelColors.surface,
           borderRadius: BorderRadius.circular(18),
@@ -683,7 +683,7 @@ class _GemStoreScreenState extends State<GemStoreScreen> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Image.asset(GemCopy.iconAsset, width: 15, height: 15),
-                      const SizedBox(width: 5),
+                      const SizedBox(width: 4),
                       Text(
                         '${GemCopy.freezePrice}',
                         style: TextStyle(
@@ -896,7 +896,7 @@ class _GemStoreScreenState extends State<GemStoreScreen> {
                         color: NotelColors.textPrimary,
                       ),
                     ),
-                    const SizedBox(height: 7),
+                    const SizedBox(height: 8),
                     Row(
                       children: [
                         Text(
@@ -983,7 +983,7 @@ class _GemStoreScreenState extends State<GemStoreScreen> {
                         color: NotelColors.textPrimary,
                       ),
                     ),
-                    const SizedBox(height: 7),
+                    const SizedBox(height: 8),
                     Row(
                       children: [
                         if (!owned)
@@ -1000,7 +1000,7 @@ class _GemStoreScreenState extends State<GemStoreScreen> {
                                   width: 15,
                                   height: 15,
                                 ),
-                                const SizedBox(width: 5),
+                                const SizedBox(width: 4),
                                 Text(
                                   '${item.price}',
                                   style: TextStyle(
@@ -1045,7 +1045,7 @@ class _GemStoreScreenState extends State<GemStoreScreen> {
 
   Widget _stateChip(String text, {required bool filled, VoidCallback? onTap}) {
     final chip = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
         color: filled ? NotelColors.primary : Colors.transparent,
         borderRadius: BorderRadius.circular(999),
@@ -1308,7 +1308,7 @@ class _GemStoreItemDetailState extends State<GemStoreItemDetail> {
                   color: NotelColors.textSecondary,
                 ),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 16),
               Text(
                 StoreCopy.eyebrow(slot),
                 key: const Key('detailEyebrow'),
@@ -1349,7 +1349,7 @@ class _GemStoreItemDetailState extends State<GemStoreItemDetail> {
                   color: NotelColors.textSecondary,
                 ),
               ),
-              const SizedBox(height: 18),
+              const SizedBox(height: 16),
               if (_successBalance != null) ...[
                 Text(
                   StoreCopy.purchaseSuccessTitle,
@@ -1521,7 +1521,7 @@ class _GemStoreItemDetailState extends State<GemStoreItemDetail> {
                 color: NotelColors.textPrimary,
               ),
             ),
-            const SizedBox(width: 14),
+            const SizedBox(width: 16),
             Expanded(
               child: FilledButton(
                 key: const Key('detailBuyButton'),

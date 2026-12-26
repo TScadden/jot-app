@@ -1357,7 +1357,7 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
       body: _loading
           ? const SkeletonGroup(
               child: Padding(
-                padding: EdgeInsets.fromLTRB(16, 16, 16, 110),
+                padding: EdgeInsets.fromLTRB(16, 16, 16, 112),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -1374,7 +1374,7 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
               color: NotelColors.primary,
               onRefresh: () => _load(isRefresh: true),
               child: ListView(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 112),
                 children: [
                   if (_readOnly) SavedToolBanner(refreshing: _networkLoading, onRetry: () => _load(isRefresh: true)),
                   if (_hcNotice != null) _noticeBanner(_hcNotice!),
@@ -1943,7 +1943,7 @@ class _AddBpDialogState extends State<_AddBpDialog> {
             child: Container(
               width: double.infinity,
               padding: const EdgeInsets.symmetric(
-                  horizontal: 14, vertical: 12),
+                  horizontal: 16, vertical: 12),
               decoration: BoxDecoration(
                 color: NotelColors.surfaceHigh,
                 borderRadius: BorderRadius.circular(12),

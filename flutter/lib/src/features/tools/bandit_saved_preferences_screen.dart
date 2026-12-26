@@ -162,7 +162,7 @@ class _BanditSavedPreferencesScreenState
             ],
             if (enabled && _items.isEmpty)
               const Padding(
-                padding: EdgeInsets.symmetric(vertical: 14),
+                padding: EdgeInsets.symmetric(vertical: 16),
                 child: Text('No saved preferences yet.'),
               ),
             for (final preference in _items)

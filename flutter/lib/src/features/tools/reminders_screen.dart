@@ -1070,7 +1070,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
     if (_loading) {
       return const SkeletonGroup(
         child: Padding(
-          padding: EdgeInsets.fromLTRB(16, 16, 16, 110),
+          padding: EdgeInsets.fromLTRB(16, 16, 16, 112),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1163,13 +1163,13 @@ class _RemindersScreenState extends State<RemindersScreen> {
       }
     }
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 112),
       children: children,
     );
   }
 
   Widget _sectionLabel(String text) => Padding(
-        padding: const EdgeInsets.fromLTRB(2, 14, 2, 8),
+        padding: const EdgeInsets.fromLTRB(2, 16, 2, 8),
         child: Text(
           text.toUpperCase(),
           style: TextStyle(
@@ -1316,7 +1316,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
               ? null
               : () => _openEditor(initial: r, rawIndex: rawIndex),
           child: Container(
-            padding: const EdgeInsets.fromLTRB(14, 12, 6, 12),
+            padding: const EdgeInsets.fromLTRB(16, 12, 6, 12),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(18),
               color: NotelColors.palette.surface,
@@ -1345,7 +1345,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
                     size: 21,
                   ),
                 ),
-                const SizedBox(width: 14),
+                const SizedBox(width: 16),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -1362,7 +1362,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
                           fontWeight: FontWeight.w600,
                         ),
                       ),
-                      const SizedBox(height: 3),
+                      const SizedBox(height: 4),
                       Text(
                         '${reminderLeadLabel(r)} · ${reminderDetailLabel(r)}',
                         style: TextStyle(

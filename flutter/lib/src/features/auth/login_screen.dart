@@ -817,7 +817,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   padding: EdgeInsets.only(top: regionTop),
                   child: SingleChildScrollView(
                     padding: const EdgeInsets.symmetric(
-                        horizontal: 20.0, vertical: 16.0),
+                        horizontal: 20, vertical: 16),
                     child: ConstrainedBox(
                       constraints: BoxConstraints(
                         minHeight: regionMinHeight,
@@ -840,9 +840,9 @@ class _LoginScreenState extends State<LoginScreen> {
                   right: 0,
                   child: Padding(
                     padding: const EdgeInsets.symmetric(
-                        horizontal: 20.0, vertical: 16.0),
+                        horizontal: 20, vertical: 16),
                     child: Padding(
-                      padding: const EdgeInsets.only(top: 8.0),
+                      padding: const EdgeInsets.only(top: 8),
                       child: AuthTopLogoHeader(onBack: widget.onBack),
                     ),
                   ),
@@ -962,7 +962,7 @@ class _LoginScreenState extends State<LoginScreen> {
             const SizedBox(height: 16),
           ],
           _buildEmailField(),
-          const SizedBox(height: 14),
+          const SizedBox(height: 16),
           if (!_isForgotPasswordMode) ...[
             _buildPasswordField(),
             const SizedBox(height: 8),

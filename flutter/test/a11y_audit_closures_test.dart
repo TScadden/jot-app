@@ -239,13 +239,14 @@ void main() {
           greaterThanOrEqualTo(48));
 
       // The visible pill itself is unchanged (~28dp: 6+6 padding +
-      // 13sp text + icon row).
+      // 13sp text + icon row). Horizontal padding is 16 since the
+      // app moved onto the 4dp spacing scale.
       final pill = find.ancestor(
         of: find.text('Done'),
         matching: find.byWidgetPredicate((w) =>
             w is Container &&
             w.padding ==
-                const EdgeInsets.symmetric(horizontal: 14, vertical: 6)),
+                const EdgeInsets.symmetric(horizontal: 16, vertical: 6)),
       );
       expect(pill, findsOneWidget);
       expect(tester.getSize(pill).height, lessThan(48));

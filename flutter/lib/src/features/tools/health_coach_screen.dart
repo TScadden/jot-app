@@ -2086,7 +2086,7 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
     if (_loading) {
       return const SkeletonGroup(
         child: Padding(
-          padding: EdgeInsets.fromLTRB(16, 16, 16, 110),
+          padding: EdgeInsets.fromLTRB(16, 16, 16, 112),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -2181,7 +2181,7 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
           ),
         if (_sessions.isNotEmpty)
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 22, 16, 0),
+            padding: const EdgeInsets.fromLTRB(16, 24, 16, 0),
             child: Text(
               'Recent',
               style: Theme.of(context).textTheme.labelLarge?.copyWith(
@@ -2192,7 +2192,7 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
         Expanded(
           child: _sessions.isEmpty
               ? ListView(
-                  padding: const EdgeInsets.fromLTRB(24, 42, 24, 24),
+                  padding: const EdgeInsets.fromLTRB(24, 40, 24, 24),
                   children: [
                     CoachMascotFigure(
                         height: 96, semanticLabel: '$kCoachName, Tabs Coach'),
@@ -4575,7 +4575,7 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
               itemCount: _messages.length,
               separatorBuilder: (context, _) =>
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 16),
               itemBuilder: (context, i) {
                 final rawMessage = _messages[i];
                 final supportLead = widget.banditDesign && rawMessage.role == 'coach'
@@ -4675,7 +4675,7 @@ class _PreferenceProposal extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Container(
     margin: const EdgeInsets.only(top: 10, left: 24),
-    padding: const EdgeInsets.all(14),
+    padding: const EdgeInsets.all(16),
     decoration: BoxDecoration(
       color: NotelColors.surfaceHigh,
       borderRadius: BorderRadius.circular(16),
@@ -4688,7 +4688,7 @@ class _PreferenceProposal extends StatelessWidget {
           style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: 6),
         Text(text, style: TextStyle(color: NotelColors.textPrimary)),
-        const SizedBox(height: 5),
+        const SizedBox(height: 4),
         Text('On this device', style: TextStyle(color: NotelColors.textSecondary)),
         const SizedBox(height: 8),
         Wrap(
@@ -4719,7 +4719,7 @@ class _DisclaimerBanner extends StatelessWidget {
     return Container(
       margin: inChat ? const EdgeInsets.only(bottom: 12)
           : const EdgeInsets.fromLTRB(16, 4, 16, 8),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       decoration: BoxDecoration(
         color: NotelColors.primary.withValues(alpha: 0.06),
         borderRadius: BorderRadius.circular(10),
@@ -4828,7 +4828,7 @@ class _CrisisResourcesCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-      padding: const EdgeInsets.fromLTRB(14, 10, 14, 4),
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
       decoration: BoxDecoration(
         color: NotelColors.primary.withValues(alpha: 0.06),
         borderRadius: BorderRadius.circular(10),
@@ -5075,7 +5075,7 @@ class _ChatBubble extends StatelessWidget {
               Container(
                 padding: EdgeInsets.symmetric(
                   horizontal: simpleApprovalLabels && !isUser && !isError ? 4 : 16,
-                  vertical: simpleApprovalLabels && !isUser && !isError ? 7 : 12,
+                  vertical: simpleApprovalLabels && !isUser && !isError ? 8 : 12,
                 ),
                 decoration: BoxDecoration(color: color, borderRadius: radius),
                 child: isLoading
@@ -5774,7 +5774,7 @@ class _InputBar extends StatelessWidget {
                   fillColor:
                       NotelColors.surfaceHigh.withValues(alpha: 0.25),
                   contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 18, vertical: 12),
+                      horizontal: 16, vertical: 12),
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(24),
                     borderSide: BorderSide(

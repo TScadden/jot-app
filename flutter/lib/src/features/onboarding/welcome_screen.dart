@@ -50,14 +50,14 @@ class WelcomeScreen extends StatelessWidget {
               constraints: BoxConstraints(minHeight: constraints.maxHeight),
               child: Padding(
                 padding: const EdgeInsets.symmetric(
-                    horizontal: 20.0, vertical: 16.0),
+                    horizontal: 20, vertical: 16),
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
                     // TOP LOGO HEADER (no back / skip on welcome) — pinned top.
                     const Padding(
-                      padding: EdgeInsets.only(top: 8.0),
+                      padding: EdgeInsets.only(top: 8),
                       child: _WelcomeHeader(),
                     ),
                     // AVATAR + CALLOUT ROWS — middle section. spaceBetween puts
@@ -115,7 +115,7 @@ class WelcomeScreen extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         const Padding(
-                          padding: EdgeInsets.only(bottom: 16.0),
+                          padding: EdgeInsets.only(bottom: 16),
                           child: Column(
                             children: [
                               Text(
@@ -242,7 +242,7 @@ class _AvatarRow extends StatelessWidget {
     final avatar = Container(
       width: 58,
       height: 58,
-      padding: const EdgeInsets.all(3),
+      padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
         shape: BoxShape.circle,
         gradient: RadialGradient(
@@ -306,7 +306,7 @@ class _CalloutChip extends StatelessWidget {
         ),
         child: Padding(
           padding:
-              const EdgeInsets.symmetric(horizontal: 14.0, vertical: 10.0),
+              const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [

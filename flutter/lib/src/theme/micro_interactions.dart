@@ -265,7 +265,7 @@ class _ProgressInPlaceButtonState extends State<ProgressInPlaceButton> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(Icons.check_rounded, size: 17, color: widget.color),
-            const SizedBox(width: 5),
+            const SizedBox(width: 4),
             Text(widget.doneLabel, style: style),
           ],
         ),

@@ -1218,7 +1218,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
       // and allow explicit read only under the validated current scope.
       if (withings == null) return errorCard;
       return ListView(
-        padding: const EdgeInsets.fromLTRB(16, 24, 16, 110),
+        padding: const EdgeInsets.fromLTRB(16, 24, 16, 112),
         children: [errorCard, const SizedBox(height: 24), withings],
       );
     }
@@ -1345,7 +1345,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
         ),
       );
       return ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 112),
         children: [
           for (var i = 0; i < tiles.length; i += 2) ...[
             if (i != 0) const SizedBox(height: 16),

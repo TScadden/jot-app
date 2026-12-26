@@ -354,7 +354,7 @@ class _EventCounterRotatorState extends State<EventCounterRotator>
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   for (var i = 0; i < counters.length; i++) ...[
-                    if (i > 0) const SizedBox(width: 3),
+                    if (i > 0) const SizedBox(width: 4),
                     Container(
                       width: i == _currentIndex ? 4 : 3,
                       height: i == _currentIndex ? 4 : 3,

@@ -2516,7 +2516,7 @@ class _HeartScreenState extends State<HeartScreen> {
               // Heart polish (Dec 2026): the heart sits in a soft
               // purple disc, matching the spikes and source rows.
               _iconDisc(Icons.favorite, size: 52),
-              const SizedBox(width: 14),
+              const SizedBox(width: 16),
               // GAP-13: at 3.0 text scale the label + big number
               // outgrow the card next to the 48dp icon (+35px) —
               // the column flexes and both lines shrink to fit.
@@ -2644,7 +2644,7 @@ class _HeartScreenState extends State<HeartScreen> {
         borderRadius: BorderRadius.circular(14),
         border: Border.all(color: borderColor),
       ),
-      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       child: Row(
         children: [
           Icon(icon, size: 14, color: iconColor),

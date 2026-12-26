@@ -294,7 +294,7 @@ class _ActiveContentState extends State<_ActiveContent> {
             ),
           ),
         ],
-        const SizedBox(height: 14),
+        const SizedBox(height: 16),
         const _SectionLabel('Aura phase'),
         const SizedBox(height: 8),
         Row(
@@ -315,7 +315,7 @@ class _ActiveContentState extends State<_ActiveContent> {
             ],
           ],
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 16),
         const _SectionLabel('Meds taken'),
         const SizedBox(height: 8),
         TextField(
@@ -336,10 +336,10 @@ class _ActiveContentState extends State<_ActiveContent> {
               borderSide: const BorderSide(color: NotelColors.primary),
             ),
             contentPadding:
-                const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
+                const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
           ),
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 16),
         _SectionLabel('Pain right now: $_pain / 10'),
         SliderTheme(
           data: SliderTheme.of(context).copyWith(
@@ -751,7 +751,7 @@ class _MigraineDetailsFormState extends State<MigraineDetailsForm> {
                 ],
               ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
             const _SectionLabel('Meds taken'),
             const SizedBox(height: 8),
             TextField(
@@ -771,7 +771,7 @@ class _MigraineDetailsFormState extends State<MigraineDetailsForm> {
                   borderSide: const BorderSide(color: NotelColors.primary),
                 ),
                 contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
               ),
             ),
             if (_saveError != null) ...[

@@ -1332,7 +1332,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
                   fontSize: 20,
                   fontWeight: FontWeight.w800,
                   height: 1.25)),
-          const SizedBox(height: 14),
+          const SizedBox(height: 16),
           // The eyebrow sits directly above the stat grid
           // (Mock B v3: 11.5px, 800, uppercase, letterspaced —
           // the uppercase is a render transform, like the
@@ -1344,7 +1344,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
                   fontSize: 11.5,
                   fontWeight: FontWeight.w800,
                   letterSpacing: 1.4)),
-          const SizedBox(height: 9),
+          const SizedBox(height: 8),
           for (var r = 0; r < 2; r++) ...[
             if (r > 0) const SizedBox(height: 10),
             Row(children: [
@@ -1354,7 +1354,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
               ],
             ]),
           ],
-          const SizedBox(height: 14),
+          const SizedBox(height: 16),
           Row(children: [
             Expanded(
               child: SizedBox(

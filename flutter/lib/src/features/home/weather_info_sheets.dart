@@ -201,9 +201,9 @@ void showInfoSheet({
     builder: (_) => SafeArea(
       child: SingleChildScrollView(
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24.0),
+          padding: const EdgeInsets.symmetric(horizontal: 24),
           child: Padding(
-            padding: const EdgeInsets.only(bottom: 64.0),
+            padding: const EdgeInsets.only(bottom: 64),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -242,7 +242,7 @@ Widget darkCard({required Widget child}) {
 
 Widget thinDivider() {
   return Padding(
-    padding: const EdgeInsets.symmetric(vertical: 12.0),
+    padding: const EdgeInsets.symmetric(vertical: 12),
     child: Divider(
       color: NotelColors.legacyDarkHairlineFaint,
       thickness: 0.5,

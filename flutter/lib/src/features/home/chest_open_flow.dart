@@ -1187,8 +1187,8 @@ class _ChestOpenScreenState extends State<ChestOpenScreen>
           child: Center(
             child: Container(
               padding: EdgeInsets.symmetric(
-                horizontal: 14 * s,
-                vertical: 7 * s,
+                horizontal: 16 * s,
+                vertical: 8 * s,
               ),
               decoration: BoxDecoration(
                 color: const Color(0xFF16161B),

@@ -281,7 +281,7 @@ class _CoachCard extends StatelessWidget {
             ),
           ],
         ),
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -321,7 +321,7 @@ class _CoachCard extends StatelessWidget {
                 ),
               ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
             Row(
               children: [
                 Semantics(
@@ -396,7 +396,7 @@ class _WalkthroughCurtain extends StatelessWidget {
       child: SafeArea(
         child: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(30),
+            padding: const EdgeInsets.all(32),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -430,7 +430,7 @@ class _WalkthroughCurtain extends StatelessWidget {
                     height: 1.5,
                   ),
                 ),
-                const SizedBox(height: 22),
+                const SizedBox(height: 24),
                 FilledButton(
                   key: const ValueKey('walkthrough_start'),
                   onPressed: onPrimary,
@@ -438,7 +438,7 @@ class _WalkthroughCurtain extends StatelessWidget {
                     backgroundColor: NotelColors.primary,
                     foregroundColor: NotelColors.primaryText,
                     padding: const EdgeInsets.symmetric(
-                        horizontal: 28, vertical: 14),
+                        horizontal: 28, vertical: 16),
                     shape: const StadiumBorder(),
                   ),
                   child: Text(finished ? 'Got it' : 'Show me around'),

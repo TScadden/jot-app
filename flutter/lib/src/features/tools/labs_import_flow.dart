@@ -253,7 +253,7 @@ class _LabsPickSheetState extends State<LabsPickSheet> {
             child: Container(
               width: 38,
               height: 4,
-              margin: const EdgeInsets.only(bottom: 14),
+              margin: const EdgeInsets.only(bottom: 16),
               decoration: BoxDecoration(
                 color: Colors.white.withValues(alpha: 0.25),
                 borderRadius: BorderRadius.circular(2),
@@ -351,7 +351,7 @@ class _InfoNote extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Icon(Icons.info, size: 17, color: NotelColors.textSecondary),
-        const SizedBox(width: 9),
+        const SizedBox(width: 8),
         Expanded(
           child: Text(text,
               style: TextStyle(
@@ -609,7 +609,7 @@ class _LabsImportScreenState extends State<LabsImportScreen> {
           mainAxisSize: MainAxisSize.min,
           children: [
             CircularProgressIndicator(color: NotelColors.primary),
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
             Text(label, style: TextStyle(color: NotelColors.textSecondary)),
           ],
         ),
@@ -659,7 +659,7 @@ class _LabsImportScreenState extends State<LabsImportScreen> {
             children: [
               if (widget.routedNotice != null) ...[
                 LabCard(
-                  padding: const EdgeInsets.all(14),
+                  padding: const EdgeInsets.all(16),
                   tint: NotelColors.primary.withValues(alpha: 0.07),
                   child: Text(widget.routedNotice!,
                       style: TextStyle(
@@ -670,7 +670,7 @@ class _LabsImportScreenState extends State<LabsImportScreen> {
                 const SizedBox(height: 12),
               ],
               LabCard(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
                 child: _FileRowBare(
                   name: widget.picked.name,
                   meta: LabsCopy.filePages(r.report.source, r.pageCount),
@@ -733,7 +733,7 @@ class _LabsImportScreenState extends State<LabsImportScreen> {
         Expanded(
           child: ListView(
             children: [
-              const SizedBox(height: 34),
+              const SizedBox(height: 32),
               Center(
                 child: Container(
                   width: 84,
@@ -748,7 +748,7 @@ class _LabsImportScreenState extends State<LabsImportScreen> {
                   child: Icon(Icons.check, size: 42, color: NotelColors.success),
                 ),
               ),
-              const SizedBox(height: 18),
+              const SizedBox(height: 16),
               Center(
                 child: Text(
                   already ? LabsCopy.landedAlreadyTitle : LabsCopy.landedTitle,
@@ -758,7 +758,7 @@ class _LabsImportScreenState extends State<LabsImportScreen> {
                       color: NotelColors.textPrimary),
                 ),
               ),
-              const SizedBox(height: 5),
+              const SizedBox(height: 4),
               Center(
                 child: Text(
                   LabsCopy.landedSub(formatLabDate(r.report.drawDate), title,
@@ -767,7 +767,7 @@ class _LabsImportScreenState extends State<LabsImportScreen> {
                       fontSize: 13.5, color: NotelColors.textSecondary),
                 ),
               ),
-              const SizedBox(height: 22),
+              const SizedBox(height: 24),
               LabRowsCard(rows: [
                 _LandedRow(
                   icon: Icons.science,
@@ -860,7 +860,7 @@ class _FileRowBare extends StatelessWidget {
             ),
             child: Icon(Icons.description, size: 23, color: NotelColors.error),
           ),
-          const SizedBox(width: 13),
+          const SizedBox(width: 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -891,7 +891,7 @@ class _Stat extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => LabCard(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 13),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 12),
         child: Column(
           children: [
             Text(value,
@@ -900,7 +900,7 @@ class _Stat extends StatelessWidget {
                     fontSize: small ? 16.5 : 20,
                     fontWeight: FontWeight.w800,
                     color: NotelColors.primary)),
-            const SizedBox(height: 3),
+            const SizedBox(height: 4),
             Text(label,
                 textAlign: TextAlign.center,
                 style: TextStyle(
@@ -922,7 +922,7 @@ class _PreviewRow extends StatelessWidget {
         LabsCopy.previousKept(row.prevResultLiteral!),
     ];
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       child: Row(
         children: [
           Expanded(
@@ -977,8 +977,8 @@ class _NeedsALook extends StatelessWidget {
   Widget build(BuildContext context) {
     final amber = NotelColors.warning;
     return Container(
-      margin: const EdgeInsets.only(top: 14),
-      padding: const EdgeInsets.fromLTRB(15, 14, 15, 14),
+      margin: const EdgeInsets.only(top: 16),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
       decoration: BoxDecoration(
         color: amber.withValues(alpha: 0.07),
         border: Border.all(color: amber.withValues(alpha: 0.35)),
@@ -994,7 +994,7 @@ class _NeedsALook extends StatelessWidget {
                 style: TextStyle(
                     fontSize: 14, fontWeight: FontWeight.w700, color: amber)),
           ]),
-          const SizedBox(height: 9),
+          const SizedBox(height: 8),
           for (final t in items)
             Padding(
               padding: const EdgeInsets.only(left: 4, bottom: 4),
@@ -1035,7 +1035,7 @@ class _LandedRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         child: Row(
           children: [
             Container(
@@ -1057,7 +1057,7 @@ class _LandedRow extends StatelessWidget {
                           fontSize: 14.5,
                           fontWeight: FontWeight.w600,
                           color: NotelColors.textPrimary)),
-                  const SizedBox(height: 1),
+                  const SizedBox(height: 2),
                   Text(sub,
                       style: TextStyle(
                           fontSize: 11.5, color: NotelColors.textSecondary)),

@@ -333,7 +333,7 @@ class _FriendStreakInviteScreenState extends State<FriendStreakInviteScreen> {
             ),
             // Mock: hairlines inset 16 from the card edge; rows
             // carry the rest of their own insets.
-            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
             child: Column(
               children: [
                 for (var i = 0; i < friends.length; i++) ...[
@@ -385,7 +385,7 @@ class _FriendStreakInviteScreenState extends State<FriendStreakInviteScreen> {
     // 84 (48 avatar + 18 vertical padding each side).
     return Padding(
       key: Key('friendStreakInviteRow-${friend.id}'),
-      padding: const EdgeInsets.fromLTRB(7, 18, 11, 18),
+      padding: const EdgeInsets.fromLTRB(8, 16, 12, 16),
       child: Row(
         children: [
           ExcludeSemantics(
@@ -416,7 +416,7 @@ class _FriendStreakInviteScreenState extends State<FriendStreakInviteScreen> {
                   overflow: TextOverflow.ellipsis,
                 ),
                 if (rawTag.isNotEmpty) ...[
-                  const SizedBox(height: 3),
+                  const SizedBox(height: 4),
                   Text(
                     formattedTag,
                     style: _duo(13, 700, const Color(0xFF69727E)),
@@ -445,7 +445,7 @@ class _FriendStreakInviteScreenState extends State<FriendStreakInviteScreen> {
           borderRadius: BorderRadius.circular(12),
           child: Container(
             padding: const EdgeInsets.symmetric(
-              horizontal: 13,
+              horizontal: 12,
               vertical: 6,
             ),
             decoration: BoxDecoration(

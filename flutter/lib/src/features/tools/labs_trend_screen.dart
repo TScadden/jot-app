@@ -163,7 +163,7 @@ class _LabsTrendScreenState extends State<LabsTrendScreen> {
                 fontSize: 13.5,
                 fontWeight: FontWeight.w600,
                 color: NotelColors.textSecondary)),
-        const SizedBox(height: 5),
+        const SizedBox(height: 4),
         Wrap(
           crossAxisAlignment: WrapCrossAlignment.end,
           spacing: 8,
@@ -190,7 +190,7 @@ class _LabsTrendScreenState extends State<LabsTrendScreen> {
               ),
           ],
         ),
-        const SizedBox(height: 5),
+        const SizedBox(height: 4),
         Text(
           LabsCopy.latestDraw(
               formatLabDate(latest.drawDate),
@@ -202,7 +202,7 @@ class _LabsTrendScreenState extends State<LabsTrendScreen> {
         ),
         const SizedBox(height: 16),
         LabCard(
-          padding: const EdgeInsets.fromLTRB(12, 14, 12, 8),
+          padding: const EdgeInsets.fromLTRB(12, 16, 12, 8),
           child: chartable.isEmpty
               ? Padding(
                   padding: const EdgeInsets.all(12),
@@ -278,7 +278,7 @@ class _DrawRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         child: Row(
           children: [
             Expanded(
@@ -290,7 +290,7 @@ class _DrawRow extends StatelessWidget {
                           fontSize: 14.5,
                           fontWeight: FontWeight.w600,
                           color: NotelColors.textPrimary)),
-                  const SizedBox(height: 1),
+                  const SizedBox(height: 2),
                   Text(labReportTitle(p.reportPanelNames),
                       style: TextStyle(
                           fontSize: 11.5, color: NotelColors.textSecondary)),

@@ -463,7 +463,7 @@ class _TrendsScreenState extends State<TrendsScreen> {
                     child: Icon(Icons.trending_up,
                         size: 26, color: NotelColors.primaryText),
                   ),
-                  const SizedBox(width: 14),
+                  const SizedBox(width: 16),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -569,7 +569,7 @@ class _TrendsScreenState extends State<TrendsScreen> {
           ],
         ],
 
-        const SliverToBoxAdapter(child: SizedBox(height: 110)),
+        const SliverToBoxAdapter(child: SizedBox(height: 112)),
       ],
     );
   }
@@ -1085,7 +1085,7 @@ class _SpikeEvidenceDateRow extends StatelessWidget {
           Text(evidence.date,
               style: TextStyle(fontWeight: FontWeight.w700,
                   color: NotelColors.textPrimary)),
-          const SizedBox(height: 3),
+          const SizedBox(height: 4),
           Text('$count $kind ${count == 1 ? 'start' : 'starts'} in this window',
               style: TextStyle(color: NotelColors.textPrimary)),
           if (evidence.fromCleanRead) ...[
@@ -1148,7 +1148,7 @@ class _HourlyChart extends StatelessWidget {
     const chartH = 140.0;
     final grid = NotelColors.palette.chartGrid;
     return Container(
-      padding: const EdgeInsets.fromLTRB(14, 16, 14, 12),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
       decoration: logCardDecoration(radius: 20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1255,7 +1255,7 @@ class _HourlyChart extends StatelessWidget {
         onTap: () => onHourSelected(hour),
         child: Container(
           alignment: Alignment.bottomCenter,
-          padding: const EdgeInsets.symmetric(horizontal: 1.5),
+          padding: const EdgeInsets.symmetric(horizontal: 2),
           child: Container(
             height: barH,
             decoration: BoxDecoration(

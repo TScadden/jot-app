@@ -301,7 +301,7 @@ class FriendStreakGoesUpScreenState extends State<FriendStreakGoesUpScreen>
                   key: const ValueKey('friendStreakGoesUp'),
                   radius: 16,
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 5,
+                    horizontal: 4,
                     vertical: 6,
                   ),
                   child: Column(

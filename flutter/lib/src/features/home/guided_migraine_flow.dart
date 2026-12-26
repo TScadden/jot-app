@@ -262,7 +262,7 @@ class _GuidedMigraineFlowState extends State<GuidedMigraineFlow> {
       ExcludeSemantics(child: Center(child: Image.asset(
         'assets/images/ic_tabs_note.png', width: 32, height: 32, fit: BoxFit.contain,
       ))),
-      const SizedBox(height: 14),
+      const SizedBox(height: 16),
       if (attack == null && _justFinishedId != null) ...[
         Text(logged?.id == _justFinishedId ? 'Migraine logged' : 'Saved on this phone',
             style: title, textAlign: TextAlign.center),
@@ -278,7 +278,7 @@ class _GuidedMigraineFlowState extends State<GuidedMigraineFlow> {
         _scale(title: 'How are you feeling right now?', value: _pain,
             onChanged: (v) => _pain = v, low: 'No pain', high: 'Worst pain',
             key: const ValueKey('guided_migraine_pain')),
-        const SizedBox(height: 14),
+        const SizedBox(height: 16),
         SwitchListTile(contentPadding: EdgeInsets.zero,
           title: const Text('Auto-end after 90 minutes'),
           subtitle: Text(_autoTimer ? 'Stops automatically unless you end it sooner.'
@@ -300,7 +300,7 @@ class _GuidedMigraineFlowState extends State<GuidedMigraineFlow> {
             'Auto-ends at 90 minutes.'),
         if (attack.guidedAutoTimer && !_controller.notificationPosted)
           const Text('Notifications are off. You can end the attack here.'),
-        const SizedBox(height: 22),
+        const SizedBox(height: 24),
         FilledButton(onPressed: _busy ? null : _finish,
           child: const Text('End attack')),
       ] else ...[

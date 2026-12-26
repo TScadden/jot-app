@@ -460,7 +460,7 @@ class _EmailVerificationScreenState extends State<EmailVerificationScreen> {
                     padding: EdgeInsets.only(top: regionTop),
                     child: SingleChildScrollView(
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 20.0, vertical: 16.0),
+                          horizontal: 20, vertical: 16),
                       child: ConstrainedBox(
                         constraints: BoxConstraints(
                           minHeight: regionMinHeight,
@@ -478,9 +478,9 @@ class _EmailVerificationScreenState extends State<EmailVerificationScreen> {
                     right: 0,
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 20.0, vertical: 16.0),
+                          horizontal: 20, vertical: 16),
                       child: Padding(
-                        padding: const EdgeInsets.only(top: 8.0),
+                        padding: const EdgeInsets.only(top: 8),
                         child: AuthTopLogoHeader(onBack: widget.onEscape),
                       ),
                     ),

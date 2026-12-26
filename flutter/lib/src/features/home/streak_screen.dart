@@ -271,7 +271,7 @@ class FriendStreakPairRow extends StatelessWidget {
     final nameColor = gray ? _duoMuted : _duoText;
     return Padding(
       key: Key('friendStreakPairRow-$pairId'),
-      padding: const EdgeInsets.fromLTRB(7, 14, 11, 14),
+      padding: const EdgeInsets.fromLTRB(8, 16, 12, 16),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
@@ -305,7 +305,7 @@ class FriendStreakPairRow extends StatelessWidget {
                               size: 19,
                               color: flameColor,
                             ),
-                            const SizedBox(width: 7),
+                            const SizedBox(width: 8),
                             Text(
                               '$count',
                               key: Key('friendStreakPairCount-$pairId'),
@@ -1505,12 +1505,12 @@ class _StreakScreenState extends State<StreakScreen> {
                   ),
                 ),
               ),
-              const SizedBox(width: 14),
+              const SizedBox(width: 16),
               const _DashedPlusCircle(
                 key: Key('friendStreaksBannerPlus'),
                 size: 60,
               ),
-              const SizedBox(width: 30),
+              const SizedBox(width: 32),
               const Icon(
                 Icons.local_fire_department,
                 key: Key('friendStreaksBannerFlame'),
@@ -1534,7 +1534,7 @@ class _StreakScreenState extends State<StreakScreen> {
               _outlinedCard(
                 key: const Key('friendStreaksEmptyCard'),
                 radius: 16,
-                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
                 child: Column(
                   children: [
                     _inviteFriendRow(
@@ -1608,7 +1608,7 @@ class _StreakScreenState extends State<StreakScreen> {
           _outlinedCard(
             key: const Key('friendStreaksPopulatedCard'),
             radius: 16,
-            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
             child: Column(
               children: [
                 for (var i = 0; i < rows.length; i++) ...[
@@ -1641,7 +1641,7 @@ class _StreakScreenState extends State<StreakScreen> {
     // outline, radius 11, 12px gaps).
     return Padding(
       key: Key('friendStreakIncomingRow-${invite.pairId}'),
-      padding: const EdgeInsets.fromLTRB(7, 18, 11, 18),
+      padding: const EdgeInsets.fromLTRB(8, 16, 12, 16),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
@@ -1659,14 +1659,14 @@ class _StreakScreenState extends State<StreakScreen> {
                   style: _duo(16.5, 900, _duoText),
                   overflow: TextOverflow.ellipsis,
                 ),
-                const SizedBox(height: 5),
+                const SizedBox(height: 4),
                 Text(
                   FriendStreaksCopy.incomingSubtitle,
                   style: _duo(13.5, 700, const Color(0xFFA4A4AD)),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
-                const SizedBox(height: 9),
+                const SizedBox(height: 8),
                 Row(
                   children: [
                     InkWell(
@@ -1772,7 +1772,7 @@ class _StreakScreenState extends State<StreakScreen> {
     final busy = _streakActionBusy.contains('cancel:$friendId');
     return Padding(
       key: Key('friendStreakOutgoingRow-$friendId'),
-      padding: const EdgeInsets.fromLTRB(7, 14, 11, 14),
+      padding: const EdgeInsets.fromLTRB(8, 16, 12, 16),
       child: Row(
         children: [
           _partnerAvatar(
@@ -1838,7 +1838,7 @@ class _StreakScreenState extends State<StreakScreen> {
         child: Row(
           children: [
             const _DashedPlusCircle(size: 42),
-            const SizedBox(width: 15),
+            const SizedBox(width: 16),
             Expanded(
               child: Text(
                 FriendStreaksCopy.inviteFriend,
@@ -1863,8 +1863,8 @@ class _StreakScreenState extends State<StreakScreen> {
               children: [
                 Container(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 13,
-                    vertical: 5,
+                    horizontal: 12,
+                    vertical: 4,
                   ),
                   decoration: BoxDecoration(
                     gradient: const LinearGradient(
@@ -1896,7 +1896,7 @@ class _StreakScreenState extends State<StreakScreen> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 16),
                 Semantics(
                   container: true,
                   label: '$current day streak',
@@ -1999,7 +1999,7 @@ class _StreakScreenState extends State<StreakScreen> {
               }
             },
           ),
-          const SizedBox(width: 18),
+          const SizedBox(width: 16),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -2087,7 +2087,7 @@ class _StreakScreenState extends State<StreakScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _outlinedCard(
-          padding: const EdgeInsets.fromLTRB(12, 14, 12, 16),
+          padding: const EdgeInsets.fromLTRB(12, 16, 12, 16),
           child: Column(
             children: [
               Row(
@@ -2234,7 +2234,7 @@ class _StreakScreenState extends State<StreakScreen> {
   }
 
   Widget _calendarDay(DateTime? day, String todayStr, {required bool bright}) {
-    if (day == null) return const SizedBox(height: 39);
+    if (day == null) return const SizedBox(height: 40);
     final ds = streakDayStr(day);
     final counted = state.countedDays.contains(ds);
     final restored = state.restoredDays.contains(ds);
@@ -2308,7 +2308,7 @@ class _StreakScreenState extends State<StreakScreen> {
         mainAxisSize: MainAxisSize.min,
         children: [
           swatch,
-          const SizedBox(width: 7),
+          const SizedBox(width: 8),
           Text(label, style: _duo(13.5, 700, const Color(0xFFC8CDDA))),
         ],
       );
@@ -2317,7 +2317,7 @@ class _StreakScreenState extends State<StreakScreen> {
     return Padding(
       padding: const EdgeInsets.fromLTRB(4, 16, 4, 0),
       child: Wrap(
-        spacing: 22,
+        spacing: 24,
         runSpacing: 8,
         children: [
           item(
@@ -2357,7 +2357,7 @@ class _StreakScreenState extends State<StreakScreen> {
     final upcoming = gemGoalUpcoming(current);
     final next = upcoming.first;
     return _outlinedCard(
-      padding: const EdgeInsets.fromLTRB(22, 20, 22, 16),
+      padding: const EdgeInsets.fromLTRB(24, 20, 24, 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -2466,7 +2466,7 @@ class _StreakScreenState extends State<StreakScreen> {
                                   width: 11,
                                   height: 11,
                                 ),
-                                const SizedBox(width: 3),
+                                const SizedBox(width: 4),
                                 Text(
                                   '+${gemMilestoneBonus(upcoming[s])} gems',
                                   style: _duo(9, 800, _duoPrimaryLt),
@@ -2561,7 +2561,7 @@ class _StreakScreenState extends State<StreakScreen> {
     final refillDays = _refillDays();
 
     return _outlinedCard(
-      padding: const EdgeInsets.all(22),
+      padding: const EdgeInsets.all(24),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -2574,7 +2574,7 @@ class _StreakScreenState extends State<StreakScreen> {
             ),
             child: const Icon(Icons.local_fire_department, size: 38, color: _duoFreeze),
           ),
-          const SizedBox(width: 18),
+          const SizedBox(width: 16),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -2765,7 +2765,7 @@ class _StreakScreenState extends State<StreakScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text('Get More Freezes', style: _duo(19.5, 900, _duoText)),
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
             Column(
               key: const Key('gemBuySection'),
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -2972,7 +2972,7 @@ class _StreakScreenState extends State<StreakScreen> {
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Image.asset(GemCopy.iconAsset, width: 21, height: 21),
-              const SizedBox(width: 7),
+              const SizedBox(width: 8),
               // Juno B-20: the number renders from
               // GemCopy.freezePrice, never a literal.
               Text(

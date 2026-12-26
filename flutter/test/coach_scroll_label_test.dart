@@ -48,6 +48,11 @@ import 'test_helpers.dart';
 /// up by exactly 405 (120-char reply measured 421). Growing the
 /// surface by the card's height restores the measured extents
 /// (16 / 38 / 632) and every scenario premise unchanged.
+///
+/// Recalibrated again 1165 → 1216 when the app moved onto the 4dp
+/// spacing scale: the wider bubble padding rewraps the replies and
+/// pushed every extent up by 51 (67 / 89 / 683 measured). The extra
+/// 51px of surface restores 16 / 38 / 632.
 
 TabsBackend _backendFor(String reply) {
   final store = FakeSessionStore()..token = 'tok';
@@ -71,7 +76,7 @@ TabsBackend _backendFor(String reply) {
 }
 
 Future<void> _sendOneExchange(WidgetTester tester, String reply) async {
-  tester.view.physicalSize = const Size(390, 1165);
+  tester.view.physicalSize = const Size(390, 1216);
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);

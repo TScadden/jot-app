@@ -538,8 +538,12 @@ void main() {
           ],
         ),
       );
-      expect(find.text('Hello coach'), findsOneWidget);
-      expect(find.text('Hi there'), findsOneWidget);
+      // skipOffstage, as in the test above: the §3 crisis card
+      // leaves a ~70px message viewport at the default test surface,
+      // so the second message is built but scrolled offstage. The
+      // assertions are about content, not position.
+      expect(find.text('Hello coach', skipOffstage: false), findsOneWidget);
+      expect(find.text('Hi there', skipOffstage: false), findsOneWidget);
     });
 
     testWidgets('AI failure → visible error, never a fabricated reply',

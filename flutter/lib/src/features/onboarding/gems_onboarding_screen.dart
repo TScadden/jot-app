@@ -164,7 +164,7 @@ class _GemsCard extends StatelessWidget {
                 ? Center(child: customIcon)
                 : Icon(icon, color: iconColor, size: 28),
           ),
-          const SizedBox(width: 14),
+          const SizedBox(width: 16),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,

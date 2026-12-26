@@ -145,7 +145,7 @@ class AboutTestExplanationView extends StatelessWidget {
         Text(e.disclaimer, style: mutedStyle),
         const SizedBox(height: 4),
         Text(e.notMeaning, style: mutedStyle),
-        const SizedBox(height: 18),
+        const SizedBox(height: 16),
         Text(e.restatedHeading, style: headingStyle),
         const SizedBox(height: 6),
         Text(r.analyteName,
@@ -167,11 +167,11 @@ class AboutTestExplanationView extends StatelessWidget {
           Text('Drawn ${r.drawDate}', style: mutedStyle),
         if (r.reportedDate != null)
           Text('Reported ${r.reportedDate}', style: mutedStyle),
-        const SizedBox(height: 18),
+        const SizedBox(height: 16),
         Text(e.educationHeading, style: headingStyle),
         const SizedBox(height: 6),
         Text(e.education, style: bodyStyle),
-        const SizedBox(height: 18),
+        const SizedBox(height: 16),
         Text(e.questionsHeading, style: headingStyle),
         const SizedBox(height: 6),
         for (final q in e.questions) ...[
