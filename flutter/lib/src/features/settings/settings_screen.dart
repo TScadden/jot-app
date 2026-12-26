@@ -1501,6 +1501,11 @@ class _SettingsScreenState extends State<SettingsScreen>
         ],
       ),
       body: ListView(
+        // Developer actions have their own page; start at its top
+        // instead of inheriting the main menu's footer scroll offset.
+        key: _page == _Page.debug
+            ? const ValueKey('developer_terminal_list')
+            : null,
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 110),
         children: [
           if (_page == _Page.main || _page == _Page.membership)
@@ -1712,23 +1717,26 @@ class _SettingsScreenState extends State<SettingsScreen>
           const SizedBox(height: 24),
           _sectionLabel('ONBOARDING'),
           _card([
-            ListTile(
-              key: const ValueKey('dev_replay_onboarding_walkthrough'),
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.play_circle_outline),
-              title: const Text('Replay onboarding walkthrough'),
-              subtitle: const Text('Preview the tour without resetting setup.'),
-              onTap: () {
-                if (!_data.devAccess ||
-                    !widget.allowOnboardingReplay ||
-                    ModalRoute.of(context)?.isCurrent != true ||
-                    !Navigator.of(context).canPop()) {
-                  return;
-                }
-                Navigator.of(context).pop(
-                  SettingsResult.replayOnboardingWalkthrough,
-                );
-              },
+            Material(
+              type: MaterialType.transparency,
+              child: ListTile(
+                key: const ValueKey('dev_replay_onboarding_walkthrough'),
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.play_circle_outline),
+                title: const Text('Replay onboarding walkthrough'),
+                subtitle: const Text('Preview the tour without resetting setup.'),
+                onTap: () {
+                  if (!_data.devAccess ||
+                      !widget.allowOnboardingReplay ||
+                      ModalRoute.of(context)?.isCurrent != true ||
+                      !Navigator.of(context).canPop()) {
+                    return;
+                  }
+                  Navigator.of(context).pop(
+                    SettingsResult.replayOnboardingWalkthrough,
+                  );
+                },
+              ),
             ),
           ]),
         ],

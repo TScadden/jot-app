@@ -519,10 +519,12 @@ void main() {
       final replay = find.byKey(
         const ValueKey('dev_replay_onboarding_walkthrough'),
       );
-      // Settings' sub-pages reuse the ListView; the old menu offset
-      // can still be near the bottom of the Developer Terminal.
-      await tester.scrollUntilVisible(replay, -400, scrollable: settingsScroll);
-      expect(replay, findsOneWidget);
+      // Center the real tile in the scroll viewport before tapping;
+      // a merely built tile can still sit underneath the AppBar.
+      await tester.scrollUntilVisible(replay, 300, scrollable: settingsScroll);
+      await Scrollable.ensureVisible(tester.element(replay), alignment: 0.5);
+      await tester.pump();
+      expect(replay.hitTestable(), findsOneWidget);
     }
 
     Future<void> requestReplay() async {
