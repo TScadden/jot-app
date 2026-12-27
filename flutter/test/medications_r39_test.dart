@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/settings/settings_profile.dart';
+import 'package:tabs_lab/src/features/settings/user_profile_panel.dart';
 import 'package:tabs_lab/src/features/tools/medications_screen.dart';
 
 import 'settings_r29_test.dart' as r29;
@@ -663,7 +664,7 @@ void main() {
     });
   });
 
-  group('Settings User Profile archive', () {
+  group('Profile panel User Profile archive', () {
     // Round 44 SUPERSEDES the R39 profile presentation asserted
     // here originally: the User Profile list shows ACTIVE meds
     // only, so archiving the sole med now removes the row from
@@ -687,12 +688,19 @@ void main() {
             ),
           ]),
         });
+      // Profile consolidation (Dec 27, 2026): the profile list
+      // lives in the UserProfilePanel now.
       await r29.pumpSettings(
         tester,
-        r29.host(r29.screen(
-            backend: backend, store: r29.fakeStore(<String, String>{}))),
+        MaterialApp(
+          home: Scaffold(
+            body: UserProfilePanel(
+              backend: backend,
+              settingsStore: r29.fakeStore(<String, String>{}),
+            ),
+          ),
+        ),
       );
-      await tester.tap(find.byKey(const ValueKey('menu_user_profile')));
       await tester.pumpAndSettle();
       expect(find.text('Started: Sep 2026 • Present'), findsOneWidget);
       expect(backend.invalidateCount, 0);

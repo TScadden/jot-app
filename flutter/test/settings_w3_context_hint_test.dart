@@ -348,8 +348,8 @@ void main() {
       ]);
     });
 
-    testWidgets('privacy-hidden context: no field, no hint, and the med '
-        'name leaks nowhere on the page', (tester) async {
+    testWidgets('privacy-hidden context: no field, no hint, and the '
+        'hidden context text leaks nowhere on the page', (tester) async {
       await _pumpMain(
         tester,
         userContext: 'I take Ivabradine twice daily.',
@@ -364,7 +364,23 @@ void main() {
         find.byKey(const ValueKey('personal_context_med_hint')),
         findsNothing,
       );
-      expect(find.textContaining('Ivabradine'), findsNothing);
+      // The hidden context's own words appear nowhere: no sentence
+      // fragment from it renders in any card.
+      expect(find.textContaining('twice daily'), findsNothing);
+      expect(find.textContaining('I take'), findsNothing);
+      // Profile consolidation (Dec 27, 2026): the medication NAME
+      // itself legitimately renders once — as a row of the
+      // Medications card in the embedded User Profile panel, which
+      // is the medication list's own surface, not a leak of the
+      // hidden context. (Pre-consolidation the Profile screen had
+      // no med list, so the name appeared nowhere at all.)
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('profile_user_profile_panel')),
+          matching: find.text('Ivabradine'),
+        ),
+        findsOneWidget,
+      );
     });
   });
 }

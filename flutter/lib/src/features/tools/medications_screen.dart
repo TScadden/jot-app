@@ -25,7 +25,8 @@ export 'package:tabs_lab/src/data/medications.dart';
 /// Round 18 (Team B) — Medications tool, port of the native
 /// `MedicationsScreen.kt` layout.
 ///
-/// Round 39 — this screen and Settings → User Profile now share
+/// Round 39 — this screen and the Profile screen's User Profile
+/// panel now share
 /// ONE synced source of truth: the shared [MedicationEntry] model
 /// in `data/medications.dart`. Archive/unarchive are wired for
 /// real here: archiving stamps the med's end date with today
@@ -1239,7 +1240,7 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              '• Synced: this screen shows the medications synced from your Tabs profile, the same list as Settings → User Profile. Adding, archiving, and restoring work here and sync to your profile.',
+              '• Synced: this screen shows the medications synced from your Tabs profile, the same list as your Profile. Adding, archiving, and restoring work here and sync to your profile.',
               style: TextStyle(
                 fontSize: 13,
                 color: NotelColors.textPrimary,

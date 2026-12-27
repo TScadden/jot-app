@@ -7,6 +7,7 @@ import '../../data/badge_store.dart';
 import '../../data/chest_service.dart';
 import '../../data/medications.dart';
 import '../../data/onboarding_sync_outbox.dart';
+import '../../data/health_connect_service.dart';
 import '../../data/settings_store.dart';
 import '../../data/streak_engine.dart';
 import '../../data/streak_store.dart';
@@ -15,6 +16,9 @@ import '../../data/text_caps.dart';
 import '../../data/xp_service.dart';
 import '../../theme/notel_colors.dart';
 import '../../widgets/user_avatar.dart';
+import '../settings/account_actions.dart';
+import '../settings/settings_profile.dart';
+import '../settings/user_profile_panel.dart';
 
 /// The Profile screen (founder, Dec 22, 2026).
 ///
@@ -31,6 +35,18 @@ import '../../widgets/user_avatar.dart';
 /// What is deliberately NOT here: a "next level unlocks" card.
 /// Tyson's rule (Dec 22, 2026) is that the app never promises a
 /// reward it cannot hand over, and levels unlock nothing yet.
+///
+/// Profile consolidation (Dec 27, 2026): this screen is now the
+/// ONE profile destination. The User Profile editors that used to
+/// live inside Settings (avatar, nickname, health fields,
+/// medications, conditions, Privacy & Deletion) are embedded
+/// below as a [UserProfilePanel] in this same scroll; Settings no
+/// longer carries a User Profile page, and nothing routes through
+/// Settings to reach them. The panel owns the single sync pull
+/// for the profile document and reports it up through
+/// [UserProfilePanel.onDataChanged], so the hero's nickname and
+/// avatar and the context editor below all read the SAME state
+/// the editors write — no second pull, no drift.
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({
     super.key,
@@ -40,7 +56,9 @@ class ProfileScreen extends StatefulWidget {
     this.chestService,
     this.onboardingSyncOutbox,
     this.streakStore,
-    this.onOpenUserProfile,
+    this.accountActions,
+    this.healthConnectService,
+    this.onLogout,
   });
 
   final TabsBackend? backend;
@@ -55,9 +73,16 @@ class ProfileScreen extends StatefulWidget {
   /// Injectable so a test can watch the supersession.
   final OnboardingSyncOutbox? onboardingSyncOutbox;
 
-  /// Opens Settings → User Profile, which still owns the health
-  /// profile, medications and conditions.
-  final VoidCallback? onOpenUserProfile;
+  /// Forwarded to the embedded [UserProfilePanel] (account
+  /// deletion). Injectable so tests can drive the delete flow.
+  final AccountActions? accountActions;
+
+  /// Forwarded to the embedded [UserProfilePanel] (Auto-Fill).
+  final HealthConnectService? healthConnectService;
+
+  /// Called after a successful account deletion in the embedded
+  /// panel — the app-level sign-out hand-off.
+  final VoidCallback? onLogout;
 
   @override
   State<ProfileScreen> createState() => _ProfileScreenState();
@@ -73,6 +98,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   bool _loaded = false;
   bool _contextHidden = true;
+
+  /// Set once the panel's first data report has seeded the
+  /// context editor; later panel reports (a medication push, a
+  /// nickname save) must never overwrite text the user may have
+  /// edited here since.
+  bool _contextSeeded = false;
   String _nickname = '';
   String? _avatarId;
   int _currentStreak = 0;
@@ -102,29 +133,34 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   Future<void> _load() async {
     final hidden = await _store.getUserContextHidden();
-    final body = await _backend.fetchSyncPull();
     unawaited(_xp.sync());
     // The streak loads on its own, after this: a slow or missing
     // streak record must not hold the whole screen at its spinner.
     unawaited(_loadStreak());
     if (!mounted) return;
+    setState(() => _contextHidden = hidden);
+    // The profile document itself (nickname, avatar, context,
+    // medications) arrives through the embedded panel's single
+    // pull — see [_onPanelData]. This screen deliberately does
+    // NOT fetch its own copy any more.
+  }
+
+  /// The embedded [UserProfilePanel]'s data report: the panel's
+  /// pull is the one source for the profile document, and every
+  /// landed editor change there re-reports, so the hero's
+  /// nickname/avatar and the context editor's medication hint
+  /// track the editors immediately.
+  void _onPanelData(SettingsProfileData data) {
+    if (!mounted) return;
     setState(() {
-      _contextHidden = hidden;
-      if (body != null) {
-        // The sync pull nests the profile fields under `profile`;
-        // nickname and the streak sit at the top level.
-        final profile = body['profile'];
-        final p = profile is Map ? profile : const <String, dynamic>{};
-        final ctx = p['userContext'];
-        if (ctx is String && _contextController.text.isEmpty) {
-          _contextController.text = ctx;
+      _nickname = data.nickname;
+      _avatarId = data.avatarId.isEmpty ? null : data.avatarId;
+      _medicationsRaw = data.medicationsRaw;
+      if (!_contextSeeded) {
+        _contextSeeded = true;
+        if (_contextController.text.isEmpty && data.userContext.isNotEmpty) {
+          _contextController.text = data.userContext;
         }
-        final nick = body['nickname'];
-        if (nick is String) _nickname = nick;
-        final avatar = p['avatarId'];
-        if (avatar is String && avatar.isNotEmpty) _avatarId = avatar;
-        final meds = p['medications'];
-        if (meds is String) _medicationsRaw = meds;
       }
       _loaded = true;
     });
@@ -172,9 +208,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       // replaced or cleared.
       unawaited(
         (widget.onboardingSyncOutbox ?? OnboardingSyncOutbox.instance)
-            .supersedeStagedProfileFields(const [
-          'userContext',
-        ]),
+            .supersedeStagedProfileFields(const ['userContext']),
       );
     }
     if (!mounted) return;
@@ -219,7 +253,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
               const SizedBox(height: 12),
               _contextCard(),
               const SizedBox(height: 12),
-              _moreCard(),
+              UserProfilePanel(
+                key: const ValueKey('profile_user_profile_panel'),
+                backend: _backend,
+                settingsStore: _store,
+                accountActions: widget.accountActions,
+                healthConnectService: widget.healthConnectService,
+                onboardingSyncOutbox: widget.onboardingSyncOutbox,
+                onLogout: widget.onLogout,
+                onDataChanged: _onPanelData,
+              ),
             ],
           );
         },
@@ -312,11 +355,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      XpCopy.barLine(s.xpIntoLevel, s.xpForNextLevel),
-                      style: TextStyle(
-                        color: NotelColors.textSecondary,
-                        fontSize: 11,
+                    // Large-text guard (profile consolidation,
+                    // Dec 27, 2026): at 2x text scale on a narrow
+                    // screen this line overflowed the row; it now
+                    // flexes and ellipsizes like its partner.
+                    Flexible(
+                      child: Text(
+                        XpCopy.barLine(s.xpIntoLevel, s.xpForNextLevel),
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: NotelColors.textSecondary,
+                          fontSize: 11,
+                        ),
                       ),
                     ),
                     Flexible(
@@ -346,10 +396,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       children: [
         _tile('$_currentStreak', 'Day streak'),
         const SizedBox(width: 8),
-        _tile(
-          badges.loaded ? '${badges.earnedBadgeCount}' : '—',
-          'Badges',
-        ),
+        _tile(badges.loaded ? '${badges.earnedBadgeCount}' : '—', 'Badges'),
         const SizedBox(width: 8),
         // Not a chest count: chests present themselves the moment
         // they drop, so a number here would almost always read 0
@@ -464,12 +511,17 @@ class _ProfileScreenState extends State<ProfileScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                'Personal Context',
-                style: TextStyle(
-                  color: NotelColors.textPrimary,
-                  fontWeight: FontWeight.w800,
-                  fontSize: 14,
+              // Large-text guard (profile consolidation,
+              // Dec 27, 2026): the title flexes (and wraps) instead
+              // of overflowing the row at 2x text scale.
+              Expanded(
+                child: Text(
+                  'Personal Context',
+                  style: TextStyle(
+                    color: NotelColors.textPrimary,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 14,
+                  ),
                 ),
               ),
               IconButton(
@@ -659,61 +711,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
           ),
         );
       },
-    );
-  }
-
-  /// The health profile, medications and conditions still live on
-  /// Settings → User Profile. One row to them beats a second copy
-  /// of the same editors drifting out of step with the first.
-  Widget _moreCard() {
-    return _card(
-      padding: EdgeInsets.zero,
-      child: InkWell(
-        key: const ValueKey('profile_open_user_profile'),
-        borderRadius: BorderRadius.circular(18),
-        onTap: widget.onOpenUserProfile,
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Row(
-            children: [
-              Icon(
-                Icons.favorite_border,
-                size: 20,
-                color: NotelColors.textSecondary,
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Health profile',
-                      style: TextStyle(
-                        color: NotelColors.textPrimary,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      'Age, height, weight, medications and conditions',
-                      style: TextStyle(
-                        color: NotelColors.textSecondary,
-                        fontSize: 11.5,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Icon(
-                Icons.chevron_right,
-                size: 20,
-                color: NotelColors.textSecondary,
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 

@@ -7,7 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
-import 'package:tabs_lab/src/features/settings/settings_screen.dart';
+import 'package:tabs_lab/src/features/settings/user_profile_panel.dart';
 import 'package:tabs_lab/src/features/tools/medications_screen.dart';
 
 import 'test_helpers.dart';
@@ -440,21 +440,21 @@ void main() {
       // ACTIVE meds only — escitalopram renders (active in the
       // stale list), desvenlafaxine does not, and archived rows
       // never render on this screen at all.
+      // Profile consolidation (Dec 27, 2026): the stale-snapshot
+      // surface is the UserProfilePanel now (same _mutateMedications
+      // fresh-pull splice, moved verbatim).
       await tester.pumpWidget(MaterialApp(
-        home: SettingsScreen(
-          email: 'founder@tabs.app',
-          backend: a,
-          settingsStore: SettingsStore.withStorage(
-            read: (k) async => null,
-            write: (k, v) async {},
-            delete: (k) async {},
+        home: Scaffold(
+          body: UserProfilePanel(
+            backend: a,
+            settingsStore: SettingsStore.withStorage(
+              read: (k) async => null,
+              write: (k, v) async {},
+              delete: (k) async {},
+            ),
           ),
-          notificationService: FakeReminderNotificationService(),
-          urlLauncher: (uri) async => true,
         ),
       ));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('menu_user_profile')));
       await tester.pumpAndSettle();
       expect(find.text('Escitalopram'), findsOneWidget);
       expect(find.text('Desvenlafaxine Succinate ER'), findsNothing);

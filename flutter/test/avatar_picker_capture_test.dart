@@ -12,7 +12,7 @@ import 'package:tabs_lab/src/data/gem_service.dart';
 import 'package:tabs_lab/src/data/streak_engine.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/home/streak_screen.dart';
-import 'package:tabs_lab/src/features/settings/settings_screen.dart';
+import 'package:tabs_lab/src/features/settings/user_profile_panel.dart';
 import 'package:tabs_lab/src/features/tools/community_screen.dart';
 
 import 'settings_r29_test.dart' as r29;
@@ -98,24 +98,23 @@ void main() {
       await tester.pump();
     }
 
-    /// The Settings menu rows build only after the screen's async
-    /// load lands; pumpAndSettle alone raced it once (menu key
-    /// absent at tap time). Pump in bounded steps until the key
-    /// exists, then make sure it is on screen before tapping.
+    /// The panel builds only after its async load lands;
+    /// pumpAndSettle alone raced it once (button absent at tap
+    /// time). Pump in bounded steps until the button exists, then
+    /// make sure it is on screen. (Profile consolidation, Dec 27,
+    /// 2026: this used to tap through the Settings menu's User
+    /// Profile row; the panel is hosted directly now.)
     Future<void> tapMenuProfile() async {
-      final finder = find.byKey(const ValueKey('menu_user_profile'));
+      final finder =
+          find.byKey(const ValueKey('edit_profile_picture_button'));
       for (var i = 0; i < 50 && finder.evaluate().isEmpty; i++) {
         await tester.pump(const Duration(milliseconds: 100));
       }
       expect(finder, findsOneWidget);
       await tester.ensureVisible(finder);
       await tester.pumpAndSettle();
-      await tester.tap(finder);
-      await tester.pumpAndSettle();
-      // The Settings pages share one scrollable: ensureVisible
-      // scrolled the MENU list, and that offset carries onto the
-      // profile page, hiding its first card. Reset to the top so
-      // the profile card (avatar + button) is in frame.
+      // Reset the scroll to the top so the profile card (avatar +
+      // button) is in frame.
       tester
           .state<ScrollableState>(find.byType(Scrollable).first)
           .position
@@ -143,16 +142,16 @@ void main() {
           child: MaterialApp(
             theme: ThemeData(fontFamily: 'Roboto'),
             home: Scaffold(
-              body: SettingsScreen(
-                // Unique key per frame size: without it the second
-                // pump reuses the first screen's State (same widget
-                // type/position) and reopens on the profile page
-                // instead of the menu.
-                key: ValueKey('settings_$tag'),
-                backend: backend,
-                settingsStore: r29.fakeStore({}),
-                notificationService: FakeReminderNotificationService(),
-                urlLauncher: (uri) async => true,
+              body: ListView(
+                children: [
+                  UserProfilePanel(
+                    // Unique key per frame size: without it the
+                    // second pump reuses the first panel's State.
+                    key: ValueKey('settings_$tag'),
+                    backend: backend,
+                    settingsStore: r29.fakeStore({}),
+                  ),
+                ],
               ),
             ),
           ),

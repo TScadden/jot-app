@@ -10,7 +10,7 @@ import 'package:tabs_lab/src/data/streak_engine.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/home/streak_screen.dart';
 import 'package:tabs_lab/src/features/settings/settings_profile.dart';
-import 'package:tabs_lab/src/features/settings/settings_screen.dart';
+import 'package:tabs_lab/src/features/settings/user_profile_panel.dart';
 import 'package:tabs_lab/src/features/tools/community_screen.dart';
 import 'package:tabs_lab/src/widgets/user_avatar.dart';
 
@@ -205,7 +205,7 @@ void main() {
     });
   });
 
-  group('Settings profile card + avatar picker', () {
+  group('Profile panel card + avatar picker', () {
     Future<void> pumpProfile(
       WidgetTester tester, {
       required r29.FakeSettingsBackend backend,
@@ -213,20 +213,19 @@ void main() {
       tester.view.physicalSize = const Size(1080, 3400);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
+      // Profile consolidation (Dec 27, 2026): the profile card
+      // lives in the UserProfilePanel now (embedded in the
+      // Profile screen), not behind a Settings menu row.
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: SettingsScreen(
+            body: UserProfilePanel(
               backend: backend,
               settingsStore: r29.fakeStore({}),
-              notificationService: FakeReminderNotificationService(),
-              urlLauncher: (uri) async => true,
             ),
           ),
         ),
       );
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('menu_user_profile')));
       await tester.pumpAndSettle();
     }
 

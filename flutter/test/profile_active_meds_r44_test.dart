@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/medications.dart';
+import 'package:tabs_lab/src/features/settings/user_profile_panel.dart';
 
 import 'settings_r29_test.dart' as r29;
 
@@ -89,12 +90,20 @@ Future<r29.FakeSettingsBackend> pumpProfile(
 ) async {
   final backend = r29.FakeSettingsBackend()
     ..pullBody = r29.pull(profile: {'medications': jsonEncode(meds)});
+  // Profile consolidation (Dec 27, 2026): the list lives in the
+  // UserProfilePanel on the Profile screen, not behind the
+  // removed Settings menu row.
   await r29.pumpSettings(
     tester,
-    r29.host(r29.screen(
-        backend: backend, store: r29.fakeStore(<String, String>{}))),
+    MaterialApp(
+      home: Scaffold(
+        body: UserProfilePanel(
+          backend: backend,
+          settingsStore: r29.fakeStore(<String, String>{}),
+        ),
+      ),
+    ),
   );
-  await tester.tap(find.byKey(const ValueKey('menu_user_profile')));
   await tester.pumpAndSettle();
   return backend;
 }

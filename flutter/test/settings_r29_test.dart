@@ -21,6 +21,7 @@ import 'package:tabs_lab/src/data/workout_sync_store.dart';
 import 'package:tabs_lab/src/features/settings/account_actions.dart';
 import 'package:tabs_lab/src/features/settings/settings_profile.dart';
 import 'package:tabs_lab/src/features/settings/settings_screen.dart';
+import 'package:tabs_lab/src/features/settings/user_profile_panel.dart';
 import 'package:tabs_lab/src/features/settings/sign_out_loading_screen.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
@@ -253,6 +254,27 @@ Future<void> pumpSettings(WidgetTester tester, Widget w) async {
 Widget host(SettingsScreen screen) =>
     MaterialApp(home: Scaffold(body: screen));
 
+/// The consolidated User Profile panel, hosted the way the
+/// Profile screen hosts it (profile consolidation, Dec 27, 2026):
+/// the editor tests that used to tap Settings → User Profile now
+/// drive the panel directly, with every assertion unchanged.
+Widget hostPanel({
+  required FakeSettingsBackend backend,
+  required SettingsStore store,
+  AccountActions? actions,
+  VoidCallback? onLogout,
+}) =>
+    MaterialApp(
+      home: Scaffold(
+        body: UserProfilePanel(
+          backend: backend,
+          settingsStore: store,
+          accountActions: actions,
+          onLogout: onLogout,
+        ),
+      ),
+    );
+
 /// The Profile screen, wired to the same fake backend. The Personal
 /// Context editor moved here from the Settings root with the CHEST
 /// SET package (Dec 22, 2026), and brought its pins with it.
@@ -406,7 +428,10 @@ void main() {
       // CHEST SET package (Dec 22, 2026): Personal Context moved to
       // the Profile screen, reached from the Home side menu.
       expect(find.text('Personal Context'), findsNothing);
-      expect(find.text('User Profile'), findsWidgets);
+      // Profile consolidation (Dec 27, 2026): the User Profile
+      // row is GONE from Settings — the editors live on the
+      // Profile screen now.
+      expect(find.text('User Profile'), findsNothing);
       expect(find.text('Customize'), findsOneWidget);
       // Round 5: no AI Advocate row in Settings — the Home
       // drawer's "AI Advocate" entry is its home now.
@@ -745,10 +770,8 @@ void main() {
           'weightKg': 68.0, // → 150 lbs
           'gender': 'Male',
         });
-      await pumpSettings(tester, host(screen(
-          backend: backend, store: fakeStore(<String, String>{}))));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('menu_user_profile')));
+      await pumpSettings(tester, hostPanel(
+          backend: backend, store: fakeStore(<String, String>{})));
       await tester.pumpAndSettle();
       expect(find.text('Tyson'), findsOneWidget);
       expect(find.text('#1234'), findsOneWidget);
@@ -894,10 +917,8 @@ void main() {
   group('Edit Profile save (omit-blank)', () {
     Future<void> openEditProfile(
         WidgetTester tester, FakeSettingsBackend backend) async {
-      await pumpSettings(tester, host(screen(
-          backend: backend, store: fakeStore(<String, String>{}))));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('menu_user_profile')));
+      await pumpSettings(tester, hostPanel(
+          backend: backend, store: fakeStore(<String, String>{})));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('edit_profile_button')));
       await tester.pumpAndSettle();
@@ -1461,14 +1482,12 @@ void main() {
         settingsStore: fakeStore(<String, String>{}),
         clearCaches: () async {},
       );
-      await pumpSettings(tester, host(screen(
+      await pumpSettings(tester, hostPanel(
         backend: backend,
         store: fakeStore(<String, String>{}),
         actions: actions,
         onLogout: () => loggedOut = true,
-      )));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('menu_user_profile')));
+      ));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Privacy & Deletion'));
       await tester.pumpAndSettle();

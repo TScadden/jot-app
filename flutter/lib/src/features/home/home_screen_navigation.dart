@@ -16,9 +16,11 @@ extension _HomeNavigation on _HomeScreenState {
     await Navigator.of(context).push(
       PageRouteBuilder<void>(
         transitionDuration: animationsDisabled(context)
-            ? Duration.zero : const Duration(milliseconds: 300),
+            ? Duration.zero
+            : const Duration(milliseconds: 300),
         reverseTransitionDuration: animationsDisabled(context)
-            ? Duration.zero : const Duration(milliseconds: 180),
+            ? Duration.zero
+            : const Duration(milliseconds: 180),
         pageBuilder: (_, _, _) => HealthCoachScreen(
           backend: _backend,
           notificationService: _checkInNotifs,
@@ -32,9 +34,9 @@ extension _HomeNavigation on _HomeScreenState {
           return FadeTransition(
             opacity: eased,
             child: SlideTransition(
-              position: eased.drive(Tween(
-                begin: const Offset(0, 0.025), end: Offset.zero,
-              )),
+              position: eased.drive(
+                Tween(begin: const Offset(0, 0.025), end: Offset.zero),
+              ),
               child: child,
             ),
           );
@@ -79,8 +81,9 @@ extension _HomeNavigation on _HomeScreenState {
           _reportMember != data.isUnlimited) {
         _update(() => _reportMember = data.isUnlimited);
       }
-      final counters =
-          data.eventCounters.map(EventCounterItem.fromMap).toList();
+      final counters = data.eventCounters
+          .map(EventCounterItem.fromMap)
+          .toList();
       final active = activeEventCounters(counters);
       final cache = HomeDataCache.instance;
       final changed = cache.applyCounters(active, ownerEmail: widget.email);
@@ -96,8 +99,12 @@ extension _HomeNavigation on _HomeScreenState {
       // filters a locally deleted id out of the just-loaded list,
       // prunes tombstones the server no longer carries, and
       // re-lands the filtered list in the cache + UI.
-      unawaited(_filterCountersTombstones(
-          allCounters: counters, activeCounters: active));
+      unawaited(
+        _filterCountersTombstones(
+          allCounters: counters,
+          activeCounters: active,
+        ),
+      );
     } catch (_) {
       // Keep whatever the cache seeded — never invent counters.
     }
@@ -117,21 +124,23 @@ extension _HomeNavigation on _HomeScreenState {
   }) async {
     try {
       final store = widget.settingsStore ?? SettingsStore();
-      final tombstones =
-          await store.getDeletedCounterIds(ownerEmail: widget.email);
+      final tombstones = await store.getDeletedCounterIds(
+        ownerEmail: widget.email,
+      );
       if (tombstones.isEmpty) return;
       final stillNeeded = pruneCounterTombstones(
-          tombstones, allCounters.map((c) => c.id));
+        tombstones,
+        allCounters.map((c) => c.id),
+      );
       if (stillNeeded.length != tombstones.length) {
-        await store.setDeletedCounterIds(stillNeeded,
-            ownerEmail: widget.email);
+        await store.setDeletedCounterIds(stillNeeded, ownerEmail: widget.email);
       }
       if (stillNeeded.isEmpty || !mounted) return;
-      String idsOf(List<EventCounterItem> l) =>
-          l.map((c) => c.id).join('|');
+      String idsOf(List<EventCounterItem> l) => l.map((c) => c.id).join('|');
       if (idsOf(_counters) != idsOf(activeCounters)) return;
-      final filtered =
-          activeEventCounters(filterDeletedCounters(allCounters, stillNeeded));
+      final filtered = activeEventCounters(
+        filterDeletedCounters(allCounters, stillNeeded),
+      );
       if (idsOf(filtered) == idsOf(activeCounters)) return;
       final cache = HomeDataCache.instance;
       cache.applyCounters(filtered, ownerEmail: widget.email);
@@ -229,9 +238,8 @@ extension _HomeNavigation on _HomeScreenState {
     await Navigator.of(context).push(
       SlidePageRoute(
         reducedMotion: animationsDisabled(context),
-        builder: (_) => WrappedEntryScreen(
-          wrappedService: widget.wrappedService,
-        ),
+        builder: (_) =>
+            WrappedEntryScreen(wrappedService: widget.wrappedService),
       ),
     );
   }
@@ -239,32 +247,24 @@ extension _HomeNavigation on _HomeScreenState {
   /// Drawer entry destination: the Badges collection screen.
   /// CHEST SET package (founder, Dec 22, 2026): the drawer's top
   /// row. The Profile screen owns the level, the XP bar and the
-  /// Personal Context that used to sit on the Settings main page;
-  /// its "Health profile" row pushes Settings straight to the
-  /// User Profile page, so those editors keep one home.
+  /// Personal Context that used to sit on the Settings main page.
+  ///
+  /// Profile consolidation (Dec 27, 2026): the Profile screen is
+  /// now the ONE profile destination — the User Profile editors
+  /// (avatar, nickname, health fields, medications, conditions,
+  /// Privacy & Deletion) are embedded in its own scroll, so this
+  /// push is the whole journey: Home → Profile, with NO Settings
+  /// route behind or beyond it, and back returns straight here.
   Future<void> _openProfileFromDrawer() async {
     Navigator.of(context).pop(); // close the drawer first
     await Navigator.of(context).push(
       SlidePageRoute(
         reducedMotion: animationsDisabled(context),
-        builder: (routeContext) => ProfileScreen(
+        builder: (_) => ProfileScreen(
           backend: _backend,
           settingsStore: widget.settingsStore,
-          onOpenUserProfile: () => Navigator.of(routeContext).push(
-            SlidePageRoute(
-              reducedMotion: animationsDisabled(routeContext),
-              builder: (_) => SettingsScreen(
-                email: widget.email,
-                onLogout: widget.onLogout,
-                backend: _backend,
-                settingsStore: widget.settingsStore,
-                healthConnectService: widget.healthConnectService,
-                billingService: widget.billingService,
-                revenueCatService: widget.revenueCatService,
-                openUserProfile: true,
-              ),
-            ),
-          ),
+          healthConnectService: widget.healthConnectService,
+          onLogout: widget.onLogout,
         ),
       ),
     );
@@ -306,11 +306,11 @@ extension _HomeNavigation on _HomeScreenState {
     final settled = StreakStore.instance.state;
     if (settled != null && settled.seeded) {
       _update(() {
-        _currentStreak =
-            streakCurrent(settled, tabsDayAnchor(DateTime.now()));
+        _currentStreak = streakCurrent(settled, tabsDayAnchor(DateTime.now()));
         _bestStreak = streakBest(settled);
-        _streakTodayComplete =
-            settled.countedDays.contains(tabsDayStr(DateTime.now()));
+        _streakTodayComplete = settled.countedDays.contains(
+          tabsDayStr(DateTime.now()),
+        );
       });
     }
   }
@@ -393,9 +393,11 @@ extension _HomeNavigation on _HomeScreenState {
         // repair is a fresh grant state: run the post-grant
         // capture (force — never floored/throttled out by the
         // run that wedged) alongside the reload.
-        unawaited(HealthHistorySync.instance.captureAfterGrant(
-            relevantPermissions:
-                HealthConnectService.requiredPermissions));
+        unawaited(
+          HealthHistorySync.instance.captureAfterGrant(
+            relevantPermissions: HealthConnectService.requiredPermissions,
+          ),
+        );
         await _loadHealthData();
         if (!mounted) return;
         _update(() => _hcRepairError = null);
@@ -438,10 +440,11 @@ extension _HomeNavigation on _HomeScreenState {
   /// for an entitled account.
   Future<void> _resolveReportMembership() async {
     try {
-      final check = widget.reportMembershipCheck ??
-          () async => SettingsProfileData.fromPull(
-                await _backend.fetchSyncPull(),
-              ).isUnlimited;
+      final check =
+          widget.reportMembershipCheck ??
+          () async =>
+              SettingsProfileData.fromPull(await _backend.fetchSyncPull())
+                  .isUnlimited;
       final member = await check();
       if (!mounted) return;
       _update(() => _reportMember = member);

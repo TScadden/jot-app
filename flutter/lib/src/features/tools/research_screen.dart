@@ -9,7 +9,7 @@ import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/offline_sync.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/features/tools/tool_profile_read.dart';
-import 'package:tabs_lab/src/features/settings/settings_screen.dart';
+import 'package:tabs_lab/src/features/profile/profile_screen.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
@@ -42,11 +42,44 @@ const String researchDisclaimer =
 /// word that is a known acronym is upper-cased, otherwise the first
 /// letter is capitalised. Never changes any other word.
 const Set<String> researchAcronyms = {
-  'adhd', 'cdc', 'nimh', 'nih', 'fda', 'pots', 'mcas', 'copd', 'gerd',
-  'ibs', 'ibd', 'pcos', 'ptsd', 'ocd', 'hiv', 'bmi', 'cpap', 'nsaid',
-  'nsaids', 'cbt', 'mri', 'ekg', 'ecg', 'hdl', 'ldl', 'als', 'afib',
-  'tsh', 'cfs', 'sibo', 'uti', 'utis', 'tbi', 'sids', 'crps', 'eds',
-  'hsd', 'pmdd',
+  'adhd',
+  'cdc',
+  'nimh',
+  'nih',
+  'fda',
+  'pots',
+  'mcas',
+  'copd',
+  'gerd',
+  'ibs',
+  'ibd',
+  'pcos',
+  'ptsd',
+  'ocd',
+  'hiv',
+  'bmi',
+  'cpap',
+  'nsaid',
+  'nsaids',
+  'cbt',
+  'mri',
+  'ekg',
+  'ecg',
+  'hdl',
+  'ldl',
+  'als',
+  'afib',
+  'tsh',
+  'cfs',
+  'sibo',
+  'uti',
+  'utis',
+  'tbi',
+  'sids',
+  'crps',
+  'eds',
+  'hsd',
+  'pmdd',
 };
 
 String sentenceCase(String text) {
@@ -81,11 +114,12 @@ IconData entryKindIcon(String id) {
 /// Rough reading time for an entry, at 200 words a minute, floored
 /// at one minute. Shown on the hero button and each row.
 int readMinutes(ResearchEntry entry) {
-  final words = '${entry.summary} ${entry.takeaways.join(' ')} '
-          '${entry.detail}'
-      .split(RegExp(r'\s+'))
-      .where((w) => w.isNotEmpty)
-      .length;
+  final words =
+      '${entry.summary} ${entry.takeaways.join(' ')} '
+              '${entry.detail}'
+          .split(RegExp(r'\s+'))
+          .where((w) => w.isNotEmpty)
+          .length;
   final mins = (words / 200).ceil();
   return mins < 1 ? 1 : mins;
 }
@@ -132,7 +166,7 @@ class ResearchEntry {
         if (v is List) {
           return [
             for (final e in v)
-              if ('$e'.trim().isNotEmpty) '$e'.trim()
+              if ('$e'.trim().isNotEmpty) '$e'.trim(),
           ];
         }
         return const [];
@@ -167,12 +201,14 @@ Future<List<ResearchEntry>> loadResearchEntries(AssetBundle bundle) async {
   final out = <ResearchEntry>[];
   try {
     final manifest = await AssetManifest.loadFromAssetBundle(bundle);
-    final files = manifest
-        .listAssets()
-        .where((k) =>
-            k.startsWith('assets/research/') && k.endsWith('.json'))
-        .toList()
-      ..sort();
+    final files =
+        manifest
+            .listAssets()
+            .where(
+              (k) => k.startsWith('assets/research/') && k.endsWith('.json'),
+            )
+            .toList()
+          ..sort();
     for (final path in files) {
       try {
         final raw = await bundle.loadString(path);
@@ -194,11 +230,11 @@ Future<List<ResearchEntry>> loadResearchEntries(AssetBundle bundle) async {
 /// Entries whose [ResearchEntry.conditionTags] contain [condition],
 /// mirroring native's filter. Never throws.
 List<ResearchEntry> entriesForCondition(
-    List<ResearchEntry> entries, String? condition) {
+  List<ResearchEntry> entries,
+  String? condition,
+) {
   if (condition == null || condition.isEmpty) return const [];
-  return entries
-      .where((e) => e.conditionTags.contains(condition))
-      .toList();
+  return entries.where((e) => e.conditionTags.contains(condition)).toList();
 }
 
 /// Round 18b — Research tool screen backed by the bundled library.
@@ -208,9 +244,11 @@ List<ResearchEntry> entriesForCondition(
 ///
 /// Round 48 — the no-conditions card gains native's
 /// "Go to Profile → Conditions" button (native `ResearchScreen`
-/// navigates to Profile). In this app the conditions editor lives
-/// in Settings → User Profile, so the button pushes Settings; on
-/// return the conditions are reloaded so newly added ones apply.
+/// navigates to Profile). The conditions editor lives on the
+/// Profile screen (profile consolidation, Dec 27, 2026: it moved
+/// out of Settings → User Profile), so the button pushes the
+/// Profile screen directly; on return the conditions are
+/// reloaded so newly added ones apply.
 class ResearchToolScreen extends StatefulWidget {
   final VoidCallback? onBack;
   final TabsBackend? backend;
@@ -230,15 +268,16 @@ class ResearchToolScreen extends StatefulWidget {
   /// touching secure storage.
   final SettingsStore? settingsStore;
 
-  const ResearchToolScreen(
-      {super.key,
-      this.onBack,
-      this.backend,
-      this.bundle,
-      this.billingService,
-      this.revenueCatService,
-      this.snapshot,
-      this.settingsStore});
+  const ResearchToolScreen({
+    super.key,
+    this.onBack,
+    this.backend,
+    this.bundle,
+    this.billingService,
+    this.revenueCatService,
+    this.snapshot,
+    this.settingsStore,
+  });
 
   @override
   State<ResearchToolScreen> createState() => _ResearchToolScreenState();
@@ -296,19 +335,24 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
           _conditions = conditions;
           if (_selectedCondition == null ||
               !_conditions.contains(_selectedCondition)) {
-            _selectedCondition = _conditions.isNotEmpty ? _conditions.first : null;
+            _selectedCondition = _conditions.isNotEmpty
+                ? _conditions.first
+                : null;
           }
           _usingSavedConditions = saved;
           _loading = false;
         });
       }
+
       final cached = read.cached;
-      if (ToolProfileRead.hasSavedList(cached, 'conditions') && await read.isCurrent) {
+      if (ToolProfileRead.hasSavedList(cached, 'conditions') &&
+          await read.isCurrent) {
         if (!mounted) return;
         apply(cached!['conditions'], saved: true);
       }
       final profile = await read.fetch();
-      if (!await read.isCurrent || profile == null ||
+      if (!await read.isCurrent ||
+          profile == null ||
           decodeConfirmedUserLists(profile['conditions']) == null) {
         throw StateError('Conditions unavailable');
       }
@@ -344,16 +388,20 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
         backgroundColor: NotelColors.palette.background,
         elevation: 0,
         leading: IconButton(
-          icon: Icon(Icons.arrow_back,
-              color: NotelColors.textPrimary, semanticLabel: 'Back'),
+          icon: Icon(
+            Icons.arrow_back,
+            color: NotelColors.textPrimary,
+            semanticLabel: 'Back',
+          ),
           onPressed: widget.onBack ?? () => Navigator.of(context).pop(),
         ),
         title: Text(
           'Research',
           style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.bold,
-              color: NotelColors.textPrimary),
+            fontSize: 20,
+            fontWeight: FontWeight.bold,
+            color: NotelColors.textPrimary,
+          ),
         ),
       ),
       body: _body(),
@@ -370,22 +418,25 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
       decoration: BoxDecoration(
         color: NotelColors.primary.withValues(alpha: 0.07),
         borderRadius: BorderRadius.circular(12),
-        border:
-            Border.all(color: NotelColors.primary.withValues(alpha: 0.22)),
+        border: Border.all(color: NotelColors.primary.withValues(alpha: 0.22)),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(Icons.info_outline,
-              size: 16, color: NotelColors.palette.primaryText),
+          Icon(
+            Icons.info_outline,
+            size: 16,
+            color: NotelColors.palette.primaryText,
+          ),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
               researchDisclaimer,
               style: TextStyle(
-                  fontSize: 12,
-                  height: 1.35,
-                  color: NotelColors.textSecondary),
+                fontSize: 12,
+                height: 1.35,
+                color: NotelColors.textSecondary,
+              ),
             ),
           ),
         ],
@@ -451,9 +502,10 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
 
   /// The entry the hero card offers: the first one not read yet,
   /// falling back to the first entry once everything is read.
-  ResearchEntry _featured(List<ResearchEntry> visible) =>
-      visible.firstWhere((e) => !_readIds.contains(e.id),
-          orElse: () => visible.first);
+  ResearchEntry _featured(List<ResearchEntry> visible) => visible.firstWhere(
+    (e) => !_readIds.contains(e.id),
+    orElse: () => visible.first,
+  );
 
   /// "Read 2 of 3 for ADHD" with a progress bar — redesign option C
   /// (Tyson picked it Dec 23, 2026).
@@ -469,10 +521,11 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
             'Read $read of ${visible.length} for '
             '${shortConditionLabel(_selectedCondition ?? '')}',
             style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.4,
-                color: NotelColors.textSecondary),
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.4,
+              color: NotelColors.textSecondary,
+            ),
           ),
           const SizedBox(height: 8),
           ClipRRect(
@@ -481,8 +534,7 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
               value: fraction,
               minHeight: 4,
               backgroundColor: NotelColors.divider,
-              valueColor:
-                  AlwaysStoppedAnimation<Color>(NotelColors.primary),
+              valueColor: AlwaysStoppedAnimation<Color>(NotelColors.primary),
             ),
           ),
         ],
@@ -512,8 +564,8 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
     final blurb = entry.summary.isNotEmpty
         ? entry.summary
         : (entry.takeaways.isNotEmpty
-            ? sentenceCase(entry.takeaways.first)
-            : '');
+              ? sentenceCase(entry.takeaways.first)
+              : '');
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
       child: InkWell(
@@ -524,7 +576,8 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(18),
             border: Border.all(
-                color: NotelColors.primary.withValues(alpha: 0.3)),
+              color: NotelColors.primary.withValues(alpha: 0.3),
+            ),
             gradient: LinearGradient(
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
@@ -542,19 +595,21 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
                     ? (kind ?? 'RESEARCH')
                     : 'START HERE${kind == null ? '' : ' · $kind'}',
                 style: TextStyle(
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 0.8,
-                    color: NotelColors.palette.primaryText),
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.8,
+                  color: NotelColors.palette.primaryText,
+                ),
               ),
               const SizedBox(height: 8),
               Text(
                 entry.title,
                 style: TextStyle(
-                    fontSize: 19,
-                    height: 1.25,
-                    fontWeight: FontWeight.w900,
-                    color: NotelColors.textPrimary),
+                  fontSize: 19,
+                  height: 1.25,
+                  fontWeight: FontWeight.w900,
+                  color: NotelColors.textPrimary,
+                ),
               ),
               if (blurb.isNotEmpty) ...[
                 const SizedBox(height: 8),
@@ -563,15 +618,18 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
                   maxLines: 3,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                      fontSize: 13,
-                      height: 1.45,
-                      color: NotelColors.textSecondary),
+                    fontSize: 13,
+                    height: 1.45,
+                    color: NotelColors.textSecondary,
+                  ),
                 ),
               ],
               const SizedBox(height: 16),
               Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 10,
+                ),
                 decoration: BoxDecoration(
                   color: NotelColors.primary,
                   borderRadius: BorderRadius.circular(20),
@@ -579,9 +637,10 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
                 child: Text(
                   'Read · ${readMinutes(entry)} min',
                   style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: Colors.white),
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.white,
+                  ),
                 ),
               ),
             ],
@@ -616,8 +675,11 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
                   color: NotelColors.primary.withValues(alpha: 0.16),
                   borderRadius: BorderRadius.circular(11),
                 ),
-                child: Icon(entryKindIcon(entry.id),
-                    size: 19, color: NotelColors.palette.primaryText),
+                child: Icon(
+                  entryKindIcon(entry.id),
+                  size: 19,
+                  color: NotelColors.palette.primaryText,
+                ),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -625,41 +687,49 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     if (kind != null) ...[
-                      Text(kind,
-                          style: TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: 0.8,
-                              color: NotelColors.palette.primaryText)),
+                      Text(
+                        kind,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.8,
+                          color: NotelColors.palette.primaryText,
+                        ),
+                      ),
                       const SizedBox(height: 4),
                     ],
-                    Text(entry.title,
-                        style: TextStyle(
-                            fontSize: 15,
-                            height: 1.3,
-                            fontWeight: FontWeight.bold,
-                            color: NotelColors.textPrimary)),
+                    Text(
+                      entry.title,
+                      style: TextStyle(
+                        fontSize: 15,
+                        height: 1.3,
+                        fontWeight: FontWeight.bold,
+                        color: NotelColors.textPrimary,
+                      ),
+                    ),
                     const SizedBox(height: 4),
                     Row(
                       children: [
                         Flexible(
                           child: Text(
                             [
-                              if (entry.sourceName.isNotEmpty)
-                                entry.sourceName,
+                              if (entry.sourceName.isNotEmpty) entry.sourceName,
                               '${readMinutes(entry)} min',
                             ].join(' · '),
                             style: TextStyle(
-                                fontSize: 12,
-                                color: NotelColors.textSecondary),
+                              fontSize: 12,
+                              color: NotelColors.textSecondary,
+                            ),
                           ),
                         ),
                         if (isRead) ...[
                           const SizedBox(width: 6),
-                          Icon(Icons.check_circle,
-                              size: 13,
-                              semanticLabel: 'Read',
-                              color: NotelColors.palette.primaryText),
+                          Icon(
+                            Icons.check_circle,
+                            size: 13,
+                            semanticLabel: 'Read',
+                            color: NotelColors.palette.primaryText,
+                          ),
                         ],
                       ],
                     ),
@@ -674,17 +744,17 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
   }
 
   /// Native's `onNavigateToProfile`: opens the profile surface
-  /// that owns the conditions editor (Settings → User Profile in
-  /// this app). On return, conditions reload so additions apply
-  /// immediately.
+  /// that owns the conditions editor — the Profile screen, since
+  /// the consolidation moved the editor there. On return,
+  /// conditions reload so additions apply immediately.
   Future<void> _goToConditions() async {
     await Navigator.of(context).push(
       SlidePageRoute<void>(
         reducedMotion: animationsDisabled(context),
-        builder: (_) => SettingsScreen(
-            backend: _backend,
-            billingService: widget.billingService,
-            revenueCatService: widget.revenueCatService),
+        builder: (_) => ProfileScreen(
+          backend: _backend,
+          settingsStore: widget.settingsStore,
+        ),
       ),
     );
     if (!mounted) return;
@@ -702,20 +772,25 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
       ),
       child: Column(
         children: [
-          const Icon(Icons.person_add,
-              size: 40, color: NotelColors.primary),
+          const Icon(Icons.person_add, size: 40, color: NotelColors.primary),
           const SizedBox(height: 12),
-          Text('No conditions saved yet',
-              style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                  color: NotelColors.textPrimary)),
+          Text(
+            'No conditions saved yet',
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+              color: NotelColors.textPrimary,
+            ),
+          ),
           const SizedBox(height: 6),
           Text(
             'Research is personalized to your conditions. Add them in Profile → Conditions to see relevant entries.',
             textAlign: TextAlign.center,
             style: TextStyle(
-                fontSize: 13, height: 1.4, color: NotelColors.textSecondary),
+              fontSize: 13,
+              height: 1.4,
+              color: NotelColors.textSecondary,
+            ),
           ),
           const SizedBox(height: 16),
           ElevatedButton(
@@ -724,8 +799,10 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
               backgroundColor: NotelColors.primary,
               foregroundColor: Colors.white,
             ),
-            child: const Text('Go to Profile → Conditions',
-                style: TextStyle(fontWeight: FontWeight.w600)),
+            child: const Text(
+              'Go to Profile → Conditions',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
           ),
         ],
       ),
@@ -744,17 +821,23 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
         children: [
           Icon(Icons.science, size: 40, color: NotelColors.textSecondary),
           SizedBox(height: 12),
-          Text('Nothing here yet',
-              style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                  color: NotelColors.textPrimary)),
+          Text(
+            'Nothing here yet',
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+              color: NotelColors.textPrimary,
+            ),
+          ),
           SizedBox(height: 6),
           Text(
             'The founder adds new research as he finds it.',
             textAlign: TextAlign.center,
             style: TextStyle(
-                fontSize: 13, height: 1.4, color: NotelColors.textSecondary),
+              fontSize: 13,
+              height: 1.4,
+              color: NotelColors.textSecondary,
+            ),
           ),
         ],
       ),
@@ -786,9 +869,10 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
                     : NotelColors.surface,
                 borderRadius: BorderRadius.circular(20),
                 border: Border.all(
-                    color: selected
-                        ? NotelColors.primary.withValues(alpha: 0.6)
-                        : NotelColors.divider),
+                  color: selected
+                      ? NotelColors.primary.withValues(alpha: 0.6)
+                      : NotelColors.divider,
+                ),
               ),
               child: Text(
                 shortConditionLabel(c),
@@ -813,12 +897,12 @@ class _ResearchToolScreenState extends State<ResearchToolScreen> {
       decoration: BoxDecoration(
         color: NotelColors.error.withValues(alpha: 0.12),
         borderRadius: BorderRadius.circular(12),
-        border:
-            Border.all(color: NotelColors.error.withValues(alpha: 0.4)),
+        border: Border.all(color: NotelColors.error.withValues(alpha: 0.4)),
       ),
-      child: Text(text,
-          style:
-              TextStyle(fontSize: 13, color: NotelColors.textPrimary)),
+      child: Text(
+        text,
+        style: TextStyle(fontSize: 13, color: NotelColors.textPrimary),
+      ),
     );
   }
 }
@@ -850,40 +934,43 @@ class ResearchEntryScreen extends StatelessWidget {
         backgroundColor: NotelColors.palette.background,
         elevation: 0,
         leading: IconButton(
-          icon: Icon(Icons.arrow_back,
-              color: NotelColors.textPrimary, semanticLabel: 'Back'),
+          icon: Icon(
+            Icons.arrow_back,
+            color: NotelColors.textPrimary,
+            semanticLabel: 'Back',
+          ),
           onPressed: () => Navigator.of(context).pop(),
         ),
         title: Text(
           'Research',
           style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.bold,
-              color: NotelColors.textPrimary),
+            fontSize: 20,
+            fontWeight: FontWeight.bold,
+            color: NotelColors.textPrimary,
+          ),
         ),
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 112),
         children: [
           Text(
-            [
-              ?kind,
-              '${readMinutes(entry)} MIN',
-            ].join(' · '),
+            [?kind, '${readMinutes(entry)} MIN'].join(' · '),
             style: TextStyle(
-                fontSize: 10.5,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.8,
-                color: NotelColors.palette.primaryText),
+              fontSize: 10.5,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.8,
+              color: NotelColors.palette.primaryText,
+            ),
           ),
           const SizedBox(height: 8),
           Text(
             entry.title,
             style: TextStyle(
-                fontSize: 23,
-                height: 1.25,
-                fontWeight: FontWeight.w900,
-                color: NotelColors.textPrimary),
+              fontSize: 23,
+              height: 1.25,
+              fontWeight: FontWeight.w900,
+              color: NotelColors.textPrimary,
+            ),
           ),
           if (entry.takeaways.isNotEmpty) ...[
             const SizedBox(height: 16),
@@ -903,18 +990,23 @@ class ResearchEntryScreen extends StatelessWidget {
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text('•  ',
-                              style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.bold,
-                                  color:
-                                      NotelColors.palette.primaryText)),
+                          Text(
+                            '•  ',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.bold,
+                              color: NotelColors.palette.primaryText,
+                            ),
+                          ),
                           Expanded(
-                            child: Text(sentenceCase(t),
-                                style: TextStyle(
-                                    fontSize: 13.5,
-                                    height: 1.45,
-                                    color: NotelColors.textPrimary)),
+                            child: Text(
+                              sentenceCase(t),
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                height: 1.45,
+                                color: NotelColors.textPrimary,
+                              ),
+                            ),
                           ),
                         ],
                       ),
@@ -928,9 +1020,10 @@ class ResearchEntryScreen extends StatelessWidget {
             Text(
               entry.detail,
               style: TextStyle(
-                  fontSize: 14,
-                  height: 1.6,
-                  color: NotelColors.textPrimary),
+                fontSize: 14,
+                height: 1.6,
+                color: NotelColors.textPrimary,
+              ),
             ),
           ],
           if (entry.sourceUrl.isNotEmpty) ...[
@@ -941,25 +1034,29 @@ class ResearchEntryScreen extends StatelessWidget {
               child: Container(
                 constraints: const BoxConstraints(minHeight: 48),
                 padding: const EdgeInsets.symmetric(
-                    horizontal: 16, vertical: 12),
+                  horizontal: 16,
+                  vertical: 12,
+                ),
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(14),
                   border: Border.all(color: NotelColors.divider),
                 ),
                 child: Row(
                   children: [
-                    Icon(Icons.open_in_new,
-                        size: 16, color: NotelColors.textSecondary),
+                    Icon(
+                      Icons.open_in_new,
+                      size: 16,
+                      color: NotelColors.textSecondary,
+                    ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        entry.sourceName.isEmpty
-                            ? 'Source'
-                            : entry.sourceName,
+                        entry.sourceName.isEmpty ? 'Source' : entry.sourceName,
                         style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: NotelColors.textPrimary),
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: NotelColors.textPrimary,
+                        ),
                       ),
                     ),
                   ],
@@ -969,27 +1066,31 @@ class ResearchEntryScreen extends StatelessWidget {
           ],
           const SizedBox(height: 20),
           Container(
-            padding:
-                const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             decoration: BoxDecoration(
               color: NotelColors.primary.withValues(alpha: 0.07),
               borderRadius: BorderRadius.circular(12),
               border: Border.all(
-                  color: NotelColors.primary.withValues(alpha: 0.22)),
+                color: NotelColors.primary.withValues(alpha: 0.22),
+              ),
             ),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(Icons.info_outline,
-                    size: 16, color: NotelColors.palette.primaryText),
+                Icon(
+                  Icons.info_outline,
+                  size: 16,
+                  color: NotelColors.palette.primaryText,
+                ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     researchDisclaimer,
                     style: TextStyle(
-                        fontSize: 12,
-                        height: 1.35,
-                        color: NotelColors.textSecondary),
+                      fontSize: 12,
+                      height: 1.35,
+                      color: NotelColors.textSecondary,
+                    ),
                   ),
                 ),
               ],

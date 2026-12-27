@@ -19,6 +19,7 @@ import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/settings/progress_reports_page.dart';
 import 'package:tabs_lab/src/features/settings/settings_profile.dart';
+import 'package:tabs_lab/src/features/settings/user_profile_panel.dart';
 
 import 'settings_r29_test.dart' as r29;
 import 'test_helpers.dart';
@@ -1117,12 +1118,19 @@ void main() {
       final backend = r29.FakeSettingsBackend()
         ..pullBody = r29.pull(
             profile: {'medications': jsonEncode(staleV1())});
+      // Profile consolidation (Dec 27, 2026): panel, not the
+      // removed Settings menu row.
       await r29.pumpSettings(
         tester,
-        r29.host(r29.screen(
-            backend: backend, store: r29.fakeStore(<String, String>{}))),
+        MaterialApp(
+          home: Scaffold(
+            body: UserProfilePanel(
+              backend: backend,
+              settingsStore: r29.fakeStore(<String, String>{}),
+            ),
+          ),
+        ),
       );
-      await tester.tap(find.byKey(const ValueKey('menu_user_profile')));
       await tester.pumpAndSettle();
       // The other client's changes land server-side now.
       backend.pullBody =

@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/features/connections/connections_screen.dart';
+import 'package:tabs_lab/src/features/profile/profile_screen.dart';
 import 'package:tabs_lab/src/features/settings/settings_screen.dart';
 
 import 'settings_r29_test.dart' as r29;
@@ -116,7 +117,10 @@ void expectOnMenu(WidgetTester tester) {
   expect(find.text('OPEN SETTINGS'), findsNothing,
       reason: 'the route under Settings must not be exposed');
   expect(appBarTitle(tester), 'Settings');
-  expect(find.byKey(const ValueKey('menu_user_profile')), findsOneWidget);
+  // Profile consolidation (Dec 27, 2026): the User Profile menu
+  // row is removed — the editors live on the Profile screen.
+  expect(find.byKey(const ValueKey('menu_user_profile')), findsNothing);
+  expect(find.text('User Profile'), findsNothing);
 }
 
 void expectPoppedToLauncher(WidgetTester tester) {
@@ -127,16 +131,50 @@ void expectPoppedToLauncher(WidgetTester tester) {
 
 void main() {
   group('Settings system back (Oct 27, 2026 founder fix)', () {
-    testWidgets('User Profile: system back returns to the Settings menu',
-        (tester) async {
-      await pumpPushedSettings(tester);
-      await tester.tap(find.byKey(const ValueKey('menu_user_profile')));
+    testWidgets(
+        'Profile route: system back pops straight to the caller — '
+        'no Settings route behind the profile', (tester) async {
+      // Profile consolidation (Dec 27, 2026): the drawer profile
+      // is its own route now (Home → Profile). Back from it pops
+      // the route itself; there is no Settings menu step behind
+      // it (the pre-consolidation behavior this file used to pin
+      // for Settings → User Profile).
+      tester.view.physicalSize = const Size(1080, 3400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final backend = r29.FakeSettingsBackend()..pullBody = r29.pull();
+      await tester.pumpWidget(MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: TextButton(
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => ProfileScreen(
+                      backend: backend,
+                      settingsStore: _store({}),
+                    ),
+                  ),
+                ),
+                child: const Text('OPEN PROFILE'),
+              ),
+            ),
+          ),
+        ),
+      ));
       await tester.pumpAndSettle();
-      expect(appBarTitle(tester), 'User Profile');
+      await tester.tap(find.text('OPEN PROFILE'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ProfileScreen), findsOneWidget);
+      expect(find.byType(SettingsScreen), findsNothing);
+      expect(find.byKey(const ValueKey('profile_user_profile_panel')),
+          findsOneWidget);
 
       await systemBack(tester);
 
-      expectOnMenu(tester);
+      expect(find.byType(ProfileScreen), findsNothing,
+          reason: 'the Profile route itself pops');
+      expect(find.text('OPEN PROFILE'), findsOneWidget);
     });
 
     testWidgets(
@@ -256,10 +294,13 @@ void main() {
         findsOneWidget,
       );
 
-      // Sub-page: the button leaves the AppBar.
-      await tester.tap(find.byKey(const ValueKey('menu_user_profile')));
+      // Sub-page: the button leaves the AppBar. (Customize is
+      // the excursion now; the User Profile row this test used
+      // before was removed by the profile consolidation.)
+      await tester.ensureVisible(find.text('Customize'));
+      await tester.tap(find.text('Customize'));
       await tester.pumpAndSettle();
-      expect(appBarTitle(tester), 'User Profile');
+      expect(appBarTitle(tester), 'Customize');
       expect(find.byKey(watchKey), findsNothing);
 
       // Back to the menu; the button returns and pushes

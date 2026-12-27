@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
+import 'package:tabs_lab/src/features/profile/profile_screen.dart';
 import 'package:tabs_lab/src/features/settings/settings_screen.dart';
 
 import 'settings_r29_test.dart' as r29;
@@ -38,19 +39,16 @@ Future<void> pumpProfile(
   tester.view.physicalSize = const Size(1080, 3400);
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.reset);
+  // Profile consolidation (Dec 27, 2026): the editors live on
+  // the Profile screen now — pump the canonical destination
+  // directly instead of Settings + its removed User Profile row.
   await tester.pumpWidget(MaterialApp(
-    home: Scaffold(
-      body: SettingsScreen(
-        backend: backend,
-        settingsStore: store(),
-        notificationService: FakeReminderNotificationService(),
-        healthConnectService: hc,
-        urlLauncher: (uri) async => true,
-      ),
+    home: ProfileScreen(
+      backend: backend,
+      settingsStore: store(),
+      healthConnectService: hc,
     ),
   ));
-  await tester.pumpAndSettle();
-  await tester.tap(find.byKey(const ValueKey('menu_user_profile')));
   await tester.pumpAndSettle();
 }
 
