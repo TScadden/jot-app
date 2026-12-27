@@ -69,6 +69,12 @@ HealthConnectService disconnectedHc() {
 }
 
 Future<void> pumpScreen(WidgetTester tester, Widget screen) async {
+  // Taller than the 800pt default: the screen's cards plus two
+  // history rows no longer fit one default viewport, and a row the
+  // ListView has not built yet cannot be found.
+  tester.view.physicalSize = const Size(800, 1600);
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(tester.view.reset);
   await tester.pumpWidget(MaterialApp(home: screen));
   await tester.pumpAndSettle();
 }

@@ -63,7 +63,11 @@ void main() {
       if (request.url.path == '/api/sync/pull') {
         return http.Response(
             jsonEncode({
-              'profile': {'manualBloodPressureLogs': jsonEncode(rows)}
+              'profile': {
+                'manualBloodPressureLogs': jsonEncode(rows),
+                'age': 45,
+                'gender': 'male',
+              }
             }),
             200);
       }

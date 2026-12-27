@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/csv_file_picker.dart';
 import 'package:tabs_lab/src/data/hc_availability.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
+import 'package:tabs_lab/src/data/bp_age_norms.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/offline_sync.dart';
@@ -159,12 +160,6 @@ class BpAverageStats {
   });
 }
 
-/// Readings a reading has to differ from the average by, in mmHg,
-/// before it counts as above or below it rather than typical. Day-to-day
-/// blood pressure moves a few points on its own, so a tighter band
-/// would call ordinary noise a change.
-const int bpTrendBandMmHg = 5;
-
 /// The fewest readings in the window that can carry an indicator.
 /// Each reading is part of the average it is measured against, so
 /// with two the average sits between them and both get a chip off
@@ -205,21 +200,18 @@ BpAverageStats? bpAverageStats(List<BpUiRecord> records, int nowMs) {
 /// a reading 12 over on systolic and 1 under on diastolic reads as
 /// above. Both inside [bpTrendBandMmHg] reads as typical. So does a
 /// reading whose two numbers moved opposite ways by about the same
-/// amount: calling "+8 / -8" above would contradict the very numbers
-/// printed beside the words.
-BpTrend bpTrendFor(BpRecord r, BpAverageStats avg) {
-  final dSys = r.systolic - avg.systolic;
-  final dDia = r.diastolic - avg.diastolic;
-  if (dSys.abs() <= bpTrendBandMmHg && dDia.abs() <= bpTrendBandMmHg) {
-    return BpTrend.typical;
-  }
-  final opposed = (dSys > 0 && dDia < 0) || (dSys < 0 && dDia > 0);
-  if (opposed && (dSys.abs() - dDia.abs()).abs() <= bpTrendBandMmHg) {
-    return BpTrend.typical;
-  }
-  final lead = dSys.abs() >= dDia.abs() ? dSys : dDia;
-  return lead >= 0 ? BpTrend.above : BpTrend.below;
-}
+/// amount, while neither move is large: calling "+8 / -8" above
+/// would contradict the very numbers printed beside the words.
+/// One comparison rule, shared with the age-norm card in
+/// bp_age_norms.dart: the screen must never judge "above your
+/// average" and "above average for your age" off different bands.
+BpTrend bpTrendFor(BpRecord r, BpAverageStats avg) =>
+    switch (bpStandingAgainst(
+        r.systolic, r.diastolic, avg.systolic, avg.diastolic)) {
+      BpNormStanding.above => BpTrend.above,
+      BpNormStanding.below => BpTrend.below,
+      BpNormStanding.typical => BpTrend.typical,
+    };
 
 /// "Above your average" / "Below your average" / "About your average".
 String bpTrendLabel(BpTrend trend) => switch (trend) {
@@ -952,6 +944,13 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
   String? _hcNotice;
   String? _error;
 
+  /// Age and sex for the published-average lookup. They come from the
+  /// synced profile: Health Connect has no date-of-birth or sex
+  /// record of any kind (its 42 record types are all measurements),
+  /// so there is no connected source to read them from on Android.
+  int? _profileAge;
+  BpNormSex? _profileSex;
+
   @override
   void initState() {
     super.initState();
@@ -1010,6 +1009,11 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
               'readings. Check your connection and try again.';
         } else {
           _error = null;
+          final rawAge = profile['age'];
+          _profileAge = rawAge is num
+              ? rawAge.toInt()
+              : int.tryParse('${rawAge ?? ''}'.trim());
+          _profileSex = bpNormSexFrom(profile['gender']?.toString());
           _manualRows =
               decodeBpLogsRaw(profile['manualBloodPressureLogs']);
           _records = mergeBpUiRecords(
@@ -1379,6 +1383,10 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
                   if (_readOnly) SavedToolBanner(refreshing: _networkLoading, onRetry: () => _load(isRefresh: true)),
                   if (_hcNotice != null) _noticeBanner(_hcNotice!),
                   _latestCard(latest, avgStats),
+                  if (latest != null) ...[
+                    const SizedBox(height: 12),
+                    _normsCard(latest.record, nowMs),
+                  ],
                   if (averageLine != null) ...[
                     const SizedBox(height: 12),
                     Text(
@@ -1573,6 +1581,149 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
               _trendChip(latest.record, avg),
             ],
           ],
+        ],
+      ),
+    );
+  }
+
+  /// "How this compares": the standard adult category for the latest
+  /// reading, and the published average for the user's own age and
+  /// sex beneath it.
+  ///
+  /// The category comes first and always renders. The age average is
+  /// what was asked for, but it cannot stand alone: the published
+  /// average for women 60+ is 139/68, which the categories call
+  /// stage 1 — an "about average for your age" with nothing beside
+  /// it would tell an older user their hypertension is unremarkable.
+  Widget _normsCard(BpRecord r, int nowMs) {
+    final category = bpCategoryFor(r.systolic, r.diastolic);
+    final norm = bpAgeNorm(_profileAge, _profileSex);
+    // The saved snapshot stores six list-valued profile keys and no
+    // scalars, so age and sex are simply absent from it. Telling a
+    // user who HAS filled them in to go and add them would be a lie
+    // the moment the screen is offline or showing saved data; while
+    // that is what we are reading, the average section stays away.
+    final canKnowProfile = !_readOnly && !_networkLoading;
+    final hasProfileFields = _profileAge != null || _profileSex != null;
+    // A reading from months ago is not a statement about today.
+    final stale = nowMs - r.timeEpochMs > 30 * 24 * 60 * 60 * 1000;
+    final severe =
+        category == BpCategory.stage2 || category == BpCategory.veryHigh;
+    final categoryTint = severe ? NotelColors.warning : NotelColors.primary;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: NotelColors.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: NotelColors.cardBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('How this reading compares',
+              style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.bold,
+                  color: NotelColors.textPrimary)),
+          if (stale) ...[
+            const SizedBox(height: 2),
+            Text(
+              'Your most recent reading, from '
+              '${formatBpDateTime(r.timeEpochMs)}.',
+              style: TextStyle(fontSize: 11, color: NotelColors.textSecondary),
+            ),
+          ],
+          const SizedBox(height: 10),
+          // Wrap, not Row: at a large text scale the chip and its
+          // line do not fit side by side, and the chip itself cannot
+          // shrink.
+          Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: categoryTint.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(999),
+                  border:
+                      Border.all(color: categoryTint.withValues(alpha: 0.35)),
+                ),
+                child: Text(
+                  bpCategoryLabel(category),
+                  style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: categoryTint),
+                ),
+              ),
+              Text(
+                bpCategoryDetail(category),
+                style:
+                    TextStyle(fontSize: 12, color: NotelColors.textSecondary),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Divider(height: 1, color: NotelColors.cardBorder),
+          const SizedBox(height: 12),
+          if (norm == null)
+            Text(
+              !canKnowProfile
+                  // Nothing to say and nothing to ask for: the
+                  // saved profile cannot carry these fields.
+                  ? 'Averages for your age need a connection.'
+                  : hasProfileFields
+                      ? bpNormNoMatchingGroup
+                      : bpNormMissingProfile,
+              style:
+                  TextStyle(fontSize: 12, color: NotelColors.textSecondary),
+            )
+          else ...[
+            Row(
+              children: [
+                Icon(
+                  switch (bpNormStanding(r.systolic, r.diastolic, norm)) {
+                    BpNormStanding.above => Icons.trending_up,
+                    BpNormStanding.below => Icons.trending_down,
+                    BpNormStanding.typical => Icons.trending_flat,
+                  },
+                  size: 15,
+                  color: NotelColors.primary,
+                ),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    bpNormStandingLine(
+                        bpNormStanding(r.systolic, r.diastolic, norm), norm),
+                    style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: NotelColors.textPrimary),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Average for ${norm.label} in the US: '
+              '${norm.systolic} / ${norm.diastolic} mmHg.',
+              style: TextStyle(fontSize: 12, color: NotelColors.textSecondary),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              bpNormAverageCaveat,
+              style: TextStyle(fontSize: 12, color: NotelColors.textSecondary),
+            ),
+          ],
+          const SizedBox(height: 10),
+          Text(
+            bpNormDisclaimer,
+            style: TextStyle(fontSize: 11, color: NotelColors.textSecondary),
+          ),
         ],
       ),
     );
