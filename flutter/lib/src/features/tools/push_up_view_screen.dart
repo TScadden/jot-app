@@ -718,7 +718,7 @@ class _PushUpViewScreenState extends State<PushUpViewScreen>
           leading: BackButton(onPressed: _saving ? null : () => unawaited(_discard())),
           actions: [
             if (_phase == _Phase.counting)
-              Padding(padding: const EdgeInsets.only(right: 14), child: _trackingBadge()),
+              Padding(padding: const EdgeInsets.only(right: 16), child: _trackingBadge()),
           ],
         ),
         body: SafeArea(child: _buildBody()),
@@ -957,7 +957,7 @@ class _PushUpViewScreenState extends State<PushUpViewScreen>
     return Semantics(
       label: 'Tracking status: $label',
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
           color: _surface,
           border: Border.all(color: _edge),
@@ -1066,10 +1066,10 @@ class _PushUpViewScreenState extends State<PushUpViewScreen>
     return LayoutBuilder(builder: (context, constraints) {
       final size = math.min(320.0, math.min(constraints.maxWidth - 56, constraints.maxHeight * .45)).clamp(170.0, 320.0);
       return ListView(
-        padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
         children: [
           Center(child: _repRing(size.toDouble())),
-          const SizedBox(height: 22),
+          const SizedBox(height: 24),
           if (_faceAutoPaused) ...[
             Text(_cameraActive
               ? (_faceFoundNow ? 'Face found. Resume from the top position.' : PushUpViewStrings.faceLostLine)
@@ -1089,7 +1089,7 @@ class _PushUpViewScreenState extends State<PushUpViewScreen>
             const SizedBox(width: 12),
             Expanded(child: _statCard('Session total', '$_totalReps', keyName: 'push_up_total')),
           ]),
-          const SizedBox(height: 18),
+          const SizedBox(height: 16),
           Text(_displayDuration(_stopwatch.elapsed.inSeconds), key: const ValueKey('push_up_timer'),
             textAlign: TextAlign.center, style: const TextStyle(
               color: Colors.white, fontSize: 30, fontWeight: FontWeight.w700,
@@ -1099,7 +1099,7 @@ class _PushUpViewScreenState extends State<PushUpViewScreen>
           Row(mainAxisAlignment: MainAxisAlignment.center, children: [
             Icon(isTap || !_cameraActive ? Icons.videocam_off_outlined : Icons.videocam_outlined,
               size: 18, color: _muted),
-            const SizedBox(width: 7),
+            const SizedBox(width: 6),
             Flexible(child: Text(isTap ? 'Manual tap counting' :
               _cameraActive ? 'Camera on · On-device' : 'Camera off · On-device',
               textAlign: TextAlign.center, style: const TextStyle(color: _muted, fontSize: 14))),
@@ -1132,7 +1132,7 @@ class _PushUpViewScreenState extends State<PushUpViewScreen>
   Widget _buildDone() {
     final zeroState = _adjustedTotal == 0;
     return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
       children: [
         Center(child: Container(
           width: 72, height: 72,
@@ -1150,7 +1150,7 @@ class _PushUpViewScreenState extends State<PushUpViewScreen>
           const SizedBox(width: 12),
           Expanded(child: _statCard('Duration', _displayDuration(_doneSeconds), keyName: 'push_up_done_duration')),
         ]),
-        const SizedBox(height: 18),
+        const SizedBox(height: 16),
         if (_mode == PushUpSessionMode.tap)
           const Text(PushUpViewStrings.tapModeLabel, textAlign: TextAlign.center, style: TextStyle(color: _muted)),
         if (zeroState && _doneSets.isEmpty)
