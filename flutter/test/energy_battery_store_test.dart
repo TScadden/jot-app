@@ -1009,6 +1009,77 @@ void main() {
     expect(display.stackState.mode, BatteryStackMode.active);
   });
 
+  // Founder report, Dec 27, 2026: "why is it waiting for heart if
+  // it's already in the heart tab". His Pixel Watch reaches Health
+  // Connect through Google Health on its own schedule, so today's
+  // newest reading is routinely twenty minutes old. The Battery
+  // used to require coverage within FIVE minutes of now and threw
+  // the whole day away for being behind — 0m in every zone, beside
+  // a Heart tab painting the same day in full.
+  test('a watch running twenty minutes behind still sets the zone minutes',
+      () async {
+    final clock = DateTime.now();
+    final now = DateTime(clock.year, clock.month, clock.day, 12);
+    final today = historyDateStr(now);
+    final yesterday = historyDateStr(DateTime(now.year, now.month, now.day - 1));
+    final battery = await _seedCalibratedStore(
+      disk: disk, initialB0: 40, setOnDate: today, recentEuSpent: 40,
+      yesterday: _summary(date: yesterday, euSpent: 40, remaining: 25,
+        crash: false, calibrationValid: true),
+    );
+    final samples = [
+      for (var i = 0; i <= 30; i += 5)
+        HrSample(timeMs: DateTime(now.year, now.month, now.day, 8, i)
+          .millisecondsSinceEpoch, bpm: 90),
+    ];
+    final sync = await _buildCaptureSync(
+      batteryStore: battery, now: now,
+      todayBiometrics: DailyBiometrics(date: today, restingHrBpm: 62,
+        sleepMinutes: 480, hrvRmssdMs: 50),
+      samplesByDate: {today: samples}, cachedHeartDays: {today},
+      unavailableHeartDays: {today}, baselineDays: 18,
+      todayCacheLag: const Duration(minutes: 20),
+    );
+    await sync.captureInBackground();
+    final summary = battery.peekDay(today);
+    expect(summary, isNotNull,
+        reason: 'coverage from twenty minutes ago is coverage');
+    expect(summary!.zoneMinutesRest + summary.zoneMinutesSteady +
+        summary.zoneMinutesHigh + summary.zoneMinutesPeak, greaterThan(0));
+    expect(summary.computedAtMs, now.subtract(const Duration(minutes: 20))
+        .millisecondsSinceEpoch,
+        reason: 'the window ends where the coverage ends, and the next '
+            'pass extends it');
+  });
+
+  test('coverage from hours ago is still refused', () async {
+    final clock = DateTime.now();
+    final now = DateTime(clock.year, clock.month, clock.day, 12);
+    final today = historyDateStr(now);
+    final yesterday = historyDateStr(DateTime(now.year, now.month, now.day - 1));
+    final battery = await _seedCalibratedStore(
+      disk: disk, initialB0: 40, setOnDate: today, recentEuSpent: 40,
+      yesterday: _summary(date: yesterday, euSpent: 40, remaining: 25,
+        crash: false, calibrationValid: true),
+    );
+    final samples = [
+      for (var i = 0; i <= 30; i += 5)
+        HrSample(timeMs: DateTime(now.year, now.month, now.day, 6, i)
+          .millisecondsSinceEpoch, bpm: 90),
+    ];
+    final sync = await _buildCaptureSync(
+      batteryStore: battery, now: now,
+      todayBiometrics: DailyBiometrics(date: today, restingHrBpm: 62,
+        sleepMinutes: 480, hrvRmssdMs: 50),
+      samplesByDate: {today: samples}, cachedHeartDays: {today},
+      unavailableHeartDays: {today}, baselineDays: 18,
+      todayCacheLag: const Duration(hours: 3),
+    );
+    await sync.captureInBackground();
+    expect(battery.peekDay(today), isNull,
+        reason: 'the zones are a picture of today, not of this morning');
+  });
+
   test(
     'g3-1 crash yesterday with flat tier today blocks upward B0 refinement and records crash hold',
     () async {
