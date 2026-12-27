@@ -15,19 +15,22 @@ import 'package:tabs_lab/src/features/tools/tools_screen.dart';
 
 import 'test_helpers.dart';
 
-/// Session #1 safety pull (2026-11-09) — the guided lean test's
-/// entry point is removed; the guided screens and the session
-/// store stay dormant in the tree, and recorded lean-test history
-/// stays viewable. This suite pins both halves of the decision:
-///  1. The Tools surface exposes NO entry that can start the
-///     guided flow — in the default state, and in the stale
-///     saved-order state a pre-pull install can carry.
+/// Guided stand test entry point.
+///
+/// The Session #1 safety pull (2026-11-09) removed this entry
+/// point; the founder restored it on 2026-12-27, so the Tools grid
+/// carries the tile again. What the pull suite asserted as absence
+/// this suite asserts as a SINGLE, gated entry:
+///  1. The Tools surface exposes exactly one entry to the guided
+///     flow, it carries the ruled S1 copy, and it opens on the
+///     safety screen — never into a running test. A saved order
+///     places it like any other tile.
 ///  2. A fixture past lean-test result still renders in History
-///     (the surface that survives the pull: lean results are
-///     ordinary log entries filed under Symptoms, body built from
-///     the payload at close).
-/// Decision record:
+///     (lean results are ordinary log entries filed under
+///     Symptoms, body built from the payload at close).
+/// Decision records:
 /// team/memory/decisions/2026-11-09-lean-test-guided-flow-pulled.md
+/// (reversed by the founder's decision of 2026-12-27)
 
 ToolOrderStore _memoryOrderStore([Map<String, String>? backing]) {
   final store = ToolOrderStore();
@@ -102,47 +105,78 @@ LeanTestResult _fixtureResult() => LeanTestResult(
     );
 
 void main() {
-  group('Tools surface exposes no guided lean test entry', () {
-    test('default tile list carries no lean-test tile', () {
-      expect(defaultToolTiles.any((t) => t.id == 'lean_test'), isFalse);
-      expect(defaultToolTiles.any((t) => t.title == leanS1Label), isFalse);
-      // 15 since the Water tool was added (Dec 5, 2026); 14
-      // since the Runs tool was added (Nov 29, 2026); 13
-      // before that since Medications moved out of Tools into
-      // the Home drawer (Nov 23, 2026); 14 before that since the
-      // Heart/Sleep toggle (Nov 23, 2026) moved Sleep out of
-      // Tools into the heart nav slot; 15 before that since
-      // added scope #7 (Nov 20, 2026) moved Community out of
-      // Tools into the Home drawer (was 16).
-      expect(defaultToolTiles.length, 15);
+  group('Tools surface exposes one gated guided stand test entry', () {
+    test('the default tile list carries exactly one lean-test tile, '
+        'with the ruled S1 copy', () {
+      final leanTiles =
+          defaultToolTiles.where((t) => t.id == 'lean_test').toList();
+      expect(leanTiles, hasLength(1));
+      expect(leanTiles.single.title, leanS1Label);
+      expect(leanTiles.single.description, leanS1Subtitle);
+      // 16 since the guided stand test was restored (Dec 27, 2026);
+      // 15 between the Nov 9 pull and that, and since the Water
+      // tool was added (Dec 5, 2026); 14 since the Runs tool was
+      // added (Nov 29, 2026); 13 before that since Medications
+      // moved out of Tools into the Home drawer (Nov 23, 2026); 14
+      // before that since the Heart/Sleep toggle (Nov 23, 2026)
+      // moved Sleep out of Tools into the heart nav slot; 15 before
+      // that since added scope #7 (Nov 20, 2026) moved Community
+      // out of Tools into the Home drawer (was 16).
+      expect(defaultToolTiles.length, 16);
     });
 
-    test('a stale saved order cannot resurrect the tile', () {
-      // Saved orders from before the pull can still list the
-      // removed id; applyTileOrder drops unknown ids.
+    test('a saved order places the tile like any other, and adds no '
+        'second copy', () {
       final ordered =
           applyTileOrder(defaultToolTiles, ['lean_test', 'habits']);
-      expect(ordered.length, 15);
-      expect(ordered.any((t) => t.id == 'lean_test'), isFalse);
-      expect(ordered.first.id, 'habits');
+      expect(ordered.length, 16);
+      expect(ordered.first.id, 'lean_test');
+      expect(ordered.where((t) => t.id == 'lean_test'), hasLength(1));
     });
 
-    testWidgets('default state: no lean tile anywhere in the grid',
-        (tester) async {
+    testWidgets('the grid shows the tile once, and tapping it opens '
+        'the safety screen — never a running test', (tester) async {
       await _pumpTools(tester, _memoryOrderStore());
       await _visitWholeGrid(tester);
-      expect(find.text(leanS1Label), findsNothing);
-      expect(find.text(leanS1Subtitle), findsNothing);
+      expect(find.text(leanS1Label), findsOneWidget);
+      // The bento grid's small tiles render the name only, so the
+      // S1 subtitle is the tile's description field, checked above,
+      // not on-screen text here.
+      // Before the tap, no guided screen exists anywhere.
       expect(find.byType(LeanTestScreen), findsNothing);
+
+      await tester.tap(find.text(leanS1Label));
+      // The guided screen runs a one-second display ticker, so it
+      // never settles; pump the route transition by hand.
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byType(LeanTestScreen), findsOneWidget);
+      // The route hands the screen its own default production
+      // gateway, so it opens at Phase 0 and loads; in the test
+      // environment that load never resolves (no backend, no
+      // platform channels), which is itself the guarantee that
+      // matters here: opening the tile starts NOTHING. No session
+      // is constructed, no timer runs, and the phases themselves
+      // are covered against a fake gateway in
+      // lean_test_widget_test.dart.
+      final screen = tester.widget<LeanTestScreen>(
+          find.byType(LeanTestScreen));
+      expect(screen.store, isNull,
+          reason: 'the route passes no test doubles');
+      expect(screen.gateway, isNull);
+      expect(find.text(leanS6), findsNothing,
+          reason: 'the rest phase has not begun');
+      expect(find.text(leanS8), findsNothing,
+          reason: 'the standing phase has not begun');
     });
 
-    testWidgets('stale saved-order state: lean id dropped, grid intact',
-        (tester) async {
+    testWidgets('a saved order that names the tile places it first and '
+        'still constructs no screen from the grid', (tester) async {
       final store = _memoryOrderStore();
       await store.saveOrder(['lean_test', 'notes', 'habits']);
       await _pumpTools(tester, store);
-      // The surviving saved order is still honored (checked before
-      // any scrolling moves the lazy grid's built window).
+      // The saved order is honored (checked before any scrolling
+      // moves the lazy grid's built window).
       final grid = find.byKey(const ValueKey('tools_scroll'));
       final firstCell = tester
           .widgetList<DragTarget<ToolTile>>(find.descendant(
@@ -152,23 +186,22 @@ void main() {
           of: find.byWidget(firstCell),
           matching: find.byType(LongPressDraggable<ToolTile>));
       expect(tester.widget<LongPressDraggable<ToolTile>>(draggable).data?.id,
-          'notes');
+          'lean_test');
       final ids = await _collectAllTileIds(tester);
       expect(ids, {
         ...defaultToolTiles.map((t) => t.id),
         if (pushUpViewEnabled) pushUpToolTile.id,
       });
-      expect(ids.contains('lean_test'), isFalse);
-      expect(find.text(leanS1Label), findsNothing);
-      expect(find.text(leanS1Subtitle), findsNothing);
-      expect(find.byType(LeanTestScreen), findsNothing);
+      expect(ids.contains('lean_test'), isTrue);
+      expect(find.byType(LeanTestScreen), findsNothing,
+          reason: 'the grid alone never constructs the guided screen');
     });
 
-    test('no lib code outside the dormant screen constructs it', () {
-      // The guided screen stays in the tree (dormant), so its own
-      // file legitimately declares the constructor. Every other
-      // lib file must be free of constructions and of the removed
-      // gateway plumbing.
+    test('only the Tools route constructs the screen, and the retired '
+        'gateway plumbing stays gone', () {
+      // The entry point is a single route in tools_screen.dart. Any
+      // other lib file constructing the screen would be a second,
+      // unreviewed way in.
       final constructors = <String>[];
       for (final entity in Directory('lib').listSync(recursive: true)) {
         if (entity is! File || !entity.path.endsWith('.dart')) continue;
@@ -179,11 +212,14 @@ void main() {
         if (entity.path.endsWith('lean_test_screen.dart')) continue;
         expect(source.contains('leanGateway'), isFalse,
             reason: '${entity.path} still wires the lean gateway');
-        expect(source.contains('leanTestTile'), isFalse,
-            reason: '${entity.path} still references the pulled tile');
       }
-      expect(constructors,
-          ['lib/src/features/tools/lean_test_screen.dart']);
+      expect(
+        constructors..sort(),
+        [
+          'lib/src/features/tools/lean_test_screen.dart',
+          'lib/src/features/tools/tools_screen.dart',
+        ],
+      );
     });
   });
 

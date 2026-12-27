@@ -94,11 +94,13 @@ void main() {
     // for the heart nav slot; Medications then left Tools for the
     // Home drawer (founder, Nov 23, 2026) — no 'sleep',
     // no 'medications'. Runs tool (Nov 29, 2026) appended 'runs'
-    // — 14 tiles; 15 since the Water tool (Dec 5, 2026).
+    // — 14 tiles; 15 since the Water tool (Dec 5, 2026); 16 since
+    // the guided stand test's tile was restored (founder,
+    // Dec 27, 2026), appended at the end.
     // Bento redesign (Dec 18, 2026): the tools with a live glance
     // lead so they fill the featured cards; the rest keep the
     // native order.
-    test('has all 15 tiles in bento order', () {
+    test('has all 16 tiles in bento order', () {
       final ids = defaultToolTiles.map((t) => t.id).toList();
       expect(ids, [
         'habits',
@@ -116,6 +118,7 @@ void main() {
         'trends',
         'food',
         'research',
+        'lean_test',
       ]);
     });
 
@@ -150,12 +153,12 @@ void main() {
       final ordered = applyTileOrder(defaultToolTiles, ['notes', 'habits']);
       expect(ordered.first.id, 'notes');
       expect(ordered[1].id, 'habits');
-      expect(ordered.length, 15);
+      expect(ordered.length, 16);
     });
 
     test('unknown ids are dropped', () {
       final ordered = applyTileOrder(defaultToolTiles, ['nope', 'habits']);
-      expect(ordered.length, 15);
+      expect(ordered.length, 16);
       expect(ordered.first.id, 'habits');
       expect(ordered.any((t) => t.id == 'nope'), isFalse);
     });
@@ -165,7 +168,7 @@ void main() {
     test('a stale saved community id is dropped', () {
       final ordered =
           applyTileOrder(defaultToolTiles, ['community', 'habits']);
-      expect(ordered.length, 15);
+      expect(ordered.length, 16);
       expect(ordered.any((t) => t.id == 'community'), isFalse);
       expect(ordered.first.id, 'habits');
     });
@@ -176,7 +179,7 @@ void main() {
     test('a stale saved sleep id is dropped', () {
       final ordered =
           applyTileOrder(defaultToolTiles, ['sleep', 'habits']);
-      expect(ordered.length, 15);
+      expect(ordered.length, 16);
       expect(ordered.any((t) => t.id == 'sleep'), isFalse);
       expect(ordered.first.id, 'habits');
     });
@@ -188,7 +191,7 @@ void main() {
     test('a stale saved medications id is dropped', () {
       final ordered =
           applyTileOrder(defaultToolTiles, ['medications', 'habits']);
-      expect(ordered.length, 15);
+      expect(ordered.length, 16);
       expect(ordered.any((t) => t.id == 'medications'), isFalse);
       expect(ordered.first.id, 'habits');
     });
@@ -207,7 +210,7 @@ void main() {
       final ids = next.map((t) => t.id).toList();
       expect(ids[1], 'notes');
       expect(ids[6], 'water');
-      expect(ids.length, 15);
+      expect(ids.length, 16);
       expect(ids.where((id) => id != 'water' && id != 'notes').toList(),
           defaultToolTiles
               .map((t) => t.id)

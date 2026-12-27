@@ -34,6 +34,8 @@ import 'package:tabs_lab/src/features/tools/tools_live.dart';
 import 'package:tabs_lab/src/features/tools/trends_screen.dart';
 import 'package:tabs_lab/src/features/tools/water_screen.dart';
 import 'package:tabs_lab/src/features/shell/tablet_content_shell.dart';
+import 'package:tabs_lab/src/data/lean_test_strings.dart';
+import 'package:tabs_lab/src/features/tools/lean_test_screen.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_entry_screen.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_service.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
@@ -144,6 +146,11 @@ const List<ToolTile> defaultToolTiles = [
   ToolTile('trends', 'Trends', Icons.trending_up, 'Patterns over time'),
   ToolTile('food', 'Food', Icons.restaurant, 'Sensitivity Checker'),
   ToolTile('research', 'Research', Icons.menu_book, 'Health research library'),
+  // Guided stand test (Dec 27, 2026). Restored to the grid by the
+  // founder's own decision, reversing the 2026-11-09 pull of this
+  // entry point. Copy is the ruled S1 pair from
+  // lean_test_strings.dart; the safety screen still gates every run.
+  ToolTile('lean_test', leanS1Label, Icons.accessibility, leanS1Subtitle),
 ];
 
 /// Push-Up View (restored to main, Dec 27 2026): the camera rep
@@ -663,6 +670,7 @@ class _ToolsScreenState extends State<ToolsScreen>
       'push_up_view' when _pushUpEnabled => widget.pushUpScreenBuilder?.call() ?? const PushUpViewScreen(),
       'labs' => const LabsScreen(),
       'water' => const WaterScreen(),
+      'lean_test' => const LeanTestScreen(),
       _ => ToolPlaceholderScreen(tile: tile),
     };
     final route = Navigator.of(context).push(
