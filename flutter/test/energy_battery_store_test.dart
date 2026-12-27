@@ -187,11 +187,18 @@ Future<List<HrSample>> _unexpectedSamples(String date) async =>
     throw StateError('Closed day $date requested raw HR');
 
 class _CaptureHc extends HealthConnectService {
-  _CaptureHc({this.samplesByDate = const {}, this.unavailableDates = const {}, this.nativeGate});
+  _CaptureHc({this.samplesByDate = const {}, this.unavailableDates = const {},
+      this.rangeOnlyDates = const {}, this.nativeGate});
   final Completer<void>? nativeGate;
 
   final Map<String, List<HrSample>> samplesByDate;
   final Set<String> unavailableDates;
+
+  /// Dates whose whole-day read times out the way the founder's
+  /// dense day does, while a bounded range read of the same day
+  /// still lands. This is the shape the Battery's catch-up walk
+  /// exists for.
+  final Set<String> rangeOnlyDates;
 
   @override
   Future<List<({String date, int bpm})>> readRestingHrHistory(int days) async {
@@ -233,7 +240,23 @@ class _CaptureHc extends HealthConnectService {
     if (unavailableDates.contains(dateStr)) {
       return const HcReadOutcome(value: [], errorCode: 'SYNTHETIC_HR_TIMEOUT');
     }
-    return HcReadOutcome(value: samplesByDate[dateStr] ?? const []);
+    final all = samplesByDate[dateStr] ?? const <HrSample>[];
+    if (rangeOnlyDates.contains(dateStr)) {
+      final from = fromMs;
+      final until = untilMs;
+      if (from == null || until == null ||
+          until - from > const Duration(minutes: 70).inMilliseconds) {
+        return const HcReadOutcome(
+            value: [], errorCode: 'SYNTHETIC_HR_TIMEOUT');
+      }
+      return HcReadOutcome(
+        value: all
+            .where((h) => h.timeMs >= from && h.timeMs < until)
+            .toList(),
+        coveredThroughMs: until,
+      );
+    }
+    return HcReadOutcome(value: all);
   }
 }
 
@@ -295,6 +318,7 @@ Future<HealthHistorySync> _buildCaptureSync({
   Map<String, List<HrSample>> samplesByDate = const {},
   Set<String> cachedHeartDays = const {},
   Set<String> unavailableHeartDays = const {},
+  Set<String> rangeOnlyHeartDays = const {},
   Duration todayCacheLag = Duration.zero,
   int baselineDays = 10,
   Completer<void>? nativeGate,
@@ -397,6 +421,7 @@ Future<HealthHistorySync> _buildCaptureSync({
     hc: _CaptureHc(
       samplesByDate: samplesByDate,
       unavailableDates: unavailableHeartDays,
+      rangeOnlyDates: rangeOnlyHeartDays,
       nativeGate: nativeGate,
     ),
     store: historyStore,
@@ -1050,6 +1075,50 @@ void main() {
         .millisecondsSinceEpoch,
         reason: 'the window ends where the coverage ends, and the next '
             'pass extends it');
+  });
+
+  test('an ordinary pass walks today\'s coverage up to the clock an hour '
+      'at a time', () async {
+    // Founder report, Dec 27 2026: "this hasn't really updated all
+    // day" — 2h49m of zone time counted fourteen hours into the
+    // day. Today's whole-day heart read times out on his device, so
+    // coverage never advanced, and the zone minutes are a sum over
+    // covered time. The catch-up walk reads the uncovered part of
+    // the day in hour-long windows instead, on every pass.
+    final clock = DateTime.now();
+    final now = DateTime(clock.year, clock.month, clock.day, 12);
+    final today = historyDateStr(now);
+    final yesterday = historyDateStr(DateTime(now.year, now.month, now.day - 1));
+    final battery = await _seedCalibratedStore(
+      disk: disk, initialB0: 40, setOnDate: today, recentEuSpent: 40,
+      yesterday: _summary(date: yesterday, euSpent: 40, remaining: 25,
+        crash: false, calibrationValid: true),
+    );
+    final samples = [
+      for (var m = 0; m < 4 * 60; m += 5)
+        HrSample(
+          timeMs: DateTime(now.year, now.month, now.day, 8)
+              .add(Duration(minutes: m)).millisecondsSinceEpoch,
+          bpm: 90,
+        ),
+    ];
+    final sync = await _buildCaptureSync(
+      batteryStore: battery, now: now,
+      todayBiometrics: DailyBiometrics(date: today, restingHrBpm: 62,
+        sleepMinutes: 480, hrvRmssdMs: 50),
+      samplesByDate: {today: samples}, cachedHeartDays: {today},
+      rangeOnlyHeartDays: {today}, baselineDays: 18,
+      todayCacheLag: const Duration(hours: 4),
+    );
+    await sync.captureInBackground();
+    final summary = battery.peekDay(today);
+    expect(summary, isNotNull,
+        reason: 'four hours of uncovered day is four one-hour windows, '
+            'not a reason to show nothing');
+    expect(summary!.computedAtMs, now.millisecondsSinceEpoch,
+        reason: 'the walk runs until coverage reaches the clock');
+    expect(summary.zoneMinutesRest + summary.zoneMinutesSteady +
+        summary.zoneMinutesHigh + summary.zoneMinutesPeak, greaterThan(0));
   });
 
   test('coverage from hours ago is still refused', () async {
