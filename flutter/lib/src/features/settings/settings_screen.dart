@@ -419,6 +419,11 @@ class _SettingsScreenState extends State<SettingsScreen>
   // line is deleted).
   HcAvailability? _hcSnapshot;
 
+  /// What each tracker's own data says, per
+  /// [HealthConnectService.readRecentTrackerEvidence]. A source with
+  /// no entry has not been checked.
+  final Map<HealthPickerSource, HealthPickerEvidence> _sourceEvidence = {};
+
   // Chunk 5 — the iOS availability snapshot (HealthKit), read
   // instead of the Android probe on iOS. Null until the first
   // probe lands. The iOS Connected Apps card renders Juno's §2
@@ -942,6 +947,49 @@ class _SettingsScreenState extends State<SettingsScreen>
       if (!mounted) return;
       setState(() => _bgScoreAccess = bg);
     } catch (_) {}
+    // Per-source evidence for the HEALTH SOURCES tiles. Last,
+    // unawaited and failure-tolerant, for the same reason the
+    // background read sits where it does: these are live bridge
+    // calls and nothing above may wait on them.
+    unawaited(_loadSourceEvidence());
+  }
+
+  /// Asks Health Connect, per tracker, whether it actually has
+  /// recent data written by THAT source
+  /// ([HealthConnectService.readRecentTrackerEvidence] — a nonempty
+  /// read of that source alone counts). A granted hub is not
+  /// evidence of any particular tracker: the first tiles shipped
+  /// said "Sharing through the hub" for all six whenever the grant
+  /// was live, which told Tyson he had an Oura, a Garmin, a Galaxy
+  /// Watch and a Withings scale he has never owned (Dec 27, 2026).
+  /// An unanswered or failed check stays [HealthPickerEvidence
+  /// .unverified] and the tile claims nothing.
+  Future<void> _loadSourceEvidence() async {
+    if (_hc.isIOS) return;
+    final status = _hcSnapshot?.status;
+    if (status != HealthConnectStatus.connected &&
+        status != HealthConnectStatus.partiallyConnected) {
+      if (mounted && _sourceEvidence.isNotEmpty) {
+        setState(_sourceEvidence.clear);
+      }
+      return;
+    }
+    for (final source in HealthPickerSource.values) {
+      // The phone hub has its own tile, driven by the grant snapshot.
+      if (source == HealthPickerSource.phone) continue;
+      HealthPickerEvidence evidence;
+      try {
+        evidence = switch (await _hc.readRecentTrackerEvidence(source.name)) {
+          RecentTrackerEvidence.detected => HealthPickerEvidence.detected,
+          RecentTrackerEvidence.noData => HealthPickerEvidence.noData,
+          RecentTrackerEvidence.unverified => HealthPickerEvidence.unverified,
+        };
+      } catch (_) {
+        evidence = HealthPickerEvidence.unverified;
+      }
+      if (!mounted) return;
+      setState(() => _sourceEvidence[source] = evidence);
+    }
   }
 
   /// Sync-settings package — the post-grant failure state's
@@ -5711,12 +5759,27 @@ class _SettingsScreenState extends State<SettingsScreen>
         ? _iosSnapshot?.state == IosHealthAvailabilityState.connected
         : _hcSnapshot?.status == HealthConnectStatus.connected ||
               _hcSnapshot?.status == HealthConnectStatus.partiallyConnected;
+    // Only this source's OWN data turns the tile green.
+    final (status, state) = switch (_sourceEvidence[source]) {
+      HealthPickerEvidence.detected => (
+        'Sending data',
+        ConnectedTileState.good,
+      ),
+      HealthPickerEvidence.noData => (
+        'No data yet',
+        ConnectedTileState.neutral,
+      ),
+      // Checked and nothing could be attributed, or not checked at
+      // all: either way the tile offers setup rather than a claim.
+      HealthPickerEvidence.unverified => ('Set up', ConnectedTileState.neutral),
+      null => (hubReady ? 'Checking…' : 'Set up', ConnectedTileState.neutral),
+    };
     return ConnectedAppTile(
       key: ValueKey('connected_source_${source.name}'),
       icon: healthSourceIcon(source, isIOS: _hc.isIOS),
       name: healthSourceName(source),
-      status: hubReady ? 'Sharing through the hub' : 'Set up',
-      state: hubReady ? ConnectedTileState.good : ConnectedTileState.neutral,
+      status: status,
+      state: state,
       onTap: () => showHealthSourceGuide(
         context,
         source,
