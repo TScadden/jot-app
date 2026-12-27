@@ -41,8 +41,21 @@ DateTime get _now => DateTime.now();
 /// in the past — a fixture stamped at handler time would land a few
 /// milliseconds AFTER the loader's captured `now` and read as a
 /// future entry (the symptom window excludes those, like native).
-int get _pastMs =>
-    DateTime.now().subtract(const Duration(minutes: 5)).millisecondsSinceEpoch;
+/// Midnight fix (Dec 27, 2026): clamped to the start of today, so the
+/// five minutes back can never land on YESTERDAY. Before the clamp, a
+/// suite running in the first five minutes after midnight stamped its
+/// fixtures into the previous day while `_today` resolved to the new
+/// one, the entries read as not-today, and the assertions failed. That
+/// is exactly what sank the 100338 release build, whose test step ran
+/// 23:53 -> 00:11 UTC. The start of today is still strictly in the past
+/// for any moment after midnight, so the future-entry rule above holds.
+int get _pastMs {
+  final now = DateTime.now();
+  final startOfToday = DateTime(now.year, now.month, now.day);
+  final back = now.subtract(const Duration(minutes: 5));
+  return (back.isBefore(startOfToday) ? startOfToday : back)
+      .millisecondsSinceEpoch;
+}
 String get _today => day(_now);
 String daysAgo(int n) => day(calendarDaysBefore(_now, n));
 
