@@ -154,7 +154,10 @@ void main() {
       expect(tester.widget<LongPressDraggable<ToolTile>>(draggable).data?.id,
           'notes');
       final ids = await _collectAllTileIds(tester);
-      expect(ids, defaultToolTiles.map((t) => t.id).toSet());
+      expect(ids, {
+        ...defaultToolTiles.map((t) => t.id),
+        if (pushUpViewEnabled) pushUpToolTile.id,
+      });
       expect(ids.contains('lean_test'), isFalse);
       expect(find.text(leanS1Label), findsNothing);
       expect(find.text(leanS1Subtitle), findsNothing);
