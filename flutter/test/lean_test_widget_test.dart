@@ -324,8 +324,13 @@ void main() {
       await _pumpScreen(tester,
           store: store, gateway: gateway, clock: () => now);
       await tester.tap(find.text(leanS11Action));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pumpAndSettle();
+      // The standing stop now asks why before it closes. Giving a
+      // reason is optional; saving without one still stops the test.
+      expect(find.byKey(const ValueKey('lean_stop_heading')),
+          findsOneWidget);
+      await tester.tap(find.text(leanStopReasonFaint));
+      await tester.pumpAndSettle();
       expect(find.text(leanS11Response), findsOneWidget);
       expect(find.text(leanN5), findsNothing);
       expect(find.textContaining('Stopped early at minute 2'),
@@ -334,6 +339,7 @@ void main() {
       expect(gateway.staged.length, 1);
       final payload = jsonDecode(gateway.staged.single.manualText);
       expect(payload['stoppedAtMinute'], 2);
+      expect(payload['stopReason'], 'felt_faint');
       expect((payload['checkpoints'] as List).length, 2);
     });
 
@@ -676,8 +682,9 @@ void main() {
       await _pumpScreen(tester,
           store: store, gateway: gateway, clock: () => now);
       await tester.tap(find.text(leanS11Action));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(leanStopSave));
+      await tester.pumpAndSettle();
       expect(find.text(leanS12Heading), findsOneWidget);
       expect(find.textContaining('Guided lean test recorded'),
           findsOneWidget);

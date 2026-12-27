@@ -187,6 +187,107 @@ const String leanN3Discard = 'Discard and start over';
 /// N4 — past-results list heading.
 const String leanN4 = 'Past tests';
 
+// ── Guided stand test additions (Dec 2026) ─────────────────────────
+// Added for the guided stand test build: automatic heart-rate
+// capture, one-tap symptom chips, an early-stop reason, a baseline
+// the user may end early, and the result curve. Every string below
+// follows the same rules as the ruled set above: it states what was
+// measured or what to do, and it never interprets a value, scores
+// the person, or encourages them to keep going.
+
+/// Automatic capture: the live reading line while a test runs.
+String leanAutoHrLine(int bpm) => '$bpm bpm · from your watch';
+
+/// Automatic capture: shown in its place when the pipeline has
+/// given nothing recent. The manual field stays available.
+const String leanAutoHrWaiting =
+    'No recent reading from your watch. You can enter your heart rate yourself.';
+
+/// Baseline skip action. Offered only once the baseline has run the
+/// minimum.
+const String leanBaselineEndEarly = 'End the rest early';
+
+/// Confirmation on the baseline skip, naming the floor.
+String leanBaselineEndEarlyAt(int minutes) =>
+    'End the rest now, at $minutes minutes instead of 10? The record will say the rest was shorter.';
+
+/// Rendered wherever a record carries a shortened baseline.
+String leanBaselineShortLabel(int minutes) =>
+    'Rest was ended early at $minutes minutes.';
+
+/// Symptom check-in prompt at a standing minute.
+const String leanSymptomPrompt = 'How do you feel right now?';
+
+/// Stop sheet heading, standing phase.
+String leanStopHeading(int minute) => 'Test stopped at minute $minute';
+
+/// Stop sheet prompt.
+const String leanStopWhy = 'Why did you stop?';
+
+/// Stop reason labels, by stored value.
+const String leanStopReasonFaint = 'Felt faint';
+const String leanStopReasonSymptoms = 'Symptoms got worse';
+const String leanStopReasonOther = 'Other';
+
+/// The stop sheet's save action.
+const String leanStopSave = 'Save as a partial test';
+
+/// The label for a stored stop reason, or null when none was given.
+String? leanStopReasonLabel(String? reason) {
+  switch (reason) {
+    case 'felt_faint':
+      return leanStopReasonFaint;
+    case 'symptoms':
+      return leanStopReasonSymptoms;
+    case 'other':
+      return leanStopReasonOther;
+    default:
+      return null;
+  }
+}
+
+/// Result: the complete/partial status labels.
+const String leanStatusComplete = 'Complete';
+const String leanStatusPartial = 'Partial';
+
+/// Result: the sustained-rise card heading.
+const String leanSustainedHeading = 'Sustained rise';
+
+/// Result: the sustained-rise value line.
+String leanSustainedValue(int rise) => '$rise bpm above your baseline';
+
+/// Result: what the sustained figure means in plain words — which
+/// minutes held it. It describes the measurement, not the person.
+String leanSustainedHeld(int from, int to) =>
+    'Held from minute $from to minute $to.';
+
+/// Result: rendered in place of the value when fewer than two
+/// standing minutes carried a reading.
+const String leanSustainedUnavailable =
+    'Not available — a rise counts only when two standing minutes in a row both hold it.';
+
+/// Result: the peak line.
+String leanPeakLine(int bpm, int minute) => 'Peak was $bpm bpm at minute $minute.';
+
+/// Result: the curve card heading.
+const String leanCurveHeading = 'Heart rate through the test';
+
+/// Result: the reference line caption. This is the ONE place a
+/// threshold figure appears anywhere in the feature, and it appears
+/// as a reference clinicians use, explicitly not as a result about
+/// the person (founder decision, Dec 26 2026, which lifted the §8.13
+/// ban on this figure for this string only — see the copy lint).
+const String leanReferenceCaption =
+    'The dashed line is a 30 bpm rise, a reference clinicians often use. It is a reference only, not a result about you.';
+
+/// Result: the baseline line of the by-minute table.
+String leanBaselineRowLabel(int? minutes) => minutes == null
+    ? 'Baseline (lying)'
+    : 'Baseline (lying, $minutes min)';
+
+/// Result: the by-minute table heading.
+const String leanByMinuteHeading = 'By minute';
+
 /// Every shipped string in the feature, with the templated forms
 /// rendered at representative values, for the §8.13 copy-lint. The
 /// lint scans THIS list (the real shipped constants), never
@@ -232,4 +333,41 @@ List<String> get allLeanTestStrings => [
       leanN3Close,
       leanN3Discard,
       leanN4,
+      leanAutoHrLine(72),
+      leanAutoHrWaiting,
+      leanBaselineEndEarly,
+      leanBaselineEndEarlyAt(6),
+      leanBaselineShortLabel(6),
+      leanSymptomPrompt,
+      ...leanSymptomChipStrings,
+      leanStopHeading(7),
+      leanStopWhy,
+      leanStopReasonFaint,
+      leanStopReasonSymptoms,
+      leanStopReasonOther,
+      leanStopSave,
+      leanStatusComplete,
+      leanStatusPartial,
+      leanSustainedHeading,
+      leanSustainedValue(38),
+      leanSustainedHeld(5, 10),
+      leanSustainedUnavailable,
+      leanPeakLine(104, 8),
+      leanCurveHeading,
+      leanReferenceCaption,
+      leanBaselineRowLabel(10),
+      leanByMinuteHeading,
     ];
+
+/// The symptom chip words, as shipped. They name a sensation and
+/// nothing else: no chip rates the person or the test.
+const List<String> leanSymptomChipStrings = [
+  'Lightheaded',
+  'Dizzy',
+  'Nauseous',
+  'Shaky',
+  'Heart pounding',
+  'Sweaty',
+  'Brain fog',
+  'Feel fine',
+];

@@ -6,6 +6,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'coach_memory_store.dart';
 import 'health_data.dart' show HrSample;
+import 'lean_test_metrics.dart';
 import 'lean_test_strings.dart';
 import 'migraine_time_format.dart' show formatAttackTimestamp;
 import 'quick_log_models.dart';
@@ -43,8 +44,34 @@ const int leanStandingMinutes = 10;
 /// capture unsubmitted.
 const int leanStandingExpiryMinute = 11;
 
-/// Resting baseline captures fall at rest minutes 9 and 10.
+/// Resting baseline captures fall at rest minutes 9 and 10 of a
+/// full-length baseline. A baseline the user ends early moves both
+/// slots with it — see [LeanTestSession.baselineSlots].
 const List<int> leanBaselineMinutes = [9, 10];
+
+/// The shortest baseline the user may end at. Below this the
+/// "end baseline early" action is not offered at all: five minutes
+/// lying down is the floor, and a baseline that ends there is
+/// recorded as the shorter baseline it was.
+const int leanBaselineMinMinutes = 5;
+
+/// The standing minutes that prompt for symptoms. Chips can be
+/// tapped at any standing minute; these are the ones the flow asks
+/// at.
+const List<int> leanSymptomCheckInMinutes = [1, 3, 5, 7, 10];
+
+/// The one-tap symptom chips offered at a standing check-in, in
+/// render order. `Feel fine` is a recorded answer like any other —
+/// it is never inferred from an empty check-in.
+const List<String> leanSymptomChips = leanSymptomChipStrings;
+
+/// Why a test was stopped early. Recorded as given; a stop with no
+/// reason given records none rather than guessing one.
+const List<String> leanStopReasons = ['felt_faint', 'symptoms', 'other'];
+
+/// How often the stand test reads the heart-rate pipeline while a
+/// test is running.
+const Duration leanSampleInterval = Duration(seconds: 30);
 
 /// Resolves the Symptoms category id (name first, then fallback id
 /// 1 only when a pulled category carries it). Null on a double
@@ -79,6 +106,10 @@ class LeanCapture {
   final String bpSource;
   final String? symptomNote;
 
+  /// One-tap symptom chips recorded at this minute, in tap order.
+  /// Empty means nothing was tapped — never "no symptoms".
+  final List<String> symptoms;
+
   const LeanCapture({
     required this.minute,
     required this.tMs,
@@ -91,6 +122,7 @@ class LeanCapture {
     int? hrSampleTMs,
     this.bpSource = 'manual',
     this.symptomNote,
+    this.symptoms = const [],
   })  : hrSource = hrSource ?? source,
         hrSampleTMs = hrSampleTMs ?? sampleTMs;
 
@@ -102,9 +134,25 @@ class LeanCapture {
   /// confirmed Health Connect assist.
   int? get sampleTMs => hrSampleTMs;
 
+  /// This capture with [symptoms] replaced — how a chip tapped
+  /// after the minute's reading landed reaches the stored capture.
+  LeanCapture withSymptoms(List<String> next) => LeanCapture(
+        minute: minute,
+        tMs: tMs,
+        hr: hr,
+        sys: sys,
+        dia: dia,
+        hrSource: hrSource,
+        hrSampleTMs: hrSampleTMs,
+        bpSource: bpSource,
+        symptomNote: symptomNote,
+        symptoms: next,
+      );
+
   /// §9 Q2: a recorded value is at least one HR/BP value actually
   /// entered or confirmed. An empty/0 capture is not a value.
-  bool get hasRecordedValue => hr != null || sys != null || dia != null;
+  bool get hasRecordedValue =>
+      hr != null || sys != null || dia != null || symptoms.isNotEmpty;
 
   /// Per-value source stamps, emitted only beside the values they
   /// describe (F6): the HR stamp only when an HR value exists, the
@@ -124,6 +172,7 @@ class LeanCapture {
         ..._sourceJson(),
         if (symptomNote != null && symptomNote!.isNotEmpty)
           'symptomNote': symptomNote,
+        if (symptoms.isNotEmpty) 'symptoms': symptoms,
       };
 
   /// Payload form (spec §4): every reading carries its slot
@@ -138,6 +187,7 @@ class LeanCapture {
         ..._sourceJson(),
         if (symptomNote != null && symptomNote!.isNotEmpty)
           'symptomNote': symptomNote,
+        if (symptoms.isNotEmpty) 'symptoms': symptoms,
       };
 
   static LeanCapture? fromJson(Map<String, dynamic> j,
@@ -168,6 +218,12 @@ class LeanCapture {
         hrSampleTMs: hrSampleRaw == null ? null : asInt(hrSampleRaw),
         bpSource: '${j['bpSource'] ?? 'manual'}',
         symptomNote: (note == null || note.isEmpty) ? null : note,
+        symptoms: j['symptoms'] is List
+            ? [
+                for (final s in j['symptoms'] as List)
+                  if ('$s'.trim().isNotEmpty) '$s'.trim(),
+              ]
+            : const [],
       );
     } catch (_) {
       return null;
@@ -232,6 +288,22 @@ class LeanTestSession {
   /// The outcome the pending entry was built with.
   final String? pendingOutcome;
 
+  /// The baseline length this session is running, in minutes. Equal
+  /// to [leanRestMinutes] unless the user ended the baseline early,
+  /// in which case it is the rest minute they ended at (never below
+  /// [leanBaselineMinMinutes]). The record carries it, so a short
+  /// baseline is never read back as a full one.
+  final int baselineTargetMinutes;
+
+  /// Heart-rate samples read from the existing Health Connect
+  /// pipeline while this test ran. Local to the session; the record
+  /// keeps the per-minute captures derived from them.
+  final List<HrSample> hrSamples;
+
+  /// Why the user stopped, when they said. Null until a stop that
+  /// asked, and null when they gave no reason.
+  final String? stopReason;
+
   const LeanTestSession({
     required this.startedAtMs,
     required this.restStartedAtMs,
@@ -241,7 +313,36 @@ class LeanTestSession {
     this.allocatedEntryId,
     this.pendingEntryJson,
     this.pendingOutcome,
+    this.baselineTargetMinutes = leanRestMinutes,
+    this.hrSamples = const [],
+    this.stopReason,
   });
+
+  /// The two resting capture slots for this session's baseline: the
+  /// minute before the baseline ends, and the minute it ends on.
+  List<int> get baselineSlots =>
+      [baselineTargetMinutes - 1, baselineTargetMinutes];
+
+  /// True when the baseline has run long enough to be ended early.
+  bool canEndBaselineEarly(int nowMs) =>
+      standingStartedAtMs == null &&
+      baselineTargetMinutes > leanBaselineMinMinutes &&
+      restElapsedMinutes(nowMs) >= leanBaselineMinMinutes &&
+      restElapsedMinutes(nowMs) < leanRestMinutes;
+
+  /// Ends the baseline at the elapsed rest minute, floored at
+  /// [leanBaselineMinMinutes]. The resting capture slots move with
+  /// it, so both fall at the end of the shortened rest.
+  LeanTestSession endBaselineEarly(int nowMs) {
+    if (!canEndBaselineEarly(nowMs)) return this;
+    final elapsed = restElapsedMinutes(nowMs);
+    final target =
+        elapsed < leanBaselineMinMinutes ? leanBaselineMinMinutes : elapsed;
+    return copyWith(baselineTargetMinutes: target);
+  }
+
+  /// True when the baseline ran shorter than the full rest.
+  bool get baselineShortened => baselineTargetMinutes < leanRestMinutes;
 
   bool get hasAnyRecordedValue =>
       baselineCaptures.any((c) => c.hasRecordedValue) ||
@@ -287,8 +388,8 @@ class LeanTestSession {
   /// only; nothing here counts ticks.
   LeanPhase phaseAt(int nowMs) {
     if (standingStartedAtMs != null) return LeanPhase.standing;
-    if (restElapsedMinutes(nowMs) >= leanRestMinutes &&
-        baselineCaptures.length >= leanBaselineMinutes.length) {
+    if (restElapsedMinutes(nowMs) >= baselineTargetMinutes &&
+        baselineCaptures.length >= baselineSlots.length) {
       return LeanPhase.transition;
     }
     return LeanPhase.rest;
@@ -298,7 +399,7 @@ class LeanTestSession {
   /// from rest minute 9, slot 10 from rest minute 10, in order.
   int? dueBaselineMinute(int nowMs) {
     final elapsed = restElapsedMinutes(nowMs);
-    for (final slot in leanBaselineMinutes) {
+    for (final slot in baselineSlots) {
       if (baselineCaptures.any((c) => c.minute == slot)) continue;
       return elapsed >= slot ? slot : null;
     }
@@ -330,6 +431,9 @@ class LeanTestSession {
     String? allocatedEntryId,
     Map<String, dynamic>? pendingEntryJson,
     String? pendingOutcome,
+    int? baselineTargetMinutes,
+    List<HrSample>? hrSamples,
+    String? stopReason,
   }) {
     return LeanTestSession(
       startedAtMs: startedAtMs,
@@ -340,6 +444,10 @@ class LeanTestSession {
       allocatedEntryId: allocatedEntryId ?? this.allocatedEntryId,
       pendingEntryJson: pendingEntryJson ?? this.pendingEntryJson,
       pendingOutcome: pendingOutcome ?? this.pendingOutcome,
+      baselineTargetMinutes:
+          baselineTargetMinutes ?? this.baselineTargetMinutes,
+      hrSamples: hrSamples ?? this.hrSamples,
+      stopReason: stopReason ?? this.stopReason,
     );
   }
 
@@ -353,6 +461,11 @@ class LeanTestSession {
         'allocatedEntryId': allocatedEntryId,
         'pendingEntryJson': pendingEntryJson,
         'pendingOutcome': pendingOutcome,
+        'baselineTargetMinutes': baselineTargetMinutes,
+        'hrSamples': [
+          for (final s in hrSamples) {'tMs': s.timeMs, 'bpm': s.bpm},
+        ],
+        if (stopReason != null) 'stopReason': stopReason,
       };
 
   static LeanTestSession? fromJson(Map<String, dynamic> j) {
@@ -396,6 +509,22 @@ class LeanTestSession {
             ? pendingRaw.map((k, v) => MapEntry('$k', v))
             : null,
         pendingOutcome: j['pendingOutcome']?.toString(),
+        // Pre-skip sessions carry no target and are full-length.
+        baselineTargetMinutes:
+            asIntOrNull(j['baselineTargetMinutes']) ?? leanRestMinutes,
+        hrSamples: j['hrSamples'] is List
+            ? [
+                for (final row in j['hrSamples'] as List)
+                  if (row is Map &&
+                      asInt(row['bpm']) > 0 &&
+                      asInt(row['tMs']) > 0)
+                    HrSample(
+                      timeMs: asInt(row['tMs']),
+                      bpm: asInt(row['bpm']),
+                    ),
+              ]
+            : const [],
+        stopReason: j['stopReason']?.toString(),
       );
     } catch (_) {
       return null;
@@ -545,6 +674,16 @@ class LeanTestResult {
   final List<LeanCapture> checkpoints;
   final int disclaimerVersion;
 
+  /// How many minutes the baseline ran. Null on records written
+  /// before the baseline could be ended early (they were all full
+  /// length, but the record does not say so, and this does not
+  /// claim it did).
+  final int? baselineMinutes;
+
+  /// The reason the user gave for stopping, or null when none was
+  /// given or the test was not stopped.
+  final String? stopReason;
+
   const LeanTestResult({
     required this.startedAtMs,
     required this.outcome,
@@ -553,9 +692,41 @@ class LeanTestResult {
     this.baselineReadings = const [],
     this.checkpoints = const [],
     this.disclaimerVersion = leanTestDisclaimerVersion,
+    this.baselineMinutes,
+    this.stopReason,
   });
 
   LeanBaseline? get baseline => leanBaselineOf(baselineReadings);
+
+  /// True when the test ran to the end of the standing phase.
+  bool get isComplete => outcome == 'completed';
+
+  /// A test that stopped early or was interrupted is PARTIAL. It is
+  /// real data: every value it recorded is kept and labeled, never
+  /// discarded and never padded.
+  bool get isPartial => !isComplete;
+
+  /// The baseline heart rate the derivations compare against —
+  /// the baseline's own mean, rounded. Null when no resting reading
+  /// carried a heart rate.
+  int? get baselineHr =>
+      baseline?.hrMean == null ? null : baseline!.hrMean!.round();
+
+  /// The standing curve, one point per recorded minute.
+  List<LeanCurvePoint> get curve => leanMinuteSeries(checkpoints);
+
+  /// The highest single standing reading.
+  LeanPeak? get peak => leanPeakOf(checkpoints);
+
+  /// The highest rise that held across two consecutive recorded
+  /// minutes.
+  LeanSustainedRise? get sustainedRise =>
+      leanSustainedRise(checkpoints, baselineHr);
+
+  /// True when the baseline was ended early. False when the record
+  /// does not say, which is never read as "it was".
+  bool get baselineShortened =>
+      baselineMinutes != null && baselineMinutes! < leanRestMinutes;
 
   /// The S12 outcome form for this result — identical on every
   /// surface it renders (spec §8 test 12, override §9.1).
@@ -588,6 +759,8 @@ class LeanTestResult {
         'outcome': outcome,
         if (stoppedPhase != null) 'stoppedPhase': stoppedPhase,
         if (stoppedAtMinute != null) 'stoppedAtMinute': stoppedAtMinute,
+        if (stopReason != null) 'stopReason': stopReason,
+        if (baselineMinutes != null) 'baselineMinutes': baselineMinutes,
         if (baselineReadings.isNotEmpty)
           'baseline': {
             'form': baseline!.form,
@@ -660,6 +833,9 @@ class LeanTestResult {
         stoppedPhase: p['stoppedPhase']?.toString(),
         stoppedAtMinute:
             p['stoppedAtMinute'] == null ? null : asInt(p['stoppedAtMinute']),
+        stopReason: p['stopReason']?.toString(),
+        baselineMinutes:
+            p['baselineMinutes'] == null ? null : asInt(p['baselineMinutes']),
         baselineReadings: readings,
         checkpoints: checkpoints,
         disclaimerVersion: asInt(p['disclaimerVersion']),
@@ -692,6 +868,8 @@ class LeanTestResult {
     for (var m = 0; m <= lastMinute; m++) {
       final c = byMinute[m];
       lines.add('Minute $m: ${c == null ? leanU2 : leanCaptureValuesText(c)}');
+      final symptoms = c?.symptoms ?? const <String>[];
+      if (symptoms.isNotEmpty) lines.add(symptoms.join(', '));
       final note = c?.symptomNote;
       if (note != null && note.isNotEmpty) lines.add(note);
     }
@@ -1133,8 +1311,13 @@ class LeanTestCloser {
 
   /// Standing stop: outcome stopped_early, phase standing, minute =
   /// the current standing minute.
+  /// [stopReason] is what the user picked on the stop sheet, or
+  /// null when they gave none. It is recorded as given.
   Future<LeanCloseResult> closeStandingStop(
-      LeanTestSession session, int nowMs) {
+      LeanTestSession session, int nowMs, {String? stopReason}) {
+    final withReason =
+        stopReason == null ? session : session.copyWith(stopReason: stopReason);
+    session = withReason;
     return _close(
       session,
       result: LeanTestResult(
@@ -1145,6 +1328,8 @@ class LeanTestCloser {
         baselineReadings: session.baselineReadings,
         checkpoints: _sorted(session.checkpoints),
         disclaimerVersion: leanTestDisclaimerVersion,
+        baselineMinutes: session.baselineTargetMinutes,
+        stopReason: session.stopReason,
       ),
     );
   }
@@ -1173,6 +1358,8 @@ class LeanTestCloser {
         baselineReadings: session.baselineReadings,
         checkpoints: _sorted(session.checkpoints),
         disclaimerVersion: leanTestDisclaimerVersion,
+        baselineMinutes: session.baselineTargetMinutes,
+        stopReason: session.stopReason,
       ),
     );
   }
@@ -1188,6 +1375,8 @@ class LeanTestCloser {
         baselineReadings: session.baselineReadings,
         checkpoints: _sorted(session.checkpoints),
         disclaimerVersion: leanTestDisclaimerVersion,
+        baselineMinutes: session.baselineTargetMinutes,
+        stopReason: session.stopReason,
       ),
     );
   }
@@ -1202,6 +1391,8 @@ class LeanTestCloser {
         baselineReadings: session.baselineReadings,
         checkpoints: _sorted(session.checkpoints),
         disclaimerVersion: leanTestDisclaimerVersion,
+        baselineMinutes: session.baselineTargetMinutes,
+        stopReason: session.stopReason,
       ),
     );
   }
