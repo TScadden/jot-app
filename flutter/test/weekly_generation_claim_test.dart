@@ -476,6 +476,12 @@ void main() {
       buildCoordinator: build,
       now: () => _now,
       log: logs?.add ?? (_) {},
+      recordOutcome: ({
+        required String outcome,
+        required String engine,
+        required int elapsedMs,
+        required int atMs,
+      }) async {},
     );
 
     test('grant-absent: silent no-op — coordinator never built, '

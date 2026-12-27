@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:workmanager/workmanager.dart';
 
 import 'health_connect_service.dart';
 import 'health_history_store.dart';
@@ -51,6 +52,14 @@ import 'weekly_report.dart';
 /// any run past it (TTL re-derivation is Vera's, not the
 /// runner's — the runner only reports).
 
+/// The WorkManager task name of the weekly check's OWN periodic
+/// task (Dec 27, 2026). See [WeeklyReportBackgroundScheduler].
+const String weeklyReportTaskName = 'weeklyReportCheck';
+
+/// Diagnostics engine labels for [weeklyAutoDiagnosticsKey].
+const String weeklyEngineBackground = 'background';
+const String weeklyEngineForeground = 'foreground';
+
 class WeeklyReportBackgroundOutcome {
   /// Why the run stopped before the coordinator, when it did:
   /// 'owner-unverified', 'grant-absent', 'grant-unknown', or
@@ -85,8 +94,17 @@ class WeeklyReportBackgroundRunner {
     required this._buildCoordinator,
     DateTime Function()? now,
     void Function(String message)? log,
+    Future<void> Function({
+      required String outcome,
+      required String engine,
+      required int elapsedMs,
+      required int atMs,
+    })? recordOutcome,
+    this.engine = weeklyEngineBackground,
   }) : _now = now ?? DateTime.now,
-       _log = log ?? debugPrint;
+       _log = log ?? debugPrint,
+       _recordOutcome = recordOutcome ??
+           HealthHistoryStore.instance.recordWeeklyAutoRun;
 
   final Future<String?> Function() _readSessionEmail;
   final Future<void> Function(String? email) _warmHistoryStore;
@@ -95,16 +113,29 @@ class WeeklyReportBackgroundRunner {
   final Future<WeeklyAutomationCoordinator> Function() _buildCoordinator;
   final DateTime Function() _now;
   final void Function(String message) _log;
+  final Future<void> Function({
+    required String outcome,
+    required String engine,
+    required int elapsedMs,
+    required int atMs,
+  }) _recordOutcome;
+
+  /// Which engine this runner instance speaks for, recorded in the
+  /// diagnostics entry's capture slot.
+  final String engine;
 
   /// Vera's assumed generation bound (ruling §4): a run past
   /// 2 minutes is reported, never silently absorbed.
   static const Duration assumedGenerationBound = Duration(minutes: 2);
 
-  factory WeeklyReportBackgroundRunner.production() {
+  factory WeeklyReportBackgroundRunner.production({
+    String engine = weeklyEngineBackground,
+  }) {
     final backend = TabsBackend();
     final hc = HealthConnectService();
     final store = WeeklyReportStore();
     return WeeklyReportBackgroundRunner(
+      engine: engine,
       readSessionEmail: () => SessionStore().readEmail(),
       warmHistoryStore: (email) =>
           HealthHistoryStore.instance.warmFromDisk(currentEmail: email),
@@ -152,6 +183,33 @@ class WeeklyReportBackgroundRunner {
   /// fails silently by design (the foreground first-open path is
   /// the retry surface for every degraded outcome).
   Future<WeeklyReportBackgroundOutcome> run() async {
+    final startedAtMs = _now().millisecondsSinceEpoch;
+    final outcome = await _run();
+    // Device diagnostics (Dec 27, 2026): every run that got past the
+    // owner gate reports what it decided, so a feature that produces
+    // nothing is no longer indistinguishable from one that never ran.
+    // An owner-unverified run records NOTHING on purpose — recording
+    // warms the history store, and an unbound warm is the first link
+    // of the H1-04 wipe chain this runner exists to avoid.
+    if (outcome.skippedReason != 'owner-unverified') {
+      final atMs = _now().millisecondsSinceEpoch;
+      try {
+        await _recordOutcome(
+          outcome: outcome.skippedReason ??
+              outcome.coordinatorOutcome?.kind.name ??
+              'error',
+          engine: engine,
+          elapsedMs: atMs - startedAtMs,
+          atMs: atMs,
+        );
+      } catch (_) {
+        // Diagnostics only; the run's outcome stands.
+      }
+    }
+    return outcome;
+  }
+
+  Future<WeeklyReportBackgroundOutcome> _run() async {
     try {
       // 1 — session / owner binding FIRST (H1-04).
       String? sessionEmail;
@@ -210,6 +268,67 @@ class WeeklyReportBackgroundRunner {
       );
     } catch (_) {
       return const WeeklyReportBackgroundOutcome(skippedReason: 'error');
+    }
+  }
+}
+
+/// The weekly check's OWN periodic task (Dec 27, 2026).
+///
+/// Why it exists: the check used to ride as a piggyback at the tail
+/// of [dailyScoreBackgroundDispatcher]'s 30-minute daily-score task,
+/// AFTER the Health Connect capture. Android gives one WorkManager
+/// worker about 10 minutes. On a dataset the size of this app's
+/// heaviest device the capture alone takes 7–8 minutes every pass
+/// (measured: 422s, 462s, 483s on Dec 27, 2026), so the weekly
+/// check inherited a minute or two at best — far under the two
+/// minutes a healthy generation needs — and its generation was cut
+/// off mid-run on every wake. A cut-off generation archives
+/// nothing, so the week stayed due and the next wake failed the
+/// same way: no notification, no Downloads copy, forever, with
+/// nothing recorded anywhere to say so.
+///
+/// The fix is a worker of its own, so the weekly generation starts
+/// with the full execution budget and never competes with the
+/// capture. Hourly, not half-hourly: at most one week is ever due
+/// and a wake with nothing due is an archive read.
+class WeeklyReportBackgroundScheduler {
+  static const String uniqueName = 'tabs-weekly-report-check';
+  static const String taskName = weeklyReportTaskName;
+  static const Duration period = Duration(hours: 1);
+
+  @visibleForTesting
+  static Future<void> Function(
+    String uniqueName,
+    String taskName, {
+    Duration frequency,
+    ExistingPeriodicWorkPolicy existingWorkPolicy,
+  })? debugRegisterPeriodic;
+
+  /// Best-effort and silent, exactly like the daily-score
+  /// registration: a scheduling failure must never surface in the
+  /// foreground (the app-open catch-up is the retry surface).
+  /// Returns whether registration was issued without an error.
+  static Future<bool> register() async {
+    try {
+      final override = debugRegisterPeriodic;
+      if (override != null) {
+        await override(
+          uniqueName,
+          taskName,
+          frequency: period,
+          existingWorkPolicy: ExistingPeriodicWorkPolicy.update,
+        );
+      } else {
+        await Workmanager().registerPeriodicTask(
+          uniqueName,
+          taskName,
+          frequency: period,
+          existingWorkPolicy: ExistingPeriodicWorkPolicy.update,
+        );
+      }
+      return true;
+    } catch (_) {
+      return false;
     }
   }
 }

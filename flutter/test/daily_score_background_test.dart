@@ -834,11 +834,12 @@ void main() {
       final order = <String>[];
       await runDailyScoreBackgroundPiggybacks(
         correlation: () async => order.add('correlation'),
-        weekly: () async => order.add('weekly'),
         appointmentPrep: () async => order.add('appointmentPrep'),
         wearPush: () async => order.add('wearPush'),
       );
-      expect(order, ['correlation', 'weekly', 'appointmentPrep', 'wearPush']);
+      // The weekly check left this chain on Dec 27, 2026 — it has
+      // its own worker now (see WeeklyReportBackgroundScheduler).
+      expect(order, ['correlation', 'appointmentPrep', 'wearPush']);
     });
 
     test('a throwing wear push never propagates and never fails '
@@ -846,7 +847,6 @@ void main() {
       await expectLater(
         runDailyScoreBackgroundPiggybacks(
           correlation: () async {},
-          weekly: () async {},
           appointmentPrep: () async {},
           wearPush: () async => throw StateError('channel dead'),
         ),
@@ -859,7 +859,6 @@ void main() {
       var pushed = false;
       await runDailyScoreBackgroundPiggybacks(
         correlation: () async => throw StateError('corr failed'),
-        weekly: () async {},
         appointmentPrep: () async {},
         wearPush: () async => pushed = true,
       );
