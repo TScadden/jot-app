@@ -154,7 +154,7 @@ void main() {
       await store.warmFromDisk();
       expect(store.sleepTotalsRuleVersion, 1);
       expect(
-          HealthHistoryStore.currentSleepTotalsRuleVersion, 2);
+          HealthHistoryStore.currentSleepTotalsRuleVersion, 3);
     });
 
     test('markSleepTotalsRuleVersion(2) persists across a re-warm',
@@ -192,7 +192,7 @@ void main() {
 
   group('sync — sleep-totals upgrade capture', () {
     test('stale version: sleep window is the full 90 while other '
-        'windows stay gap-aware, and a clean read stamps version 2',
+        'windows stay gap-aware, and a clean read stamps the current version',
         () async {
       final disk = <String, String>{};
       final store = await _seededStore(disk);
@@ -206,12 +206,14 @@ void main() {
       expect(hc.windows['sleep'], 90);
       expect(hc.windows['restingHr'], 31);
       expect(hc.windows['calories'], 31);
-      expect(store.sleepTotalsRuleVersion, 2);
+      expect(store.sleepTotalsRuleVersion,
+          HealthHistoryStore.currentSleepTotalsRuleVersion);
 
       // The stamp persisted, not just in memory.
       final rewarm = _storeFor(disk);
       await rewarm.warmFromDisk();
-      expect(rewarm.sleepTotalsRuleVersion, 2);
+      expect(rewarm.sleepTotalsRuleVersion,
+          HealthHistoryStore.currentSleepTotalsRuleVersion);
     });
 
     test('failed sleep read: version stays 1; the next clean '
@@ -231,7 +233,8 @@ void main() {
       hc.windows.clear();
       expect(await _runCapture(store, hc), isTrue);
       expect(hc.windows['sleep'], 90);
-      expect(store.sleepTotalsRuleVersion, 2);
+      expect(store.sleepTotalsRuleVersion,
+          HealthHistoryStore.currentSleepTotalsRuleVersion);
     });
 
     test('partial sleep read: version stays 1 (no stamp)', () async {
@@ -248,7 +251,7 @@ void main() {
 
     test('forced re-read returning a CHANGED union total for an '
         'already-stored in-window date REPLACES the stored totals '
-        'and stamps version 2 (C-1b)', () async {
+        'and stamps the current version (C-1b)', () async {
       final disk = <String, String>{};
       // Seeded legacy night: 2026-10-10 at sleep 432 / deep 88,
       // store on rule version 1.
@@ -276,11 +279,12 @@ void main() {
       expect(after.deepSleepMinutes, 101);
       expect(after.restingHrBpm, 58);
       expect(after.caloriesKcal, 2100);
-      expect(store.sleepTotalsRuleVersion, 2);
+      expect(store.sleepTotalsRuleVersion,
+          HealthHistoryStore.currentSleepTotalsRuleVersion);
     });
 
     test('forced re-read returning NO row for a stored in-window '
-        'date keeps its legacy total and still stamps version 2 '
+        'date keeps its legacy total and still stamps the current version '
         '(C-1a disclosed case: sessions deleted at the source)',
         () async {
       final disk = <String, String>{};
@@ -297,7 +301,37 @@ void main() {
       final after = (await store.readAll())['2026-10-10']!;
       expect(after.sleepMinutes, 432);
       expect(after.deepSleepMinutes, 88);
+      expect(store.sleepTotalsRuleVersion,
+          HealthHistoryStore.currentSleepTotalsRuleVersion);
+    });
+
+    test('a store stamped at version 2 (the bouts rule) is stale '
+        'under the wake-date fix: one more full sleep backfill '
+        'runs and re-stamps', () async {
+      final disk = <String, String>{};
+      final store = await _seededStore(disk);
+      await store.markSleepTotalsRuleVersion(2);
       expect(store.sleepTotalsRuleVersion, 2);
+
+      // The wake-date-truncated read had stored a nap as the
+      // whole day; the fixed read returns the night plus the nap.
+      final hc = _RecordingHc()
+        ..sleepRows = const [
+          (date: '2026-10-10', mins: 66, deep: 0),
+        ];
+      await store.mergeRefresh(const [
+        DailyBiometrics(date: '2026-10-11', sleepMinutes: 66),
+      ]);
+      hc.sleepRows = const [
+        (date: '2026-10-11', mins: 66 + 445, deep: 95),
+      ];
+
+      expect(await _runCapture(store, hc), isTrue);
+      expect(hc.windows['sleep'], 90);
+      final after = (await store.readAll())['2026-10-11']!;
+      expect(after.sleepMinutes, 511);
+      expect(store.sleepTotalsRuleVersion,
+          HealthHistoryStore.currentSleepTotalsRuleVersion);
     });
 
     test('current version: routine capture keeps the gap-aware '
@@ -312,7 +346,8 @@ void main() {
 
       expect(hc.windows['sleep'], 31);
       expect(hc.windows['restingHr'], 31);
-      expect(store.sleepTotalsRuleVersion, 2);
+      expect(store.sleepTotalsRuleVersion,
+          HealthHistoryStore.currentSleepTotalsRuleVersion);
     });
   });
 }
