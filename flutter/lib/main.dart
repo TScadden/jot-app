@@ -2980,16 +2980,16 @@ class _AppFlowState extends State<AppFlow>
   HealthConnectService? _healthWakeService;
   String? _pendingScoreTapDate;
 
+  /// The app-open weekly catch-up's hold-off timer (Dec 27, 2026),
+  /// cancelled in [dispose] so a disposed tree never leaves it
+  /// pending.
+  Timer? _weeklyCatchUpTimer;
+
   /// The app-open weekly catch-up (Dec 27, 2026). Never throws and
   /// never blocks the opening: the runner's own top level absorbs
   /// every failure, and a run with nothing due is an archive read.
   Future<void> _runWeeklyCatchUp() async {
     try {
-      // Held off the opening: the generation reads the backend and
-      // renders a PDF, and the opening frames are spoken for (see
-      // the splash work of Dec 2026). Nothing here is time-critical
-      // — the week has been due for hours by definition.
-      await Future<void>.delayed(const Duration(seconds: 45));
       await WeeklyReportBackgroundRunner.production(
         engine: weeklyEngineForeground,
       ).run();
@@ -3023,7 +3023,16 @@ class _AppFlowState extends State<AppFlow>
     // missed until someone visited that page. The runner is
     // page-free and gated (due week + archive read + entitlement),
     // so at most one generation a week ever starts here.
-    unawaited(_runWeeklyCatchUp());
+    // Held off the opening by a CANCELLED-ON-DISPOSE timer: the
+    // generation reads the backend and renders a PDF, and the
+    // opening frames are spoken for (see the splash work of Dec
+    // 2026). Nothing here is time-critical — the week has been due
+    // for hours by definition — and a dying tree leaves no timer
+    // behind.
+    _weeklyCatchUpTimer = Timer(
+      const Duration(seconds: 45),
+      () => unawaited(_runWeeklyCatchUp()),
+    );
     try {
       _scoreNotifier =
           LocalDailyScoreReadyNotifier(onTap: _onScoreNotificationTap);
@@ -3395,6 +3404,7 @@ class _AppFlowState extends State<AppFlow>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _weeklyCatchUpTimer?.cancel();
     _foregroundLogRetry.dispose();
     _foregroundHabitRetry.dispose();
     _healthWakeService?.onBackgroundHealthUpdate = null;
