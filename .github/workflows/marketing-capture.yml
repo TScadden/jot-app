@@ -1,0 +1,50 @@
+name: Marketing capture (100339 screens, synthetic fixtures)
+
+# Renders the real Home, Quick Log, Heart, Tools and Battery
+# screens from the widget tree with purely fictional fixture data
+# (test/marketing_capture_test.dart, env-gated on
+# MARKETING_CAPTURE_OUT) and uploads the PNGs as an artifact.
+# Non-native: flutter test only. No build, no signing, no upload
+# to any store. Modeled on verify-key-metrics-home-tiles.yml
+# (PR #414) and the repo's existing capture-test precedents.
+
+on:
+  push:
+    branches: [rusty/marketing-capture-100339]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: marketing-capture-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - name: Install dependencies
+        working-directory: flutter
+        run: flutter pub get
+      - name: Render the five screens from fictional fixtures
+        working-directory: flutter
+        shell: bash
+        env:
+          MARKETING_CAPTURE_OUT: ${{ runner.temp }}/marketing-capture
+        run: |
+          export MATERIAL_ICONS_OTF="$(dirname "$(which flutter)")/cache/artifacts/material_fonts/MaterialIcons-Regular.otf"
+          flutter test test/marketing_capture_test.dart
+      - name: Upload marketing screenshots
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: marketing-capture-100339
+          path: ${{ runner.temp }}/marketing-capture/*.png
+          if-no-files-found: error
