@@ -16,12 +16,16 @@ import 'test_helpers.dart';
 /// bp_position_pills_test.dart's FakeBpServer).
 class FakeBpServer {
   String? bpLogs;
+  Map<String, dynamic> extraProfile = const {};
 
   http.Client get client => MockClient((request) async {
     if (request.url.path == '/api/sync/pull') {
       return http.Response(
         jsonEncode({
-          'profile': {if (bpLogs != null) 'manualBloodPressureLogs': bpLogs},
+          'profile': {
+            if (bpLogs != null) 'manualBloodPressureLogs': bpLogs,
+            ...extraProfile,
+          },
         }),
         200,
       );
@@ -172,6 +176,10 @@ void main() {
 
   group('bp screen shows the indicators', () {
     Future<void> pumpWith(WidgetTester tester, List<Map<String, int>> rows) async {
+      // Taller than the 800pt default so every history row is built.
+      tester.view.physicalSize = const Size(800, 1600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
       final server = FakeBpServer()..bpLogs = jsonEncode(rows);
       await tester.pumpWidget(
         MaterialApp(
@@ -242,6 +250,53 @@ void main() {
           lessThanOrEqualTo(320.0),
         );
       }
+    });
+
+    testWidgets('the age comparison uses the profile age and sex', (
+      tester,
+    ) async {
+      final server = FakeBpServer()
+        ..extraProfile = {'age': 45, 'gender': 'male'}
+        ..bpLogs = jsonEncode([
+          {'systolic': 142, 'diastolic': 92, 'timeEpochMs': recentMs(1)},
+        ]);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: BloodPressureToolScreen(
+            backend: server.backend(),
+            healthConnect: disconnectedHc(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('How this compares'), findsOneWidget);
+      // The category is shown beside the average, never on its own.
+      expect(find.text('High — stage 2'), findsOneWidget);
+      expect(find.text('Above average for men 40-59'), findsOneWidget);
+      expect(
+        find.text('Average for men 40-59 in the US: 124 / 77 mmHg.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('not a diagnosis'), findsOneWidget);
+    });
+
+    testWidgets('no age on the profile asks for one instead', (tester) async {
+      final server = FakeBpServer()
+        ..bpLogs = jsonEncode([
+          {'systolic': 118, 'diastolic': 76, 'timeEpochMs': recentMs(1)},
+        ]);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: BloodPressureToolScreen(
+            backend: server.backend(),
+            healthConnect: disconnectedHc(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Normal range'), findsOneWidget);
+      expect(find.textContaining('Add your age and sex'), findsOneWidget);
+      expect(find.textContaining('Average for'), findsNothing);
     });
 
     testWidgets('a single reading shows no indicator', (tester) async {
