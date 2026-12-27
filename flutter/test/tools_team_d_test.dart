@@ -257,6 +257,11 @@ token: 't',
             200)),
 token: 't',
       );
+      // Taller than the 800pt default: the screen's cards plus both
+      // history rows no longer fit one default viewport.
+      tester.view.physicalSize = const Size(800, 1600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
       await tester.pumpWidget(MaterialApp(
         home: BloodPressureToolScreen(
             backend: backend, healthConnect: disconnectedHc()),
