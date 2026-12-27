@@ -873,7 +873,19 @@ class HealthHistoryStore {
   /// one with, and clearing it would break the never-shrink
   /// rule — so the legacy value is kept on purpose, and this
   /// comment is the disclosure of that choice.
-  static const int currentSleepTotalsRuleVersion = 2;
+  /// Version 3 is the Dec 27, 2026 sleep wake-date read fix. The
+  /// bridge's sleep range read asked Health Connect for
+  /// [windowStart, tomorrow) while a session belongs to its WAKE
+  /// date, so the night that wakes on the window's first date —
+  /// it starts the evening before — fell outside the read, and a
+  /// nap on that date came back as the whole day's sleep (the
+  /// founder's Saturday read 1.1 h: a nap, with a full night
+  /// dropped). The bridge now reads one day deeper
+  /// (SleepHistoryWindow); this version forces the same one full
+  /// sleep backfill as version 2 did, so days stored from a
+  /// truncated read are recomputed. Its honest limit is the one
+  /// above: only nights the re-read returns are replaced.
+  static const int currentSleepTotalsRuleVersion = 3;
 
   static final HealthHistoryStore instance = HealthHistoryStore._internal();
   HealthHistoryStore._internal();

@@ -2685,6 +2685,11 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     /// Raw sleep sessions over [tomorrowStart − days, tomorrowStart),
     /// shipped faithfully for Dart to total (founder decision
     /// Oct 28, 2026: a night's sleep = ALL its bouts added up).
+    /// The RECORDS are read from one day earlier than that window
+    /// (SleepHistoryWindow) and then filtered back to it by wake
+    /// date: a night that wakes on the window's first date starts
+    /// the evening before, so a window-aligned read returned that
+    /// date's nap alone (Dec 27, 2026).
     /// Kotlin no longer groups by date or picks a best session per
     /// date: EVERY nonMock session crosses the bridge as
     /// {date: "YYYY-MM-DD" (local date of the session's endTime —
@@ -2932,7 +2937,11 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
             // that read plus the error (Dart map shape). If EVERY
             // window fails, the read fails with the real exception.
             val zone = ZoneId.systemDefault()
-            val (start, end) = trailingCalendarWindow(LocalDate.now(zone), n, zone)
+            val (windowStart, end) = trailingCalendarWindow(LocalDate.now(zone), n, zone)
+            // Wake-date attribution needs one extra day of records at
+            // the back: the night that wakes on the window's first
+            // date starts the evening BEFORE it (SleepHistoryWindow).
+            val start = SleepHistoryWindow.readStart(windowStart)
             val records = mutableListOf<SleepSessionRecord>()
             val chunkErrors = mutableListOf<String>()
             var chunkCount = 0
@@ -2984,6 +2993,11 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                         }
 
                 val out = nonMock(records)
+                    // The extra read day may carry sessions that wake
+                    // BEFORE the requested window; they are not ours.
+                    .filter {
+                        SleepHistoryWindow.keepsWakeDate(it.endTime, windowStart, zone)
+                    }
                     .sortedWith(
                         compareBy<SleepSessionRecord> { dateOf(it.endTime) }
                             .thenBy { it.startTime.toEpochMilli() }
