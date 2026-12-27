@@ -108,27 +108,46 @@ BpAgeNorm? bpAgeNorm(int? age, BpNormSex? sex) {
 enum BpNormStanding { above, below, typical }
 
 /// The band a reading must leave before it counts as above or below
-/// the published average, in mmHg. The same tolerance the on-screen
-/// personal-average indicator uses.
-const int bpNormBandMmHg = 5;
+/// a reference pair, in mmHg. Day-to-day blood pressure moves a few
+/// points on its own, so a tighter band would call noise a change.
+/// One constant: the personal-average indicator on the screen and
+/// the age comparison here must never judge off different bands.
+const int bpTrendBandMmHg = 5;
 
-/// Above / below / about the published average for that group. Both
-/// numbers count, and the one that moved further decides; opposite
-/// moves of about the same size read as typical, because calling
-/// "+8 / -8" above would contradict its own numbers.
-BpNormStanding bpNormStanding(int systolic, int diastolic, BpAgeNorm norm) {
-  final dSys = systolic - norm.systolic;
-  final dDia = diastolic - norm.diastolic;
-  if (dSys.abs() <= bpNormBandMmHg && dDia.abs() <= bpNormBandMmHg) {
+/// How far the two numbers may move in OPPOSITE directions and still
+/// be called typical. Opposite moves of about the same size usually
+/// mean nothing ("+8 / -8"), but a wide gap between systolic and
+/// diastolic is itself a finding: 160/46 against a 124/77 average is
+/// +36 / -31, which balances out on paper and is not remotely
+/// typical. Past this, the bigger move decides as usual.
+const int bpOpposedCapMmHg = 15;
+
+/// Above / below / about a reference pair. Both numbers count, and
+/// the one that moved further decides; opposite moves of about the
+/// same size, while both stay inside [bpOpposedCapMmHg], read as
+/// typical, because calling "+8 / -8" above would contradict its own
+/// numbers.
+BpNormStanding bpStandingAgainst(
+    int systolic, int diastolic, int refSystolic, int refDiastolic) {
+  final dSys = systolic - refSystolic;
+  final dDia = diastolic - refDiastolic;
+  if (dSys.abs() <= bpTrendBandMmHg && dDia.abs() <= bpTrendBandMmHg) {
     return BpNormStanding.typical;
   }
   final opposed = (dSys > 0 && dDia < 0) || (dSys < 0 && dDia > 0);
-  if (opposed && (dSys.abs() - dDia.abs()).abs() <= bpNormBandMmHg) {
+  if (opposed &&
+      dSys.abs() <= bpOpposedCapMmHg &&
+      dDia.abs() <= bpOpposedCapMmHg &&
+      (dSys.abs() - dDia.abs()).abs() <= bpTrendBandMmHg) {
     return BpNormStanding.typical;
   }
   final lead = dSys.abs() >= dDia.abs() ? dSys : dDia;
   return lead >= 0 ? BpNormStanding.above : BpNormStanding.below;
 }
+
+/// Where a reading sits against the published average for its group.
+BpNormStanding bpNormStanding(int systolic, int diastolic, BpAgeNorm norm) =>
+    bpStandingAgainst(systolic, diastolic, norm.systolic, norm.diastolic);
 
 /// "Above average for men 40-59" / "Below …" / "About average for …".
 String bpNormStandingLine(BpNormStanding standing, BpAgeNorm norm) =>
@@ -139,7 +158,14 @@ String bpNormStandingLine(BpNormStanding standing, BpAgeNorm norm) =>
     };
 
 /// The adult categories. Age plays no part in them.
-enum BpCategory { normal, elevated, stage1, stage2, veryHigh }
+///
+/// [low] is not one of the guideline's own categories — the
+/// guideline names no low band — but under 90 / 60 is the commonly
+/// published threshold for low blood pressure, and leaving it out
+/// would have the card call 85/50 "the standard adult range". Low
+/// readings are the direction that affects the POTS and
+/// dysautonomia users this app is largely for, so they are named.
+enum BpCategory { low, normal, elevated, stage1, stage2, veryHigh }
 
 /// The category a reading falls in, by the published cutoffs. The
 /// higher of the two numbers decides, which is how the categories are
@@ -149,11 +175,15 @@ BpCategory bpCategoryFor(int systolic, int diastolic) {
   if (systolic >= 140 || diastolic >= 90) return BpCategory.stage2;
   if (systolic >= 130 || diastolic >= 80) return BpCategory.stage1;
   if (systolic >= 120) return BpCategory.elevated;
+  // Checked after the high bands: a reading like 145/55 is a high
+  // one, and naming it low would bury that.
+  if (systolic < 90 || diastolic < 60) return BpCategory.low;
   return BpCategory.normal;
 }
 
 /// The short name shown on the card.
 String bpCategoryLabel(BpCategory c) => switch (c) {
+      BpCategory.low => 'Low',
       BpCategory.normal => 'Normal range',
       BpCategory.elevated => 'Elevated',
       BpCategory.stage1 => 'High — stage 1',
@@ -165,6 +195,9 @@ String bpCategoryLabel(BpCategory c) => switch (c) {
 /// and what the usual next step is; it never tells the user what they
 /// have, because a reading is not a diagnosis.
 String bpCategoryDetail(BpCategory c) => switch (c) {
+      BpCategory.low =>
+        'Under 90 / 60. Worth mentioning to a doctor, especially with '
+            'dizziness or fainting.',
       BpCategory.normal => 'Under 120 / 80, the standard adult range.',
       BpCategory.elevated =>
         'Systolic 120-129. Worth keeping an eye on; nothing to treat yet.',
@@ -181,11 +214,19 @@ const String bpNormDisclaimer =
     'General ranges, not a diagnosis. One reading on its own says little — '
     'talk to a doctor about your numbers.';
 
-/// Shown in place of the average when the profile cannot supply an
-/// age and sex to look one up with.
+/// Shown in place of the average when the profile holds no age or
+/// sex at all, so the user can do something about it.
 const String bpNormMissingProfile =
     'Add your age and sex in Settings to see what is average for people '
     'your age.';
+
+/// Shown instead when the profile DOES carry both and the published
+/// table still cannot answer — an age under 18, or a sex its two
+/// columns do not cover. Asking those users to "add your age" would
+/// send them after something they have already entered.
+const String bpNormNoMatchingGroup =
+    'The published averages cover men and women aged 18 and over, so '
+    'there is no group here to compare with.';
 
 /// Why the average sits beside the category and never replaces it.
 const String bpNormAverageCaveat =

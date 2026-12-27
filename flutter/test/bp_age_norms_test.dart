@@ -90,6 +90,14 @@ void main() {
       expect(bpNormStanding(134, 67, norm), BpNormStanding.typical);
     });
 
+    test('a wide gap between the two numbers is not typical', () {
+      // +36 / -31 balances out on paper. It is a systolic 36 points
+      // over the published average and must not read as average.
+      expect(bpNormStanding(160, 46, norm), BpNormStanding.above);
+      expect(bpNormStanding(88, 108, norm), BpNormStanding.below,
+          reason: 'past the cap the bigger move decides: -36 systolic');
+    });
+
     test('the line names the group', () {
       expect(
         bpNormStandingLine(BpNormStanding.above, norm),
@@ -105,6 +113,12 @@ void main() {
   group('the adult categories', () {
     test('the published cutoffs', () {
       expect(bpCategoryFor(118, 76), BpCategory.normal);
+      expect(bpCategoryFor(89, 70), BpCategory.low);
+      expect(bpCategoryFor(100, 59), BpCategory.low);
+      expect(bpCategoryFor(90, 60), BpCategory.normal,
+          reason: 'the low cutoff is strictly under 90 / 60');
+      expect(bpCategoryFor(145, 55), BpCategory.stage2,
+          reason: 'a high reading with a low diastolic is a high one');
       expect(bpCategoryFor(119, 79), BpCategory.normal);
       expect(bpCategoryFor(120, 78), BpCategory.elevated);
       expect(bpCategoryFor(129, 79), BpCategory.elevated);
@@ -127,6 +141,12 @@ void main() {
       expect(bpNormStanding(norm.systolic, norm.diastolic, norm),
           BpNormStanding.typical);
       expect(bpCategoryFor(norm.systolic, norm.diastolic), BpCategory.stage1);
+    });
+
+    test('a hypotensive reading is never called the standard range', () {
+      // The miss this copy exists to avoid, for POTS users.
+      expect(bpCategoryFor(85, 50), BpCategory.low);
+      expect(bpCategoryLabel(bpCategoryFor(85, 50)), 'Low');
     });
 
     test('every category has a label and a detail line', () {

@@ -160,12 +160,6 @@ class BpAverageStats {
   });
 }
 
-/// Readings a reading has to differ from the average by, in mmHg,
-/// before it counts as above or below it rather than typical. Day-to-day
-/// blood pressure moves a few points on its own, so a tighter band
-/// would call ordinary noise a change.
-const int bpTrendBandMmHg = 5;
-
 /// The fewest readings in the window that can carry an indicator.
 /// Each reading is part of the average it is measured against, so
 /// with two the average sits between them and both get a chip off
@@ -206,21 +200,18 @@ BpAverageStats? bpAverageStats(List<BpUiRecord> records, int nowMs) {
 /// a reading 12 over on systolic and 1 under on diastolic reads as
 /// above. Both inside [bpTrendBandMmHg] reads as typical. So does a
 /// reading whose two numbers moved opposite ways by about the same
-/// amount: calling "+8 / -8" above would contradict the very numbers
-/// printed beside the words.
-BpTrend bpTrendFor(BpRecord r, BpAverageStats avg) {
-  final dSys = r.systolic - avg.systolic;
-  final dDia = r.diastolic - avg.diastolic;
-  if (dSys.abs() <= bpTrendBandMmHg && dDia.abs() <= bpTrendBandMmHg) {
-    return BpTrend.typical;
-  }
-  final opposed = (dSys > 0 && dDia < 0) || (dSys < 0 && dDia > 0);
-  if (opposed && (dSys.abs() - dDia.abs()).abs() <= bpTrendBandMmHg) {
-    return BpTrend.typical;
-  }
-  final lead = dSys.abs() >= dDia.abs() ? dSys : dDia;
-  return lead >= 0 ? BpTrend.above : BpTrend.below;
-}
+/// amount, while neither move is large: calling "+8 / -8" above
+/// would contradict the very numbers printed beside the words.
+/// One comparison rule, shared with the age-norm card in
+/// bp_age_norms.dart: the screen must never judge "above your
+/// average" and "above average for your age" off different bands.
+BpTrend bpTrendFor(BpRecord r, BpAverageStats avg) =>
+    switch (bpStandingAgainst(
+        r.systolic, r.diastolic, avg.systolic, avg.diastolic)) {
+      BpNormStanding.above => BpTrend.above,
+      BpNormStanding.below => BpTrend.below,
+      BpNormStanding.typical => BpTrend.typical,
+    };
 
 /// "Above your average" / "Below your average" / "About your average".
 String bpTrendLabel(BpTrend trend) => switch (trend) {
@@ -1394,7 +1385,7 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
                   _latestCard(latest, avgStats),
                   if (latest != null) ...[
                     const SizedBox(height: 12),
-                    _normsCard(latest.record),
+                    _normsCard(latest.record, nowMs),
                   ],
                   if (averageLine != null) ...[
                     const SizedBox(height: 12),
@@ -1604,9 +1595,18 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
   /// average for women 60+ is 139/68, which the categories call
   /// stage 1 — an "about average for your age" with nothing beside
   /// it would tell an older user their hypertension is unremarkable.
-  Widget _normsCard(BpRecord r) {
+  Widget _normsCard(BpRecord r, int nowMs) {
     final category = bpCategoryFor(r.systolic, r.diastolic);
     final norm = bpAgeNorm(_profileAge, _profileSex);
+    // The saved snapshot stores six list-valued profile keys and no
+    // scalars, so age and sex are simply absent from it. Telling a
+    // user who HAS filled them in to go and add them would be a lie
+    // the moment the screen is offline or showing saved data; while
+    // that is what we are reading, the average section stays away.
+    final canKnowProfile = !_readOnly && !_networkLoading;
+    final hasProfileFields = _profileAge != null || _profileSex != null;
+    // A reading from months ago is not a statement about today.
+    final stale = nowMs - r.timeEpochMs > 30 * 24 * 60 * 60 * 1000;
     final severe =
         category == BpCategory.stage2 || category == BpCategory.veryHigh;
     final categoryTint = severe ? NotelColors.warning : NotelColors.primary;
@@ -1621,11 +1621,19 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('How this compares',
+          Text('How this reading compares',
               style: TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.bold,
                   color: NotelColors.textPrimary)),
+          if (stale) ...[
+            const SizedBox(height: 2),
+            Text(
+              'Your most recent reading, from '
+              '${formatBpDateTime(r.timeEpochMs)}.',
+              style: TextStyle(fontSize: 11, color: NotelColors.textSecondary),
+            ),
+          ],
           const SizedBox(height: 10),
           // Wrap, not Row: at a large text scale the chip and its
           // line do not fit side by side, and the chip itself cannot
@@ -1664,7 +1672,13 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
           const SizedBox(height: 12),
           if (norm == null)
             Text(
-              bpNormMissingProfile,
+              !canKnowProfile
+                  // Nothing to say and nothing to ask for: the
+                  // saved profile cannot carry these fields.
+                  ? 'Averages for your age need a connection.'
+                  : hasProfileFields
+                      ? bpNormNoMatchingGroup
+                      : bpNormMissingProfile,
               style:
                   TextStyle(fontSize: 12, color: NotelColors.textSecondary),
             )

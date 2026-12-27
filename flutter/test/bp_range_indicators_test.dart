@@ -269,7 +269,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('How this compares'), findsOneWidget);
+      expect(find.text('How this reading compares'), findsOneWidget);
       // The category is shown beside the average, never on its own.
       expect(find.text('High — stage 2'), findsOneWidget);
       expect(find.text('Above average for men 40-59'), findsOneWidget);
