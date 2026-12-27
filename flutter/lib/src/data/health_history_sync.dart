@@ -323,6 +323,15 @@ class HealthHistorySync {
   @visibleForTesting
   static Duration passDeadline = const Duration(minutes: 6);
 
+  /// How far behind the clock today's heart coverage may be and
+  /// still set the Battery's zone minutes (see the gate in
+  /// [_recoverTodayBattery]). Wide enough for a watch that syncs
+  /// through Health Connect in its own time; short enough that
+  /// the zones are a picture of today rather than of this
+  /// morning.
+  @visibleForTesting
+  static Duration batteryTodayCoverageLag = const Duration(minutes: 45);
+
   static final HealthHistorySync instance = HealthHistorySync._internal();
   HealthHistorySync._internal()
       : _hc = HealthConnectService(),
@@ -3111,8 +3120,33 @@ class HealthHistorySync {
           );
         }
       }
+      // Coverage freshness (founder report, Dec 27, 2026: "why is
+      // it waiting for heart if it's already in the heart tab").
+      //
+      // This used to demand coverage within FIVE minutes of now,
+      // and on the founder's phone that can essentially never be
+      // true: a Pixel Watch reaches Health Connect through Google
+      // Health on its own schedule, so the newest reading is
+      // routinely fifteen to twenty-five minutes old (his 7:02 PM
+      // screenshot: last reading 6:42 PM). The Battery threw away
+      // a whole day of readings for being twenty minutes behind
+      // and showed 0m in every zone, while the Heart tab — which
+      // has no freshness rule at all — painted the same day in
+      // full. The one screen that refused the data was the one
+      // that looked broken.
+      //
+      // The zone minutes are a sum over a COVERED window, and the
+      // window ends at [through], which is also the clock the
+      // update is given. A window that ends twenty minutes ago is
+      // not wrong, it is twenty minutes short, and the next pass
+      // extends it. So the gate now asks only that the coverage
+      // be from this part of the day rather than this minute of
+      // it: counting the time we can account for beats counting
+      // none of it. The catch-up read above still aims at the
+      // five-minute mark, so coverage keeps being pushed forward
+      // whenever the provider has more to give.
       if (!current() ||
-          through < cutoff - const Duration(minutes: 5).inMilliseconds ||
+          through < cutoff - batteryTodayCoverageLag.inMilliseconds ||
           samples.isEmpty) {
         return;
       }
