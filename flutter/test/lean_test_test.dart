@@ -941,11 +941,13 @@ void main() {
       // behind the R4 confirmation in the screen.
       expect('LeanTestSession(startedAtMs'.allMatches(screenSource).length, 1);
       expect(sessionSource.contains('LeanTestSession(startedAtMs'), isFalse);
-      // Session #1 safety pull (2026-11-09): the Tools tile route
-      // was the only place the screen was pushed, and it is gone —
-      // the screen stays in the tree, dormant and unreachable.
-      expect('LeanTestScreen('.allMatches(toolsSource).length, 0);
-      expect(toolsSource.contains('lean_test'), isFalse);
+      // The Tools tile route is the ONE place the screen is pushed
+      // (restored Dec 27, 2026 by the founder's decision, reversing
+      // the 2026-11-09 pull). More than one route would be a second
+      // way in; the structural guarantee is that there is exactly
+      // one, and it lands on the safety screen.
+      expect('LeanTestScreen('.allMatches(toolsSource).length, 1);
+      expect("'lean_test' =>".allMatches(toolsSource).length, 1);
       expect(screenSource.contains('standingStartedAtMs: _nowMs'), isTrue);
     });
   });
