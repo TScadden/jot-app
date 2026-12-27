@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_data.dart' show HrSample;
+import 'package:tabs_lab/src/data/lean_test_metrics.dart';
 import 'package:tabs_lab/src/data/lean_test_session.dart';
 import 'package:tabs_lab/src/data/lean_test_strings.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
@@ -122,6 +123,17 @@ class _LeanTestScreenState extends State<LeanTestScreen> {
   String _assistSource = 'manual';
   int? _assistSampleTMs;
 
+  /// The sampling loop that reads the existing Health Connect
+  /// pipeline while a test runs. It only READS — the same stored
+  /// samples the assist offer has always used — and writes captures
+  /// at the due slots from what it finds.
+  Timer? _sampler;
+
+  /// The chips tapped at the standing minute currently on screen.
+  /// They are written onto that minute's capture as they are
+  /// tapped, so a stop between tap and minute end keeps them.
+  final Set<String> _selectedSymptoms = <String>{};
+
   /// The capture slot the live form belongs to (F8): when the
   /// derived slot rolls over, unsubmitted form text is cleared so
   /// a value typed at minute N never appears pre-filled — and
@@ -158,12 +170,16 @@ class _LeanTestScreenState extends State<LeanTestScreen> {
         setState(() {});
       }
     });
+    _sampler = Timer.periodic(leanSampleInterval, (_) {
+      unawaited(_sampleTick());
+    });
     unawaited(_load());
   }
 
   @override
   void dispose() {
     _ticker?.cancel();
+    _sampler?.cancel();
     _hrController.dispose();
     _sysController.dispose();
     _diaController.dispose();
@@ -232,6 +248,7 @@ class _LeanTestScreenState extends State<LeanTestScreen> {
     _sysController.clear();
     _diaController.clear();
     _noteController.clear();
+    _selectedSymptoms.clear();
     _offer = null;
     _assistSource = 'manual';
     _assistSampleTMs = null;
@@ -361,14 +378,6 @@ class _LeanTestScreenState extends State<LeanTestScreen> {
     });
   }
 
-  Future<void> _stopStanding() async {
-    final session = _session;
-    if (session == null) return;
-    final close = await _closer.closeStandingStop(session, _nowMs);
-    if (!mounted) return;
-    _applyClose(close, stopLine: leanS11Response);
-  }
-
   Future<void> _closeInterrupted() async {
     final session = _session;
     if (session == null) return;
@@ -388,6 +397,171 @@ class _LeanTestScreenState extends State<LeanTestScreen> {
       _stopLine = null;
       _noEntryClosed = false;
     });
+  }
+
+  // ── Automatic heart-rate capture ───────────────────────────────
+
+  /// One pass of the sampling loop: read the day's stored samples
+  /// through the EXISTING pipeline, merge them into the session,
+  /// and fill a due capture slot when a fresh sample stands for it.
+  ///
+  /// Nothing here invents a reading. A slot with no fresh sample is
+  /// left for the user to fill by hand exactly as before, and a
+  /// slot the user already submitted is never overwritten.
+  Future<void> _sampleTick() async {
+    final session = _session;
+    if (session == null || !mounted) return;
+    final now = _now();
+    final dateStr =
+        '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+    List<HrSample> samples = const [];
+    try {
+      samples = await _gateway.readHrSamples(dateStr);
+    } catch (_) {
+      return;
+    }
+    if (!mounted) return;
+    final merged = leanMergeSamples(session.hrSamples, samples);
+    var updated = session.copyWith(hrSamples: merged);
+    final nowMs = _nowMs;
+    final fresh = leanFreshSample(merged, nowMs: nowMs);
+    if (fresh != null) {
+      updated = _autoCapture(updated, fresh, nowMs) ?? updated;
+    }
+    await _saveSession(updated);
+    await _closeIfStandingFinished(updated);
+  }
+
+  /// Writes the due capture from [sample], or null when no slot is
+  /// due or the due slot already has a capture.
+  LeanTestSession? _autoCapture(
+    LeanTestSession session,
+    HrSample sample,
+    int nowMs,
+  ) {
+    if (session.standingStartedAtMs != null) {
+      final minute = session.currentStandingMinute(nowMs);
+      if (session.checkpoints.any((c) => c.minute == minute)) return null;
+      return session.copyWith(checkpoints: [
+        ...session.checkpoints,
+        LeanCapture(
+          minute: minute,
+          tMs: nowMs,
+          hr: sample.bpm,
+          hrSource: 'health_connect',
+          hrSampleTMs: sample.timeMs,
+          symptoms: _selectedSymptoms.toList(),
+        ),
+      ]);
+    }
+    final due = session.dueBaselineMinute(nowMs);
+    if (due == null) return null;
+    return session.copyWith(baselineCaptures: [
+      ...session.baselineCaptures,
+      LeanCapture(
+        minute: due,
+        tMs: nowMs,
+        hr: sample.bpm,
+        hrSource: 'health_connect',
+        hrSampleTMs: sample.timeMs,
+      ),
+    ]);
+  }
+
+  /// The standing phase closes on its own once the last minute has
+  /// a capture — the same close the manual Save has always taken.
+  Future<void> _closeIfStandingFinished(LeanTestSession session) async {
+    if (session.standingStartedAtMs == null) return;
+    if (!session.minute10Submitted) return;
+    final close = await _closer.closeCompleted(session);
+    if (!mounted) return;
+    _applyClose(close, stopLine: null);
+  }
+
+  /// Toggles a symptom chip for the standing minute on screen, and
+  /// writes it onto that minute's capture when one exists already.
+  Future<void> _toggleSymptom(String chip, int minute) async {
+    setState(() {
+      if (!_selectedSymptoms.remove(chip)) _selectedSymptoms.add(chip);
+    });
+    final session = _session;
+    if (session == null) return;
+    final index = session.checkpoints.indexWhere((c) => c.minute == minute);
+    if (index < 0) return;
+    final updated = [...session.checkpoints];
+    updated[index] = updated[index].withSymptoms(_selectedSymptoms.toList());
+    await _saveSession(session.copyWith(checkpoints: updated));
+  }
+
+  /// Ends the baseline early. The record keeps the shorter length.
+  Future<void> _endBaselineEarly() async {
+    final session = _session;
+    if (session == null || !session.canEndBaselineEarly(_nowMs)) return;
+    await _saveSession(session.endBaselineEarly(_nowMs));
+  }
+
+  /// The standing stop: asks why, then closes as a partial test.
+  /// Dismissing the sheet still stops the test — the reason is
+  /// optional, the stop is not conditional on giving one.
+  Future<void> _stopStandingWithReason() async {
+    final session = _session;
+    if (session == null) return;
+    final minute = session.currentStandingMinute(_nowMs);
+    final reason = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: NotelColors.palette.surface,
+      isScrollControlled: true,
+      builder: (ctx) => _stopReasonSheet(ctx, minute),
+    );
+    if (!mounted) return;
+    final close = await _closer.closeStandingStop(
+      _session ?? session,
+      _nowMs,
+      stopReason: reason,
+    );
+    if (!mounted) return;
+    _applyClose(close, stopLine: leanS11Response);
+  }
+
+  Widget _stopReasonSheet(BuildContext ctx, int minute) {
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              leanStopHeading(minute),
+              key: const ValueKey('lean_stop_heading'),
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+                color: NotelColors.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(leanS11Response, style: _bodyStyle),
+            const SizedBox(height: 16),
+            Text(leanStopWhy, style: _secondaryStyle),
+            const SizedBox(height: 8),
+            for (final reason in leanStopReasons)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: OutlinedButton(
+                  onPressed: () => Navigator.of(ctx).pop(reason),
+                  child: Text(leanStopReasonLabel(reason) ?? leanStopReasonOther),
+                ),
+              ),
+            const SizedBox(height: 4),
+            ElevatedButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text(leanStopSave),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   // ── Health Connect assist ──────────────────────────────────────
@@ -564,6 +738,29 @@ class _LeanTestScreenState extends State<LeanTestScreen> {
                   color: NotelColors.textPrimary,
                 ),
               ),
+              const SizedBox(height: 8),
+              _liveReadingLine(session),
+              if (session.canEndBaselineEarly(nowMs)) ...[
+                const SizedBox(height: 16),
+                OutlinedButton(
+                  key: const ValueKey('lean_end_baseline_early'),
+                  onPressed: () => unawaited(_endBaselineEarly()),
+                  child: const Text(leanBaselineEndEarly),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  leanBaselineEndEarlyAt(
+                      session.restElapsedMinutes(nowMs)),
+                  style: _secondaryStyle,
+                ),
+              ],
+              if (session.baselineShortened) ...[
+                const SizedBox(height: 8),
+                Text(
+                  leanBaselineShortLabel(session.baselineTargetMinutes),
+                  style: _secondaryStyle,
+                ),
+              ],
               if (due != null) ...[
                 const SizedBox(height: 20),
                 _captureForm(
@@ -625,6 +822,12 @@ class _LeanTestScreenState extends State<LeanTestScreen> {
                   color: NotelColors.textPrimary,
                 ),
               ),
+              const SizedBox(height: 8),
+              _liveReadingLine(session),
+              const SizedBox(height: 16),
+              Text(leanS8, style: _bodyStyle),
+              const SizedBox(height: 16),
+              _symptomChips(current),
               const SizedBox(height: 16),
               if (!submitted)
                 _captureForm(
@@ -633,14 +836,12 @@ class _LeanTestScreenState extends State<LeanTestScreen> {
                   checkpointTMs:
                       (session.standingStartedAtMs ?? nowMs) + current * 60000,
                   onSave: () => unawaited(_submitStandingCapture(current)),
-                )
-              else
-                Text(leanS8, style: _bodyStyle),
+                ),
             ],
           ),
         ),
         // S11: present on every standing screen, without scrolling.
-        _stopBar(onStop: () => unawaited(_stopStanding())),
+        _stopBar(onStop: () => unawaited(_stopStandingWithReason())),
       ],
     );
   }
@@ -705,7 +906,13 @@ class _LeanTestScreenState extends State<LeanTestScreen> {
           const SizedBox(height: 12),
           Text(_stopLine!, style: _bodyStyle),
         ],
-        const SizedBox(height: 12),
+        const SizedBox(height: 16),
+        _sustainedRiseCard(result),
+        const SizedBox(height: 16),
+        _curveCard(result),
+        const SizedBox(height: 16),
+        Text(leanByMinuteHeading, style: _secondaryStyle),
+        const SizedBox(height: 4),
         for (final line in result.valueLines())
           Padding(
             padding: const EdgeInsets.only(bottom: 4),
@@ -719,6 +926,151 @@ class _LeanTestScreenState extends State<LeanTestScreen> {
   }
 
   // ── Shared pieces ──────────────────────────────────────────────
+
+  /// The sustained rise, the figure the result leads with. A test
+  /// that recorded too little for one says so rather than showing a
+  /// number it cannot stand behind. Nothing here judges the figure.
+  Widget _sustainedRiseCard(LeanTestResult result) {
+    final sustained = result.sustainedRise;
+    final peak = result.peak;
+    return Container(
+      key: const ValueKey('lean_sustained_card'),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        border: Border.all(color: NotelColors.cardBorder),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(leanSustainedHeading, style: _secondaryStyle),
+              Text(
+                result.isComplete ? leanStatusComplete : leanStatusPartial,
+                key: const ValueKey('lean_status_pill'),
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                  color: result.isComplete
+                      ? NotelColors.palette.success
+                      : NotelColors.palette.warning,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (sustained == null)
+            Text(leanSustainedUnavailable, style: _bodyStyle)
+          else ...[
+            Text(
+              leanSustainedValue(sustained.rise),
+              style: TextStyle(
+                fontSize: 24,
+                fontWeight: FontWeight.bold,
+                color: NotelColors.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              leanSustainedHeld(sustained.fromMinute, sustained.toMinute),
+              style: _secondaryStyle,
+            ),
+          ],
+          if (peak != null) ...[
+            const SizedBox(height: 4),
+            Text(leanPeakLine(peak.hr, peak.minute), style: _secondaryStyle),
+          ],
+          if (result.baselineShortened) ...[
+            const SizedBox(height: 4),
+            Text(
+              leanBaselineShortLabel(result.baselineMinutes!),
+              style: _secondaryStyle,
+            ),
+          ],
+          if (leanStopReasonLabel(result.stopReason) != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              leanStopReasonLabel(result.stopReason)!,
+              key: const ValueKey('lean_stop_reason'),
+              style: _secondaryStyle,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// The curve, with the baseline and the reference rise drawn
+  /// beside it. The reference is labeled as a reference; the chart
+  /// draws no verdict and colors nothing by whether it is crossed.
+  Widget _curveCard(LeanTestResult result) {
+    final curve = result.curve;
+    if (curve.isEmpty) return const SizedBox.shrink();
+    return Column(
+      key: const ValueKey('lean_curve_card'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(leanCurveHeading, style: _secondaryStyle),
+        const SizedBox(height: 8),
+        SizedBox(
+          height: 160,
+          child: CustomPaint(
+            size: const Size(double.infinity, 160),
+            painter: LeanCurvePainter(
+              curve: curve,
+              baselineHr: result.baselineHr,
+              lineColor: NotelColors.palette.heartRateRed,
+              baselineColor: NotelColors.textSecondary,
+              referenceColor: NotelColors.primary,
+              gridColor: NotelColors.palette.chartGrid,
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(leanReferenceCaption, style: _secondaryStyle),
+      ],
+    );
+  }
+
+  /// The automatically read heart rate, or the line that says the
+  /// pipeline has given nothing recent. It never shows a stale
+  /// sample as if it were current.
+  Widget _liveReadingLine(LeanTestSession session) {
+    final fresh = leanFreshSample(session.hrSamples, nowMs: _nowMs);
+    return Text(
+      fresh == null ? leanAutoHrWaiting : leanAutoHrLine(fresh.bpm),
+      key: const ValueKey('lean_live_hr'),
+      style: fresh == null ? _secondaryStyle : _bodyStyle,
+    );
+  }
+
+  /// One-tap symptom chips for the standing minute on screen. The
+  /// flow asks at [leanSymptomCheckInMinutes]; the chips stay
+  /// tappable at every standing minute.
+  Widget _symptomChips(int minute) {
+    return Column(
+      key: const ValueKey('lean_symptom_chips'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(leanSymptomPrompt, style: _bodyStyle),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final chip in leanSymptomChips)
+              FilterChip(
+                label: Text(chip),
+                selected: _selectedSymptoms.contains(chip),
+                onSelected: (_) => unawaited(_toggleSymptom(chip, minute)),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
 
   Widget _stopBar({required VoidCallback onStop}) {
     return SafeArea(
@@ -843,3 +1195,110 @@ TextStyle _secondaryStyle = TextStyle(
   height: 1.4,
   color: NotelColors.textSecondary,
 );
+
+/// Paints the standing curve with the baseline and the reference
+/// rise. Deliberately plain: a line, two guides, and nothing that
+/// reads as a verdict. A minute with no reading is simply not a
+/// point — the line never drops to zero across a gap.
+class LeanCurvePainter extends CustomPainter {
+  final List<LeanCurvePoint> curve;
+  final int? baselineHr;
+  final Color lineColor;
+  final Color baselineColor;
+  final Color referenceColor;
+  final Color gridColor;
+
+  const LeanCurvePainter({
+    required this.curve,
+    required this.baselineHr,
+    required this.lineColor,
+    required this.baselineColor,
+    required this.referenceColor,
+    required this.gridColor,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (curve.isEmpty) return;
+    final base = baselineHr;
+    final values = <int>[
+      for (final pt in curve) pt.hr,
+      ?base,
+      if (base != null) base + leanReferenceRiseBpm,
+    ];
+    var lo = values.reduce((a, b) => a < b ? a : b).toDouble();
+    var hi = values.reduce((a, b) => a > b ? a : b).toDouble();
+    if (hi - lo < 10) {
+      hi += 5;
+      lo -= 5;
+    }
+    final pad = (hi - lo) * 0.1;
+    lo -= pad;
+    hi += pad;
+
+    final minMinute = curve.first.minute;
+    final maxMinute = curve.last.minute;
+    final span = (maxMinute - minMinute) == 0 ? 1 : (maxMinute - minMinute);
+
+    double x(int minute) =>
+        size.width * ((minute - minMinute) / span) * 0.96 + size.width * 0.02;
+    double y(num bpm) =>
+        size.height - ((bpm - lo) / (hi - lo)) * (size.height - 8) - 4;
+
+    final grid = Paint()
+      ..color = gridColor
+      ..strokeWidth = 1;
+    for (var i = 0; i <= 3; i++) {
+      final gy = 4 + (size.height - 8) * i / 3;
+      canvas.drawLine(Offset(0, gy), Offset(size.width, gy), grid);
+    }
+
+    if (base != null) {
+      final basePaint = Paint()
+        ..color = baselineColor
+        ..strokeWidth = 1.5;
+      canvas.drawLine(
+          Offset(0, y(base)), Offset(size.width, y(base)), basePaint);
+
+      // The reference rise, dashed so it never reads as measured
+      // data. It is drawn at baseline + the reference figure and
+      // carries its explanation in the caption beneath the chart.
+      final refPaint = Paint()
+        ..color = referenceColor
+        ..strokeWidth = 1.5;
+      final refY = y(base + leanReferenceRiseBpm);
+      for (var dx = 0.0; dx < size.width; dx += 10) {
+        canvas.drawLine(
+            Offset(dx, refY), Offset(dx + 5, refY), refPaint);
+      }
+    }
+
+    final linePaint = Paint()
+      ..color = lineColor
+      ..strokeWidth = 2.4
+      ..style = PaintingStyle.stroke
+      ..strokeJoin = StrokeJoin.round
+      ..strokeCap = StrokeCap.round;
+    final path = Path();
+    for (var i = 0; i < curve.length; i++) {
+      final pt = curve[i];
+      final px = x(pt.minute);
+      final py = y(pt.hr);
+      if (i == 0) {
+        path.moveTo(px, py);
+      } else {
+        path.lineTo(px, py);
+      }
+    }
+    canvas.drawPath(path, linePaint);
+
+    final dot = Paint()..color = lineColor;
+    for (final pt in curve) {
+      canvas.drawCircle(Offset(x(pt.minute), y(pt.hr)), 2.6, dot);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant LeanCurvePainter old) =>
+      old.curve != curve || old.baselineHr != baselineHr;
+}

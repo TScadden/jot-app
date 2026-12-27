@@ -559,9 +559,45 @@ void main() {
       for (final s in allLeanTestStrings) {
         final lower = s.toLowerCase();
         for (final b in banned) {
+          // The 30 bpm reference figure is permitted in exactly
+          // ONE string, and only in its reference form — see the
+          // dedicated test below. Everywhere else it stays banned.
+          if (b == '30 bpm' && s == leanReferenceCaption) continue;
           expect(lower.contains(b), isFalse,
-              reason: 'banned "$b" found in shipped string: $s');
+              reason: 'banned "\$b" found in shipped string: \$s');
         }
+      }
+    });
+
+    test('the 30 bpm figure appears in the reference caption alone, '
+        'and never as a verdict', () {
+      // Founder decision, Dec 26 2026: the stand test's result chart
+      // may draw the commonly used 30 bpm rise as a reference line,
+      // labeled as a reference. That lifts the §8.13 ban for this
+      // one string and no other. The caption must say it is a
+      // reference and must not say anything about the person, so
+      // the original ban's intent — no threshold-as-verdict — is
+      // still enforced here.
+      final withFigure = allLeanTestStrings
+          .where((s) => s.toLowerCase().contains('30 bpm'))
+          .toList();
+      expect(withFigure, [leanReferenceCaption]);
+      final lower = leanReferenceCaption.toLowerCase();
+      expect(lower.contains('reference'), isTrue);
+      expect(lower.contains('not a result about you'), isTrue);
+      for (final verdict in [
+        'meets criteria',
+        'positive test',
+        'negative test',
+        'indicates',
+        'suggests you',
+        'you have',
+        'diagnos',
+        'above the threshold',
+        'below the threshold',
+      ]) {
+        expect(lower.contains(verdict), isFalse,
+            reason: 'verdict phrasing "\$verdict" in the reference caption');
       }
     });
 
@@ -598,8 +634,14 @@ void main() {
       ]) {
         final source = File(path).readAsStringSync().toLowerCase();
         expect(source.contains('take your medications as usual'), isFalse,
-            reason: 'S4d found in $path');
-        expect(source.contains('30 bpm'), isFalse);
+            reason: 'S4d found in \$path');
+        // 30 bpm survives in the strings file only, as the single
+        // ruled reference caption pinned above; the session and
+        // screen sources must still carry no threshold figure, and
+        // 40 bpm appears nowhere at all.
+        if (path != 'lib/src/data/lean_test_strings.dart') {
+          expect(source.contains('30 bpm'), isFalse);
+        }
         expect(source.contains('40 bpm'), isFalse);
       }
     });
@@ -899,11 +941,13 @@ void main() {
       // behind the R4 confirmation in the screen.
       expect('LeanTestSession(startedAtMs'.allMatches(screenSource).length, 1);
       expect(sessionSource.contains('LeanTestSession(startedAtMs'), isFalse);
-      // Session #1 safety pull (2026-11-09): the Tools tile route
-      // was the only place the screen was pushed, and it is gone —
-      // the screen stays in the tree, dormant and unreachable.
-      expect('LeanTestScreen('.allMatches(toolsSource).length, 0);
-      expect(toolsSource.contains('lean_test'), isFalse);
+      // The Tools tile route is the ONE place the screen is pushed
+      // (restored Dec 27, 2026 by the founder's decision, reversing
+      // the 2026-11-09 pull). More than one route would be a second
+      // way in; the structural guarantee is that there is exactly
+      // one, and it lands on the safety screen.
+      expect('LeanTestScreen('.allMatches(toolsSource).length, 1);
+      expect("'lean_test' =>".allMatches(toolsSource).length, 1);
       expect(screenSource.contains('standingStartedAtMs: _nowMs'), isTrue);
     });
   });
