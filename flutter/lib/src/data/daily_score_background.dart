@@ -309,6 +309,18 @@ void dailyScoreBackgroundDispatcher() {
       } catch (_) {}
       await DailyScoreBackgroundRunner.production().runPeriodic();
       await runDailyScoreBackgroundPiggybacks();
+    } else if (task == weeklyReportTaskName) {
+      // The weekly check's own worker (Dec 27, 2026): it used to be
+      // a piggyback at the tail of the branch above, where the
+      // capture had already spent the worker's ~10-minute budget and
+      // its generation was cut off every wake. Here it starts with
+      // the whole budget. The boundary load is the same
+      // belt-and-braces guard the periodic branch makes — this
+      // isolate starts with a fresh TabsDayBoundary singleton.
+      try {
+        await TabsDayBoundary.instance.load();
+      } catch (_) {}
+      await WeeklyReportBackgroundRunner.production().run();
     } else if (task == watchRefreshTaskName) {
       await runWatchRefreshTask(inputData);
     }
@@ -327,10 +339,11 @@ void dailyScoreBackgroundDispatcher() {
 /// - correlation: Phase 1, item 5 (spec §6) — after
 ///   capture/scoring settle, never on a new timer and never on
 ///   screen open.
-/// - weekly: Background Generation package (2026-11-24) — the
-///   weekly report check on this same dispatcher (NO new task
-///   registration); the first wake after Sunday 21:00 local
-///   generates the just-closed week under the background grant.
+/// - weekly: REMOVED Dec 27, 2026. The weekly report check now has
+///   its own periodic task ([weeklyReportTaskName], dispatched
+///   below), because behind a 7–8 minute capture it never had
+///   enough of the worker's ~10-minute budget left to finish a
+///   generation — see [WeeklyReportBackgroundScheduler].
 /// - appointmentPrep: Appointment Prep Automation (Package B,
 ///   Dec 2026) — the due check on this same dispatcher (NO new
 ///   task registration); the first wake inside an armed entry's
@@ -346,17 +359,12 @@ void dailyScoreBackgroundDispatcher() {
 @visibleForTesting
 Future<void> runDailyScoreBackgroundPiggybacks({
   Future<void> Function()? correlation,
-  Future<void> Function()? weekly,
   Future<void> Function()? appointmentPrep,
   Future<void> Function()? wearPush,
 }) async {
   try {
     await (correlation ??
         () => CorrelationRefresher.production().refreshIfStale())();
-  } catch (_) {}
-  try {
-    await (weekly ??
-        () => WeeklyReportBackgroundRunner.production().run())();
   } catch (_) {}
   try {
     await (appointmentPrep ??

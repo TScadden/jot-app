@@ -476,6 +476,16 @@ const String biometricsPostDiagnosticsKey = 'biometricsPost';
 /// slot, its start in captureAtMs and its length in elapsedMs.
 const String captureRunDiagnosticsKey = 'captureRun';
 
+/// Device diagnostics (Dec 27, 2026): the last automatic weekly-report
+/// check — the run's outcome name in the code slot (a runner skip
+/// reason such as `grant-absent`, or a coordinator outcome such as
+/// `notDue` / `notEntitled` / `generationFailed` / `generatedNotified`
+/// / `generatedHeld`), the engine that ran it in the capture slot
+/// (`background` or `foreground`), and its wall-time in elapsedMs.
+/// Codes and durations only — never a week, a score or any report
+/// content.
+const String weeklyAutoDiagnosticsKey = 'weeklyAuto';
+
 /// The completed pass, its intended local day, and the POST for that pass.
 typedef HealthCaptureCompletion = ({
   int completedAtMs,
@@ -2478,6 +2488,35 @@ class HealthHistoryStore {
     }
   }
 
+  /// Device diagnostics (Dec 27, 2026): records the last automatic
+  /// weekly-report check under [weeklyAutoDiagnosticsKey]. Same
+  /// adopt-then-keep-later rule as [recordCaptureRun], so a run from
+  /// the background isolate and one from the foreground never
+  /// overwrite each other out of order. Never throws: a diagnostics
+  /// write must never fail the check it records.
+  Future<void> recordWeeklyAutoRun({
+    required String outcome,
+    required String engine,
+    required int elapsedMs,
+    required int atMs,
+  }) async {
+    try {
+      await _ensureWarmed();
+      await _adoptWatchRefreshDiskState();
+      final held = _captureDiagnostics[weeklyAutoDiagnosticsKey];
+      if (held != null && held.atMs > atMs) return;
+      _captureDiagnostics[weeklyAutoDiagnosticsKey] = CaptureDiagnostic(
+        errorCode: outcome,
+        captureCode: engine,
+        elapsedMs: elapsedMs,
+        atMs: atMs,
+      );
+      await persist();
+    } catch (_) {
+      // Diagnostics only; the check's own outcome stands.
+    }
+  }
+
   /// Persists the receipt for the exact capture whose tail issued the POST.
   Future<void> recordCapturePost({
     required HealthHistoryStoreStamp stamp,
@@ -2531,6 +2570,7 @@ class HealthHistoryStore {
         watchRefreshPostDiagnosticsKey,
         biometricsPostDiagnosticsKey,
         captureRunDiagnosticsKey,
+        weeklyAutoDiagnosticsKey,
       ]) {
         final entry = CaptureDiagnostic.fromJson(diag[key]);
         if (entry == null) continue;

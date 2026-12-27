@@ -49,6 +49,7 @@ import 'package:tabs_lab/src/data/medication_change_events.dart';
 import 'package:tabs_lab/src/data/quick_log_cache.dart';
 import 'package:tabs_lab/src/data/location_service.dart';
 import 'package:tabs_lab/src/data/daily_score_background.dart';
+import 'package:tabs_lab/src/data/weekly_report_background.dart';
 import 'package:tabs_lab/src/data/daily_score_refresh_owner.dart';
 import 'package:tabs_lab/src/data/lean_test_session.dart';
 import 'package:tabs_lab/src/data/daily_score_sync.dart';
@@ -2979,6 +2980,24 @@ class _AppFlowState extends State<AppFlow>
   HealthConnectService? _healthWakeService;
   String? _pendingScoreTapDate;
 
+  /// The app-open weekly catch-up (Dec 27, 2026). Never throws and
+  /// never blocks the opening: the runner's own top level absorbs
+  /// every failure, and a run with nothing due is an archive read.
+  Future<void> _runWeeklyCatchUp() async {
+    try {
+      // Held off the opening: the generation reads the backend and
+      // renders a PDF, and the opening frames are spoken for (see
+      // the splash work of Dec 2026). Nothing here is time-critical
+      // — the week has been due for hours by definition.
+      await Future<void>.delayed(const Duration(seconds: 45));
+      await WeeklyReportBackgroundRunner.production(
+        engine: weeklyEngineForeground,
+      ).run();
+    } catch (_) {
+      // Best-effort: the periodic task is the other retry surface.
+    }
+  }
+
   Future<void> _initScoreBackground() async {
     final health = widget.healthConnectService ?? HealthConnectService();
     if (health.isIOS) {
@@ -2990,7 +3009,21 @@ class _AppFlowState extends State<AppFlow>
     // HEART RIDER 3 (F5): register, then read the scheduled
     // state back and repair a missing/cancelled schedule —
     // one fire-and-forget unit, startup order unchanged.
-    unawaited(DailyScoreBackgroundScheduler.registerAndVerify());
+    unawaited(DailyScoreBackgroundScheduler.registerAndVerify().then((_) async {
+      // The weekly report check's own periodic task (Dec 27, 2026),
+      // registered AFTER the daily-score registration because that
+      // call is what initializes WorkManager with the dispatcher
+      // both tasks are routed through. Best-effort and silent.
+      await WeeklyReportBackgroundScheduler.register();
+    }));
+    // App-open catch-up (Dec 27, 2026): the weekly automation's
+    // documented fallback was "first app open", but the only
+    // foreground check point ever wired was opening Settings →
+    // Progress Reports, so a week the background task missed stayed
+    // missed until someone visited that page. The runner is
+    // page-free and gated (due week + archive read + entitlement),
+    // so at most one generation a week ever starts here.
+    unawaited(_runWeeklyCatchUp());
     try {
       _scoreNotifier =
           LocalDailyScoreReadyNotifier(onTap: _onScoreNotificationTap);
