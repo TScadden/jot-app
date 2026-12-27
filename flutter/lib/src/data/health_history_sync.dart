@@ -332,6 +332,44 @@ class HealthHistorySync {
   @visibleForTesting
   static Duration batteryTodayCoverageLag = const Duration(minutes: 45);
 
+  /// How close to the clock the Battery's catch-up read tries to
+  /// bring today's heart coverage, and how long one pass may
+  /// spend getting it there (founder report, Dec 27, 2026: "this
+  /// hasn't really updated all day").
+  ///
+  /// The zone minutes are a sum over the COVERED part of today,
+  /// and coverage used to be advanced only by the spike walk's
+  /// full re-read of the day. On a dense day that read times out
+  /// (Dec 27 diagnostics: `spikeSummary` READ_TIMEOUT, 0 days, 0
+  /// samples, on the only pass of the morning that completed),
+  /// and when it does, coverage does not move at all — the
+  /// Battery sat on 2h49m of counted time fourteen hours into the
+  /// day while the Heart tab, which paints whatever samples are
+  /// already stored, showed the whole day.
+  ///
+  /// So the catch-up read is no longer one hour per pass on one
+  /// door. It walks forward an hour at a time, from wherever
+  /// coverage stands to the clock, until it reaches the target or
+  /// spends its budget, and stops the moment a window returns no
+  /// progress. Each window is cheap next to a whole-day read, the
+  /// budget bounds the leg the way every other leg is bounded,
+  /// and the samples it reads are merged into the day the Heart
+  /// screen and the watch push already read from.
+  @visibleForTesting
+  static Duration batteryCatchUpTarget = const Duration(minutes: 5);
+
+  /// The budget for the catch-up walk above on a pass that is
+  /// still inside [passDeadline]. An overdue pass gets
+  /// [batteryCatchUpOverdueBudget] instead: one window, so the
+  /// Battery still gains an hour of coverage on a pass that has
+  /// nothing else left to give, without stretching a pass that
+  /// Android is already close to stopping.
+  @visibleForTesting
+  static Duration batteryCatchUpBudget = const Duration(minutes: 2);
+
+  @visibleForTesting
+  static Duration batteryCatchUpOverdueBudget = const Duration(seconds: 25);
+
   static final HealthHistorySync instance = HealthHistorySync._internal();
   HealthHistorySync._internal()
       : _hc = HealthConnectService(),
@@ -1364,7 +1402,7 @@ class HealthHistorySync {
       if (batteryRetryDoor) {
         await _recoverTodayBattery(
           now: now, historyStamp: stamp, admission: batteryAdmission,
-          catchUp: true,
+          catchUp: true, catchUpBudget: batteryCatchUpBudget,
         );
         if (!_store.stampIsCurrent(stamp)) return false;
       }
@@ -2811,8 +2849,21 @@ class HealthHistorySync {
                 stamp: batteryStamp, date: todayStr, complete: complete);
           }
         }
+        // The Battery's own catch-up read (founder report,
+        // Dec 27, 2026). This used to run only on the battery
+        // retry door, so an ordinary pass advanced today's
+        // coverage only as a side effect of the spike walk's
+        // whole-day re-read — and on a day where that read times
+        // out, coverage never moved and the zone minutes stood
+        // still for hours. It runs on every pass now, bounded,
+        // because it is the only lane that can move coverage
+        // forward an hour at a time.
         await _recoverTodayBattery(
           now: now, historyStamp: stamp, admission: batteryAdmission,
+          catchUp: true,
+          catchUpBudget: passOverdue()
+              ? batteryCatchUpOverdueBudget
+              : batteryCatchUpBudget,
         );
         for (final walked in batteryWalkDays) {
           if (walked.dateStr != todayStr) continue;
@@ -3053,6 +3104,7 @@ class HealthHistorySync {
     required HealthHistoryStoreStamp historyStamp,
     required BatterySessionFence admission,
     bool catchUp = false,
+    Duration? catchUpBudget,
   }) async {
     final battery = _batteryStore;
     final owner = historyStamp.email;
@@ -3089,24 +3141,39 @@ class HealthHistorySync {
       // Bound provider work to a single one-hour span to avoid repeatedly
       // exhausting the whole-day budget on a tracker with dense samples.
       // This branch runs only inside the existing capture single flight.
-      if (catchUp && through < cutoff - const Duration(minutes: 5).inMilliseconds) {
+      final catchUpTargetMs = cutoff - batteryCatchUpTarget.inMilliseconds;
+      if (catchUp && through < catchUpTargetMs) {
         // Do not write into an in-memory Heart store bound to another owner.
         if (_seriesStore.ownerEmail != null &&
             _seriesStore.ownerEmail != owner) {
           return;
         }
-        final end = math.min(cutoff, through + const Duration(hours: 1).inMilliseconds);
-        final outcome = await _hc.readHrDayChunked(
-          day: DateTime(now.year, now.month, now.day),
-          fromMs: through, untilMs: end, clock: _now,
-          windowTimeout: _readTimeout < HealthConnectService.chunkedWindowTimeout
-              ? _readTimeout : HealthConnectService.chunkedWindowTimeout,
-          budget: const Duration(seconds: 30),
-        );
-        if (!current()) return;
-        final cleanThrough = outcome.coveredThroughMs ??
-            (hrDayReadClean(outcome) ? end : through);
-        if (cleanThrough > through && cleanThrough <= end) {
+        final budget = catchUpBudget ?? batteryCatchUpOverdueBudget;
+        final catchUpStartedAt = _now();
+        // One hour of wall time per window, walked forward until
+        // coverage reaches the target, the budget runs out, or a
+        // window returns no progress. Bounding the window rather
+        // than the day is the whole point: a provider that cannot
+        // hand over fourteen dense hours under one deadline can
+        // still hand over one hour at a time.
+        while (through < catchUpTargetMs) {
+          if (_now().difference(catchUpStartedAt) >= budget) break;
+          final end = math.min(
+              cutoff, through + const Duration(hours: 1).inMilliseconds);
+          final outcome = await _hc.readHrDayChunked(
+            day: DateTime(now.year, now.month, now.day),
+            fromMs: through, untilMs: end, clock: _now,
+            windowTimeout: _readTimeout < HealthConnectService.chunkedWindowTimeout
+                ? _readTimeout : HealthConnectService.chunkedWindowTimeout,
+            budget: const Duration(seconds: 30),
+          );
+          if (!current()) return;
+          final cleanThrough = outcome.coveredThroughMs ??
+              (hrDayReadClean(outcome) ? end : through);
+          // No forward progress: the provider is not going to
+          // give this window up on this pass. Keep what earlier
+          // windows landed and stop paying for the same hour.
+          if (cleanThrough <= through || cleanThrough > end) break;
           samples = [...samples, ...outcome.value.where((s) =>
               s.timeMs >= through && s.timeMs < cleanThrough)];
           through = cleanThrough;
