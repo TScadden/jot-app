@@ -188,7 +188,10 @@ void main() {
       expect(tester.widget<LongPressDraggable<ToolTile>>(draggable).data?.id,
           'lean_test');
       final ids = await _collectAllTileIds(tester);
-      expect(ids, defaultToolTiles.map((t) => t.id).toSet());
+      expect(ids, {
+        ...defaultToolTiles.map((t) => t.id),
+        if (pushUpViewEnabled) pushUpToolTile.id,
+      });
       expect(ids.contains('lean_test'), isTrue);
       expect(find.byType(LeanTestScreen), findsNothing,
           reason: 'the grid alone never constructs the guided screen');

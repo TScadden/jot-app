@@ -392,6 +392,11 @@ void main() {
         of: find.byKey(const ValueKey('tools_scroll')), matching: find.byType(Scrollable)).first;
     await tester.scrollUntilVisible(tile, 260, scrollable: scroll);
     expect(find.descendant(of: more, matching: tile), findsOneWidget);
+    // scrollUntilVisible stops as soon as the tile is attached, which
+    // can leave it part-way off the bottom edge of the test viewport;
+    // bring it fully into view before tapping.
+    await tester.ensureVisible(tile);
+    await tester.pumpAndSettle();
     await tester.tap(tile);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Lock in & start'));
@@ -399,6 +404,8 @@ void main() {
     expect(h.controller.isActive, isTrue);
     expect(find.text('End attack'), findsOneWidget);
     Navigator.of(tester.element(find.byType(GuidedMigraineFlow))).pop();
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(tile);
     await tester.pumpAndSettle();
     await tester.tap(tile);
     await tester.pumpAndSettle();

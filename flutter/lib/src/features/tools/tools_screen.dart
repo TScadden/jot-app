@@ -23,6 +23,8 @@ import 'package:tabs_lab/src/features/tools/labs_strings.dart';
 import 'package:tabs_lab/src/features/tools/lists_screen.dart';
 import 'package:tabs_lab/src/features/tools/notes_screen.dart';
 import 'package:tabs_lab/src/features/tools/project_focus_screen.dart';
+import 'package:tabs_lab/src/features/tools/push_up_view_screen.dart';
+import 'package:tabs_lab/src/features/tools/push_up_view_strings.dart';
 import 'package:tabs_lab/src/features/tools/reminders_screen.dart';
 import 'package:tabs_lab/src/features/tools/research_screen.dart';
 import 'package:tabs_lab/src/features/tools/runs_tool_screen.dart';
@@ -150,6 +152,17 @@ const List<ToolTile> defaultToolTiles = [
   // lean_test_strings.dart; the safety screen still gates every run.
   ToolTile('lean_test', leanS1Label, Icons.accessibility, leanS1Subtitle),
 ];
+
+/// Push-Up View (restored to main, Dec 27 2026): the camera rep
+/// counter ships on by default. The compile-time flag stays so a
+/// build can turn it off (`--dart-define=TABS_PUSH_UP_VIEW=false`)
+/// without touching code; widget tests use [ToolsScreen.pushUpEnabledOverride].
+const bool pushUpViewEnabled =
+    bool.fromEnvironment('TABS_PUSH_UP_VIEW', defaultValue: true);
+const ToolTile pushUpToolTile = ToolTile(
+  'push_up_view', 'Push-Up View', Icons.fitness_center,
+  PushUpViewStrings.tileDescription,
+);
 
 /// Labs (DRAFT, Dec 2026) — the Labs tile (ACCEPTANCE C1: same tile
 /// pattern, title "Labs", description "Lab results & trends", NO "NEW"
@@ -320,6 +333,8 @@ class ToolsScreen extends StatefulWidget {
   /// this already-mounted screen again, so the open-time loads
   /// re-run behind the painted (cached) UI. Null outside the shell.
   final Listenable? reentry;
+  final bool? pushUpEnabledOverride;
+  final Widget Function()? pushUpScreenBuilder;
 
   const ToolsScreen({
     super.key,
@@ -333,6 +348,8 @@ class ToolsScreen extends StatefulWidget {
     this.wrappedService,
     this.membershipReader,
     this.reentry,
+    this.pushUpEnabledOverride,
+    this.pushUpScreenBuilder,
   });
 
   @override
@@ -342,7 +359,11 @@ class ToolsScreen extends StatefulWidget {
 class _ToolsScreenState extends State<ToolsScreen>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final ToolOrderStore _store;
-  List<ToolTile> _tiles = defaultToolTiles;
+  late List<ToolTile> _tiles;
+  bool get _pushUpEnabled => widget.pushUpEnabledOverride ?? pushUpViewEnabled;
+  List<ToolTile> get _availableTiles => [
+    ...defaultToolTiles, if (_pushUpEnabled) pushUpToolTile,
+  ];
   bool _editMode = false;
   bool _showPremiumOutlines = false;
   int _membershipRequest = 0;
@@ -374,6 +395,7 @@ class _ToolsScreenState extends State<ToolsScreen>
   @override
   void initState() {
     super.initState();
+    _tiles = _availableTiles;
     WidgetsBinding.instance.addObserver(this);
     final browse = widget.browseState;
     widget.reentry?.addListener(_onTabReentered);
@@ -529,9 +551,9 @@ class _ToolsScreenState extends State<ToolsScreen>
   /// Labs (DRAFT): the tile list for this session — defaults, the saved
   /// order applied, and the Labs tile placed when the gate passed.
   List<ToolTile> _ordered(List<String> saved) {
-    if (!_labsEnabled) return applyTileOrder(defaultToolTiles, saved);
+    if (!_labsEnabled) return applyTileOrder(_availableTiles, saved);
     return placeLabsTile(
-        applyTileOrder([...defaultToolTiles, labsToolTile], saved), saved);
+        applyTileOrder([..._availableTiles, labsToolTile], saved), saved);
   }
 
   /// Applies a Labs gate verdict to the tile list (the seed and
@@ -645,6 +667,7 @@ class _ToolsScreenState extends State<ToolsScreen>
         revenueCatService: widget.revenueCatService,
       ),
       'runs' => const RunsToolScreen(),
+      'push_up_view' when _pushUpEnabled => widget.pushUpScreenBuilder?.call() ?? const PushUpViewScreen(),
       'labs' => const LabsScreen(),
       'water' => const WaterScreen(),
       'lean_test' => const LeanTestScreen(),
