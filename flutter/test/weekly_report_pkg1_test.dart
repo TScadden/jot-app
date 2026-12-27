@@ -275,7 +275,13 @@ void main() {
       final snap = _snap(
         scores: _seriesOn(days, 60),
         sleep: _seriesOn(days, 420),
-        entries: _entriesOn(days.sublist(0, 4)),
+        // Four logged DAYS, and a second log on the Monday so the
+        // week still clears the five-ENTRY bar (Dec 27, 2026) —
+        // the point of this case is four COMPLETE days.
+        entries: [
+          ..._entriesOn(days.sublist(0, 4)),
+          _entry('5', days.first),
+        ],
       );
       final prev = _record(_prevWeek,
           label: WeeklyCompleteness.complete, completeDays: 6, avg: 72.5);
@@ -290,6 +296,70 @@ void main() {
       expect(ev.completeDays, 4);
       expect(ev.receiptLine, isNull);
       expect(ev.pdfLine, isNull);
+    });
+
+    test('five logs in the week is the floor: four entries over four '
+        'days holds the bar back (Dec 27, 2026)', () {
+      final days = _week.days;
+      final snap = _snap(
+        scores: _seriesOn(days, 60),
+        sleep: _seriesOn(days, 420),
+        entries: _entriesOn(days.sublist(0, 4)),
+      );
+      final ev = evaluateWeeklyCompleteness(
+        snapshot: snap,
+        week: _week,
+        generationCompleted: true,
+      );
+      expect(ev.loggedEntries, 4);
+      expect(ev.loggedDays, 4);
+      expect(ev.barMet, isFalse);
+      expect(ev.label, WeeklyCompleteness.incomplete);
+      expect(ev.pdfLine, weeklyLowDataFraming);
+    });
+
+    test('five logs counts ENTRIES, not days: a fifth log on an '
+        'already-logged day meets it', () {
+      final days = _week.days;
+      final snap = _snap(
+        scores: _seriesOn(days, 60),
+        sleep: _seriesOn(days, 420),
+        entries: [
+          ..._entriesOn(days.sublist(0, 4)),
+          _entry('5', days.first),
+        ],
+      );
+      final ev = evaluateWeeklyCompleteness(
+        snapshot: snap,
+        week: _week,
+        generationCompleted: true,
+      );
+      expect(ev.loggedEntries, 5);
+      expect(ev.loggedDays, 4);
+      expect(ev.barMet, isTrue);
+    });
+
+    test('logs outside the week never count toward the five', () {
+      final days = _week.days;
+      final snap = _snap(
+        scores: _seriesOn(days, 60),
+        sleep: _seriesOn(days, 420),
+        entries: [
+          ..._entriesOn(days.sublist(0, 4)),
+          _entry('5', _prevWeek.end),
+        ],
+      );
+      final ev = evaluateWeeklyCompleteness(
+        snapshot: snap,
+        week: _week,
+        generationCompleted: true,
+      );
+      expect(ev.loggedEntries, 4);
+      expect(ev.barMet, isFalse);
+    });
+
+    test('the floor is five', () {
+      expect(minimumWeeklyLogEntries, 5);
     });
 
     test('receipt absent when LAST week holds only 4 complete days', () {

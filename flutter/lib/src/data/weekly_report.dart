@@ -222,9 +222,18 @@ enum WeeklyCompleteness {
       };
 }
 
+/// The minimum number of log ENTRIES a week must hold for the
+/// completeness bar (founder change, Dec 27, 2026: "For the
+/// weekly report make it so the user has to have at least 5 logs
+/// that week"). Entries, not days: five logs on one day meet this
+/// count, while the separate ≥4 logged DAYS condition still
+/// wants them spread out.
+const int minimumWeeklyLogEntries = 5;
+
 /// The completeness bar (Session #2 honesty policy): generation
 /// completes ∧ no availability contradiction ∧ ≥5 of 7 Daily
-/// Scores ∧ ≥4 nights of non-zero sleep ∧ ≥4 logged days. A
+/// Scores ∧ ≥4 nights of non-zero sleep ∧ ≥4 logged days ∧ ≥5 log
+/// entries in the week ([minimumWeeklyLogEntries]). A
 /// biometric 0 is a failed read, never data (the collector's
 /// series are already zero-filtered; the evaluator re-checks).
 ///
@@ -250,6 +259,13 @@ class WeeklyEvaluation {
   final int dailyScoreDays;
   final int sleepNights;
   final int loggedDays;
+
+  /// Log ENTRIES in the week, counted individually (founder
+  /// change, Dec 27, 2026) — several logs on one day each count,
+  /// unlike [loggedDays]. The bar wants at least
+  /// [minimumWeeklyLogEntries] of them.
+  final int loggedEntries;
+
   final int completeDays;
 
   /// Average Daily Score over COMPLETE days only (null when no
@@ -274,6 +290,7 @@ class WeeklyEvaluation {
     required this.dailyScoreDays,
     required this.sleepNights,
     required this.loggedDays,
+    required this.loggedEntries,
     required this.completeDays,
     required this.avgScoreCompleteDays,
     required this.chartsNonEmpty,
@@ -315,8 +332,14 @@ WeeklyEvaluation evaluateWeeklyCompleteness({
       if (inWeek.contains(e.$1) && e.$2 > 0) e.$1: e.$2,
   };
   final logged = <String>{};
+  // Entries, not days (founder change, Dec 27, 2026): the bar
+  // also wants at least five logs in the week, so several logs on
+  // one day count separately here while [logged] stays a set of
+  // days.
+  var loggedEntries = 0;
   for (final e in snapshot.logEntries) {
     if (e.timestamp >= week.startMs && e.timestamp < week.endExclusiveMs) {
+      loggedEntries++;
       logged.add(
           dateStrOf(DateTime.fromMillisecondsSinceEpoch(e.timestamp)));
     }
@@ -369,7 +392,8 @@ WeeklyEvaluation evaluateWeeklyCompleteness({
       blockedSections.isEmpty &&
       scores.length >= 5 &&
       sleep.length >= 4 &&
-      logged.length >= 4;
+      logged.length >= 4 &&
+      loggedEntries >= minimumWeeklyLogEntries;
 
   final label = (blockedSections.isNotEmpty || contradiction)
       ? WeeklyCompleteness.blocked
@@ -408,6 +432,7 @@ WeeklyEvaluation evaluateWeeklyCompleteness({
     dailyScoreDays: scores.length,
     sleepNights: sleep.length,
     loggedDays: logged.length,
+    loggedEntries: loggedEntries,
     completeDays: completeDayKeys.length,
     avgScoreCompleteDays: avgComplete,
     chartsNonEmpty: chartsNonEmpty,
