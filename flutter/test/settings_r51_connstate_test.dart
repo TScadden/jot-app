@@ -58,6 +58,16 @@ class FakeHCService extends HealthConnectService {
   HealthConnectException? error;
   int statusCalls = 0;
 
+  /// Connected Apps asks, per tracker, whether Health Connect holds
+  /// recent data from THAT source (Dec 27, 2026). The real one talks
+  /// to the bridge behind a timeout, which leaves a pending timer in
+  /// a widget test; this fake answers "nothing attributable", so a
+  /// tile claims a tracker only where a test says it should.
+  @override
+  Future<RecentTrackerEvidence> readRecentTrackerEvidence(
+          String sourceKey) async =>
+      RecentTrackerEvidence.unverified;
+
   @override
   Future<HcAvailability> probeAvailability() async {
     statusCalls++;
