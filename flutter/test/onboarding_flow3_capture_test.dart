@@ -16,6 +16,7 @@ import 'package:tabs_lab/src/features/onboarding/onboarding_connections_screen.d
 import 'package:tabs_lab/src/features/onboarding/post_onboarding_notification_card.dart';
 import 'package:tabs_lab/src/features/onboarding/profile_setup_screen.dart';
 import 'package:tabs_lab/src/features/onboarding/welcome_screen.dart';
+import 'package:tabs_lab/src/widgets/image_decode_bounds.dart';
 
 /// Flow3 capture harness (modeled on gems_capture_test.dart).
 /// Frames @ DPR 3.0, 360dp wide, into $ONBOARDING_CAPTURE_OUT
@@ -85,7 +86,12 @@ void main() {
       await tester.pump();
       await tester.runAsync(() async {
         await precacheImage(
-          const AssetImage('assets/images/bandit_cheer_cut_v3.png'),
+          // Same bound as the screens, or this warms a different
+          // cache entry and the frames capture without Bandit.
+          ResizeImage(
+            const AssetImage('assets/images/bandit_cheer_cut_v3.png'),
+            height: kBanditCheerDecodeHeight,
+          ),
           rootKey.currentContext!,
         );
         await precacheImage(

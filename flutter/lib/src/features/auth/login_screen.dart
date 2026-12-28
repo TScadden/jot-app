@@ -11,6 +11,7 @@ import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/features/auth/auth_top_logo_header.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/widgets/image_decode_bounds.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 /// Round 2 — login / register screen.
@@ -1137,6 +1138,8 @@ class _LoginScreenState extends State<LoginScreen> {
                     'assets/images/ic_google_logo.png',
                     width: 20,
                     height: 20,
+                    cacheWidth: kGoogleLogoDecodeExtent,
+                    cacheHeight: kGoogleLogoDecodeExtent,
                   ),
                   const SizedBox(width: 12),
                   Flexible(

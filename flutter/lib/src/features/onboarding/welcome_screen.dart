@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/widgets/image_decode_bounds.dart';
 
 /// Round 3 — welcome / onboarding screen.
 ///
@@ -225,6 +226,9 @@ class _WelcomeHeader extends StatelessWidget {
 /// One avatar + callout-chip row. Native alternates sides: avatar left for
 /// rows 1 and 3, avatar right for row 2.
 class _AvatarRow extends StatelessWidget {
+  /// Outer diameter of the avatar circle, ring included.
+  static const double _avatarExtent = 58;
+
   final String avatarAsset;
   final Color ringTint;
   final _CalloutChip chip;
@@ -240,8 +244,8 @@ class _AvatarRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final avatar = Container(
-      width: 58,
-      height: 58,
+      width: _avatarExtent,
+      height: _avatarExtent,
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
         shape: BoxShape.circle,
@@ -260,6 +264,9 @@ class _AvatarRow extends StatelessWidget {
         child: Image.asset(
           avatarAsset,
           fit: BoxFit.cover,
+          // The sources are 1024x1024: about 4 MiB decoded each.
+          cacheWidth: imageDecodeExtent(_avatarExtent),
+          cacheHeight: imageDecodeExtent(_avatarExtent),
         ),
       ),
     );

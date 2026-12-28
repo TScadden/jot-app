@@ -3,6 +3,7 @@ import 'dart:io' show Platform;
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:tabs_lab/src/widgets/image_decode_bounds.dart';
 
 /// Test seam for the mascot motion gate. Widget tests run under
 /// FLUTTER_TEST, where [_motionEnabled] is hard-off, so a test may set
@@ -84,6 +85,20 @@ const String kCoachAvatarAsset = 'assets/images/bandit_avatar.png';
 const String kCoachAvatarBlinkAsset = 'assets/images/bandit_avatar_blink.png';
 const String kCoachFullAsset = 'assets/images/bandit_full.png';
 const String kCoachFullBlinkAsset = 'assets/images/bandit_full_blink.png';
+
+/// Decode bounds for the small placements. Every avatar up to 36 dp
+/// shares one bound and every figure up to 96 dp shares another, so
+/// each pose has a single decoded copy and a blink that has already
+/// been shown at one size does not decode again at the next. Larger
+/// placements would need more pixels than the art has (256x256 head,
+/// 438x512 body), so they get no bound.
+int? _avatarDecodeExtent(double size) =>
+    size <= 36 ? imageDecodeExtent(36) : null;
+
+/// See [_avatarDecodeExtent]. Height only: the decoder keeps the
+/// 438:512 aspect.
+int? coachFigureDecodeHeight(double height) =>
+    height <= 96 ? imageDecodeExtent(96) : null;
 
 /// Subtle idle motion wrapper: breathing bob + sway. Static when
 /// reduced motion is requested.
@@ -186,6 +201,8 @@ class _CoachMascotAvatarState extends State<CoachMascotAvatar> {
           width: widget.size,
           height: widget.size,
           fit: BoxFit.cover,
+          cacheWidth: _avatarDecodeExtent(widget.size),
+          cacheHeight: _avatarDecodeExtent(widget.size),
           semanticLabel: '$kCoachName, Tabs Coach',
         ),
       ),
@@ -242,6 +259,7 @@ class _CoachMascotFigureState extends State<CoachMascotFigure> {
         _blink.blinking ? kCoachFullBlinkAsset : kCoachFullAsset,
         height: widget.height,
         fit: BoxFit.contain,
+        cacheHeight: coachFigureDecodeHeight(widget.height),
         semanticLabel: widget.semanticLabel,
       ),
     );

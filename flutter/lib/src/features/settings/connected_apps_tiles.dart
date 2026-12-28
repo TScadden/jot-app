@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../theme/notel_colors.dart';
+import '../../widgets/image_decode_bounds.dart';
 import '../connections/tracker_setup_button.dart';
 
 /// Connected Apps tile grid (Dec 26, 2026 — founder direction: "change
@@ -270,6 +271,8 @@ class AiAppsStack extends StatelessWidget {
         'assets/ai_providers/$asset.png',
         width: 34,
         height: 34,
+        cacheWidth: imageDecodeExtent(34),
+        cacheHeight: imageDecodeExtent(34),
         excludeFromSemantics: true,
         errorBuilder: (_, _, _) => const SizedBox.shrink(),
       ),

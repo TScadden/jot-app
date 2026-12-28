@@ -1,8 +1,17 @@
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/notification_service.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
+
+/// The asset an [Image] draws, looking through the [ResizeImage] that
+/// cacheWidth / cacheHeight wrap around it. Null for non-asset images.
+String? imageAssetName(Image image) {
+  var provider = image.image;
+  if (provider is ResizeImage) provider = provider.imageProvider;
+  return provider is AssetImage ? provider.assetName : null;
+}
 
 /// [n] calendar days before [from], at the same wall-clock time
 /// (A2 test health, Dec 2026 — the A1 test-side annex's shared fix).

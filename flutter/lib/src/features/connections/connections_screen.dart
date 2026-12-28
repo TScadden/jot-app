@@ -8,6 +8,7 @@ import 'package:tabs_lab/src/features/connections/health_connect_disclosure.dart
 import 'package:tabs_lab/src/features/connections/tracker_setup_button.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/widgets/image_decode_bounds.dart';
 
 /// Round 12 — data connections screen.
 ///
@@ -1152,6 +1153,8 @@ class _HealthConnectLogo extends StatelessWidget {
       'assets/images/ic_health_connect.png',
       width: 28,
       height: 28,
+      cacheWidth: kHealthConnectLogoDecodeExtent,
+      cacheHeight: kHealthConnectLogoDecodeExtent,
       errorBuilder: (_, _, _) => const Icon(
         Icons.favorite,
         color: NotelColors.primary,

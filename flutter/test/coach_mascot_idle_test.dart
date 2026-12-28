@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/features/tools/coach_mascot.dart';
 
+import 'test_helpers.dart';
+
 /// Idle-cycle coverage for the full-body Bandit figure (and the avatar
 /// after the shared _BlinkCycle refactor). Motion is hard-off under
 /// FLUTTER_TEST, so these tests opt in through
@@ -21,7 +23,7 @@ String _figureAsset(WidgetTester tester) {
     of: find.byType(CoachMascotFigure),
     matching: find.byType(Image),
   ));
-  return (image.image as AssetImage).assetName;
+  return imageAssetName(image)!;
 }
 
 String _avatarAsset(WidgetTester tester) {
@@ -29,7 +31,7 @@ String _avatarAsset(WidgetTester tester) {
     of: find.byType(CoachMascotAvatar),
     matching: find.byType(Image),
   ));
-  return (image.image as AssetImage).assetName;
+  return imageAssetName(image)!;
 }
 
 /// Pumps in 100 ms steps until [probe] returns [want] or the step
