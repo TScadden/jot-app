@@ -247,6 +247,14 @@ class HealthHistorySync {
       (outcome.errorCode == null || outcome.errorCode!.isEmpty) &&
       _capturePartialCode(outcome) == null;
 
+  /// The calorie salvage's trigger (Dec 28, 2026): the leg's
+  /// whole-window read ran out of its bound rather than failing
+  /// for a reason of its own.
+  static bool _calorieReadTimedOut(HcReadOutcome<dynamic> outcome) {
+    final code = outcome.errorCode;
+    return code != null && code.contains('TIMEOUT');
+  }
+
   static String? _capturePartialCode(HcReadOutcome<dynamic> outcome) {
     final code = outcome.partialCode;
     if (code != null && code.isNotEmpty) return code;
@@ -275,6 +283,15 @@ class HealthHistorySync {
   /// days stay due; persisted per-day progress means the
   /// backlog drains across successive captures).
   static const Duration spikeSummaryDayBudget = Duration(seconds: 45);
+
+  /// Chunk width of the calorie salvage walk (Dec 28, 2026): when
+  /// the whole-window calorie read comes back unclean, the window
+  /// is re-read in chunks this wide, each under its own read
+  /// bound. 31 days matches the routine gap-aware window floor, so
+  /// a salvaged device's next routine capture reads exactly one
+  /// chunk's worth in a single call.
+  @visibleForTesting
+  static const int caloriesChunkDays = 31;
   static const Duration spikeSummaryPassBudget = Duration(minutes: 4);
 
   /// WHOLE-PASS DEADLINE (Dec 26, 2026 — founder report: "it's
@@ -2052,17 +2069,115 @@ class HealthHistorySync {
       if (passOverdue()) {
         deferLeg('calories');
       } else {
-        final calOutcome = await boundedRead(
+        var calOutcome = await boundedRead(
             _hc.readCaloriesHistoryWithOutcome(caloriesWindowDays));
+        var calClean = _outcomeClean(calOutcome);
+        // CALORIE SALVAGE (Dec 28, 2026) — the whole-window read is
+        // one aggregate call over up to 180 days, and on a large
+        // Health Connect dataset it exceeds the read bound and
+        // returns NOTHING: on the founder's device every pass
+        // reported 180/180 days failed, so calories never reached
+        // the store at all and his reports were short of days. When
+        // that read TIMES OUT and the window is wider than
+        // one chunk, walk the SAME window backwards in
+        // [caloriesChunkDays]-day chunks, each under its own read
+        // bound. A chunk that lands cleanly is a clean read of its
+        // own days: it merges and marks exactly those days, the
+        // spike walk's per-day rule applied to a scalar leg. A
+        // chunk that fails costs only its own bound and leaves its
+        // days due. Nothing here runs when the whole-window read
+        // succeeds, so the healthy path is byte-for-byte unchanged.
+        var calSalvagePartial = false;
+        var calSalvagedDates = <String>{};
+        // Only a timeout is salvaged: a read that came back with a
+        // failure code failed for a reason chunking cannot mend (a
+        // missing grant, a dead bridge), and re-reading the same
+        // window five more times would only spend the pass. The
+        // bound running out is the one failure that says the call
+        // was too wide.
+        if (_calorieReadTimedOut(calOutcome) &&
+            caloriesWindowDays > caloriesChunkDays) {
+          final salvaged = <({String date, int kcal})>[];
+          final landedDates = <String>{};
+          var attempted = 0;
+          var landed = 0;
+          String? firstFailure;
+          String? firstFailureDetails;
+          for (var offset = 0;
+              offset < caloriesWindowDays;
+              offset += caloriesChunkDays) {
+            if (passOverdue()) break;
+            final chunkDays =
+                math.min(caloriesChunkDays, caloriesWindowDays - offset);
+            attempted++;
+            // A chunk read is best-effort in every sense: the
+            // service fails closed, but a bridge that throws
+            // outright (no channel at all) must cost this chunk
+            // and nothing more — the capture past this leg still
+            // has to run.
+            HcReadOutcome<List<({String date, int kcal})>> chunk;
+            try {
+              chunk = await boundedRead(
+                  _hc.readCaloriesHistoryWindowWithOutcome(chunkDays,
+                      endOffsetDays: offset));
+            } catch (_) {
+              chunk = const HcReadOutcome(
+                  value: [], errorCode: 'CALORIES_CHUNK_THREW');
+            }
+            if (!_outcomeClean(chunk)) {
+              firstFailure ??= chunk.errorCode;
+              firstFailureDetails ??= chunk.errorDetails;
+              continue;
+            }
+            landed++;
+            salvaged.addAll(chunk.value);
+            final older =
+                hcWindowDates(windowDays: offset + chunkDays, now: now).toSet();
+            if (offset > 0) {
+              older.removeAll(hcWindowDates(windowDays: offset, now: now));
+            }
+            landedDates.addAll(older);
+          }
+          if (landed > 0) {
+            final wholeWindowSalvaged =
+                landed == attempted && attempted * caloriesChunkDays >= caloriesWindowDays;
+            calOutcome = HcReadOutcome<List<({String date, int kcal})>>(
+              value: salvaged,
+              partialCode: wholeWindowSalvaged
+                  ? null
+                  : (firstFailure != null && firstFailure.isNotEmpty
+                      ? 'CALORIES_WINDOW_PARTIAL'
+                      : 'CALORIES_WINDOW_DEADLINE'),
+              errorDetails: wholeWindowSalvaged ? null : firstFailureDetails,
+            );
+            calClean = _outcomeClean(calOutcome);
+            calSalvagePartial = !calClean;
+            calSalvagedDates = landedDates;
+          }
+        }
         noteRead('calories', calOutcome);
         captureRowCounts['calories'] = calOutcome.value.length;
         // Coverage (DESIGN §1): clean calories read marks its window.
-        final calClean = _outcomeClean(calOutcome);
         settleLeg('calories', clean: calClean, windowDays: caloriesWindowDays);
         for (final r in calOutcome.value) {
           put(r.date, kcal: r.kcal);
         }
-        await finishScalarLeg('calories', caloriesWindowDays, clean: calClean);
+        if (calSalvagePartial) {
+          // The salvage's clean chunks are clean reads of their own
+          // days: persist them and mark exactly those days, instead
+          // of throwing the landed history away because a sibling
+          // chunk failed.
+          final rows = byDate.values.toList();
+          scalarRows.addAll(rows);
+          if (await _store.mergeCaptureLeg(rows,
+              stamp: stamp, obtainedAtMs: nowMs)) {
+            await markCoverage('calories', calSalvagedDates,
+                receivedData: rows.any((r) => r.sanitized().caloriesKcal != null));
+          }
+          byDate.clear();
+        } else {
+          await finishScalarLeg('calories', caloriesWindowDays, clean: calClean);
+        }
       }
       if (!_store.stampIsCurrent(stamp)) return false;
       onScalarLegsComplete?.call();

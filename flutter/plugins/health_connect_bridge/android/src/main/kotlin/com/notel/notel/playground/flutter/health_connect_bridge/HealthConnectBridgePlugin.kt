@@ -474,7 +474,8 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
             "readSleepStages" -> readSleepStages(call.argument<String>("dateStr"), result)
             "readRestingHeartRate" -> readRestingHeartRate(call.argument<String>("dateStr"), result)
             "readRestingHrHistory" -> readRestingHrHistory(call.argument<Int>("days"), result)
-            "readCaloriesHistory" -> readCaloriesHistory(call.argument<Int>("days"), result)
+            "readCaloriesHistory" -> readCaloriesHistory(
+                call.argument<Int>("days"), result, call.argument<Int>("endOffsetDays") ?: 0)
             "readStepsHistory" -> readStepsHistory(call.argument<Int>("days"), result)
             "readTotalCaloriesHistory" -> readTotalCaloriesHistory(call.argument<Int>("days"), result)
             "readExerciseSessions" -> readExerciseSessions(call.argument<Int>("days"), result)
@@ -1706,9 +1707,16 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     /// Per-day calories over the trailing local calendar days: `active ?: total`
     /// per day (native rule, 0 when both null — Dart treats 0 as missing).
     /// Dart shape: [{date: "YYYY-MM-DD", kcal}].
-    private fun readCaloriesHistory(days: Int?, result: MethodChannel.Result) {
+    /// [endOffsetDays] (calorie salvage, Dec 28 2026) anchors the
+    /// window [endOffsetDays] days before today instead of on today,
+    /// so the capture can walk a wide window in bounded chunks when
+    /// the whole-window read times out on a large dataset. Only the
+    /// chunk that ends on today is capped at now (LiveDayWindow);
+    /// an older chunk is whole days and takes no cap.
+    private fun readCaloriesHistory(days: Int?, result: MethodChannel.Result, endOffsetDays: Int = 0) {
         val client = hcClientOrError(result) ?: return
         val n = (days ?: 7).coerceIn(1, 180)
+        val offset = endOffsetDays.coerceIn(0, 400)
         engineScope.launch {
             try {
                 val zone = ZoneId.systemDefault()
@@ -1718,8 +1726,8 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                         ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL,
                         TotalCaloriesBurnedRecord.ENERGY_TOTAL
                     ),
-                    LocalDate.now(zone), n, zone,
-                    capTodayAt = Instant.now()
+                    LocalDate.now(zone).minusDays(offset.toLong()), n, zone,
+                    capTodayAt = if (offset == 0) Instant.now() else null
                 )
                 result.success(
                     agg.map { (localDate, aggResult) ->
