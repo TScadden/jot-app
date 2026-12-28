@@ -3131,8 +3131,35 @@ class HealthHistorySync {
       }
       final start = DateTime(now.year, now.month, now.day).millisecondsSinceEpoch;
       final cutoff = now.millisecondsSinceEpoch;
-      final saved = await _seriesStore.readSavedDayForSync(date, owner)
-          .timeout(const Duration(seconds: 1), onTimeout: () => null);
+      // Memory first (founder report, Dec 27, 2026 — the Battery
+      // still showed the same 2h49m seven hours later, on the build
+      // that was meant to fix it).
+      //
+      // `readSavedDayForSync` always goes to disk and JSON-decodes
+      // the whole day. Today's file on this device holds tens of
+      // thousands of readings, so that decode is handed to a worker
+      // isolate — and it was bounded here at ONE SECOND. When it
+      // timed out, `saved` came back null and today's coverage was
+      // read as midnight: every pass threw away the coverage it
+      // already had, asked the catch-up walk to re-read the entire
+      // day an hour at a time, got nowhere near the clock inside
+      // its budget, and so failed the freshness gate and wrote
+      // nothing. The worse the day's density — the exact case this
+      // all exists for — the more certain the timeout.
+      //
+      // The capture has just written today's series, so it is
+      // resident in memory. Reading it from there costs nothing and
+      // cannot time out. The disk read stays as the fallback for a
+      // day that is not resident; the store is owner-bound, so the
+      // owner check that `readSavedDayForSync` does on the file is
+      // done here against the binding.
+      final resident = _seriesStore.ownerEmail == null ||
+              _seriesStore.ownerEmail == owner
+          ? _seriesStore.peekDay(date)
+          : null;
+      final saved = resident ??
+          await _seriesStore.readSavedDayForSync(date, owner)
+              .timeout(const Duration(seconds: 1), onTimeout: () => null);
       if (!current()) return;
       var through = saved?.coveredThroughMs ?? start;
       if (through < start || through > cutoff) through = start;
