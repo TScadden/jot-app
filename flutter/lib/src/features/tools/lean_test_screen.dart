@@ -112,6 +112,18 @@ class _LeanTestScreenState extends State<LeanTestScreen> {
   bool _noEntryClosed = false;
   List<LeanTestResult> _pastResults = const [];
   Timer? _ticker;
+  final _tick = ValueNotifier<int>(0);
+  (LeanPhase, int?, int?)? _renderedPhase;
+
+  // Only capture slots, phase changes and the early-end minute affect
+  // the layout. The clock and sample freshness listen separately.
+  (LeanPhase, int?, int?) _phaseState(LeanTestSession session, int now) => (
+    session.phaseAt(now),
+    session.standingStartedAtMs == null
+        ? session.dueBaselineMinute(now)
+        : session.currentStandingMinute(now),
+    session.canEndBaselineEarly(now) ? session.restElapsedMinutes(now) : null,
+  );
 
   // Capture form state (one form is live at a time).
   final _hrController = TextEditingController();
@@ -158,16 +170,18 @@ class _LeanTestScreenState extends State<LeanTestScreen> {
         _formSlotKey = slotKey;
         if (slotKey != null) _clearForm();
       }
-      if (session != null &&
-          session.standingStartedAtMs != null &&
+      if (session == null || _interrupted) return;
+      if (session.standingStartedAtMs != null &&
           session.standingExpired(_nowMs)) {
         // Uniform in-app expiry (F4): a zero-value session past its
         // phase end takes the interrupted path too — it never stays
         // in the standing view to submit into a completion stamped
         // on an expired phase.
         setState(() => _interrupted = true);
-      } else {
+      } else if (_phaseState(session, _nowMs) != _renderedPhase) {
         setState(() {});
+      } else {
+        _tick.value++;
       }
     });
     _sampler = Timer.periodic(leanSampleInterval, (_) {
@@ -179,6 +193,7 @@ class _LeanTestScreenState extends State<LeanTestScreen> {
   @override
   void dispose() {
     _ticker?.cancel();
+    _tick.dispose();
     _sampler?.cancel();
     _hrController.dispose();
     _sysController.dispose();
@@ -632,6 +647,7 @@ class _LeanTestScreenState extends State<LeanTestScreen> {
     if (_interrupted && _session != null) return _interruptedView();
     final session = _session;
     if (session == null) return _safetyView();
+    _renderedPhase = _phaseState(session, _nowMs);
     if (session.standingStartedAtMs != null) return _standingView(session);
     if (session.phaseAt(_nowMs) == LeanPhase.transition) {
       return _transitionView(session);
@@ -719,9 +735,6 @@ class _LeanTestScreenState extends State<LeanTestScreen> {
   Widget _restView(LeanTestSession session) {
     final nowMs = _nowMs;
     final due = session.dueBaselineMinute(nowMs);
-    final remainingSeconds =
-        (leanRestMinutes * 60 - (nowMs - session.restStartedAtMs) ~/ 1000)
-            .clamp(0, leanRestMinutes * 60);
     return Column(
       children: [
         Expanded(
@@ -730,14 +743,7 @@ class _LeanTestScreenState extends State<LeanTestScreen> {
             children: [
               Text(leanS6, style: _bodyStyle),
               const SizedBox(height: 12),
-              Text(
-                _timerText(remainingSeconds),
-                style: TextStyle(
-                  fontSize: 32,
-                  fontWeight: FontWeight.bold,
-                  color: NotelColors.textPrimary,
-                ),
-              ),
+              _clockLabel(session),
               const SizedBox(height: 8),
               _liveReadingLine(session),
               if (session.canEndBaselineEarly(nowMs)) ...[
@@ -806,22 +812,13 @@ class _LeanTestScreenState extends State<LeanTestScreen> {
     final current = session.currentStandingMinute(nowMs);
     final submitted =
         session.checkpoints.any((c) => c.minute == current);
-    final elapsedSeconds =
-        (nowMs - (session.standingStartedAtMs ?? nowMs)) ~/ 1000;
     return Column(
       children: [
         Expanded(
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
             children: [
-              Text(
-                _timerText(elapsedSeconds),
-                style: TextStyle(
-                  fontSize: 32,
-                  fontWeight: FontWeight.bold,
-                  color: NotelColors.textPrimary,
-                ),
-              ),
+              _clockLabel(session),
               const SizedBox(height: 8),
               _liveReadingLine(session),
               const SizedBox(height: 16),
@@ -1037,7 +1034,12 @@ class _LeanTestScreenState extends State<LeanTestScreen> {
   /// The automatically read heart rate, or the line that says the
   /// pipeline has given nothing recent. It never shows a stale
   /// sample as if it were current.
-  Widget _liveReadingLine(LeanTestSession session) {
+  Widget _liveReadingLine(LeanTestSession session) => ListenableBuilder(
+    listenable: _tick,
+    builder: (_, _) => _readingText(session),
+  );
+
+  Widget _readingText(LeanTestSession session) {
     final fresh = leanFreshSample(session.hrSamples, nowMs: _nowMs);
     return Text(
       fresh == null ? leanAutoHrWaiting : leanAutoHrLine(fresh.bpm),
@@ -1176,6 +1178,25 @@ class _LeanTestScreenState extends State<LeanTestScreen> {
       ],
     );
   }
+
+  Widget _clockLabel(LeanTestSession session) => ListenableBuilder(
+    listenable: _tick,
+    builder: (_, _) {
+      final standing = session.standingStartedAtMs;
+      final elapsed = (_nowMs - (standing ?? session.restStartedAtMs)) ~/ 1000;
+      final seconds = standing == null
+          ? (leanRestMinutes * 60 - elapsed).clamp(0, leanRestMinutes * 60)
+          : elapsed;
+      return Text(
+        _timerText(seconds),
+        style: TextStyle(
+          fontSize: 32,
+          fontWeight: FontWeight.bold,
+          color: NotelColors.textPrimary,
+        ),
+      );
+    },
+  );
 
   String _timerText(int totalSeconds) {
     final m = totalSeconds ~/ 60;

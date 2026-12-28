@@ -228,7 +228,14 @@ void main() {
     await tester.ensureVisible(find.text('Lock in & start'));
     await tester.tap(find.text('Lock in & start'));
     await tester.pumpAndSettle();
-    h.now = h.now.add(const Duration(minutes: 115));
+    final pain = find.text('Starting pain: 5/10');
+    final label = tester.widget(pain);
+    h.now = h.now.add(const Duration(seconds: 30));
+    await h.controller.refreshNotification();
+    await tester.pump(const Duration(seconds: 30));
+    expect(find.text('00:00:30'), findsOneWidget);
+    expect(tester.widget(pain), same(label));
+    h.now = h.now.add(const Duration(minutes: 114, seconds: 30));
     await tester.ensureVisible(find.text('End attack'));
     await tester.tap(find.text('End attack'));
     await tester.pumpAndSettle();
@@ -1229,9 +1236,23 @@ void main() {
       expect(find.text('Migraine attack · 45 min'), findsOneWidget,
           reason: 'header subtitle REPLACED while the attack runs');
 
+      final header = find.ancestor(
+        of: find.text('Migraine attack · 45 min'),
+        matching: find.byType(InkWell),
+      ).first;
+      final cardButton = tester.widget(header);
+      h.now = h.now.add(const Duration(minutes: 1));
+      await tester.pump(const Duration(seconds: 30));
+      await tester.pumpAndSettle();
+      expect(find.text('Migraine attack · 46 min'), findsOneWidget);
+      expect(tester.widget(find.ancestor(
+        of: find.text('Migraine attack · 46 min'),
+        matching: find.byType(InkWell),
+      ).first), same(cardButton));
+
       await h.controller.endWithReliefDialog(reliefRating: 3);
       await tester.pumpAndSettle();
-      expect(find.text('Migraine attack · 45 min'), findsNothing);
+      expect(find.text('Migraine attack · 46 min'), findsNothing);
       expect(find.text('No plans recorded today'), findsWidgets,
           reason: 'plan subtitle returns unchanged after the end');
     });

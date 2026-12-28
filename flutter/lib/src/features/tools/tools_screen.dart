@@ -1064,7 +1064,6 @@ class _MigraineAttackToolPageState extends State<_MigraineAttackToolPage> {
         widget.controller.activeAttack?.guidedEndTimestamp == null) {
       _elapsed ??= Timer.periodic(const Duration(seconds: 30), (_) {
         if (!mounted || !(ModalRoute.of(context)?.isCurrent ?? false)) return;
-        setState(() {});
         unawaited(widget.controller.refreshNotification());
       });
     } else {

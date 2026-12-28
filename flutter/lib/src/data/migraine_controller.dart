@@ -259,6 +259,9 @@ class MigraineController extends ChangeNotifier {
     if (pending != null) await _persistAttack(pending);
   }
 
+  final _elapsedTick = ValueNotifier<int>(0);
+  Listenable get elapsedTick => _elapsedTick;
+
   bool _notificationPosted = false;
   String? _startError;
   MigraineAttack? _pendingDetails;
@@ -335,6 +338,7 @@ class MigraineController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _elapsedTick.dispose();
     _guidedFinishDraft = null;
     _guidedDeadlineTimer?.cancel();
     super.dispose();
@@ -888,10 +892,13 @@ class MigraineController extends ChangeNotifier {
   /// text (in-app tick + lifecycle resume) and keeps
   /// [notificationPosted] truthful for the note line.
   Future<void> refreshNotification() async {
-    if (_active == null) return;
+    if (_disposed || _active == null) return;
+    // Refresh elapsed labels immediately, even if posting takes a while.
+    _elapsedTick.value++;
+    final wasPosted = _notificationPosted;
     await _reconcileGuidedDeadline();
     await _syncNotification();
-    notifyListeners();
+    if (!_disposed && wasPosted != _notificationPosted) notifyListeners();
   }
 
   Future<void> _syncNotification() async {

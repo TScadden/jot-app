@@ -484,7 +484,6 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
     if (_migraine.isActive) {
       _migraineTimer ??= Timer.periodic(const Duration(seconds: 30), (_) {
         if (!mounted) return;
-        setState(() {});
         unawaited(_migraine.refreshNotification());
       });
     } else {
@@ -643,7 +642,12 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
     }
   }
 
-  String get _subtitle {
+  Widget _subtitle(TextStyle style) => ListenableBuilder(
+    listenable: _migraine.elapsedTick,
+    builder: (_, _) => Text(_subtitleText, style: style),
+  );
+
+  String get _subtitleText {
     final attack = _migraine.activeAttack;
     if (attack == null) {
       return _data?.planKnown == false
@@ -1336,14 +1340,11 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
                               Padding(
                                 padding: EdgeInsets.only(
                                     right: widget.headerTrailingReserve),
-                                child: Text(
-                                _subtitle,
-                                style: TextStyle(
+                                child: _subtitle(TextStyle(
                                   fontSize: 13,
                                   fontWeight: FontWeight.w500,
                                   color: NotelColors.textSecondary,
-                                ),
-                              ),
+                                )),
                               ),
                             ],
                           ),
@@ -1686,7 +1687,7 @@ class _DailySummaryHero extends StatelessWidget {
 
   /// The migraine elapsed line replaces the detail while an attack
   /// runs (same rule as the card face subtitle).
-  final String? subtitleOverride;
+  final Widget Function(TextStyle)? subtitleOverride;
 
   const _DailySummaryHero({
     required this.planned,
@@ -1728,7 +1729,7 @@ class _DailySummaryHero extends StatelessWidget {
     final habitsTotal = habitsDone + count(open, PlanItemKind.habit);
     final progress = total == 0 ? 0.0 : done.length / total;
     final disabled = animationsDisabled(context);
-    final shownDetail = subtitleOverride ?? detail;
+    final detailStyle = TextStyle(fontSize: 13, color: NotelColors.textSecondary);
 
     return Container(
       key: const ValueKey('dailySummaryHero'),
@@ -1791,13 +1792,9 @@ class _DailySummaryHero extends StatelessWidget {
                     color: NotelColors.textPrimary,
                   ),
                 ),
-                if (shownDetail.isNotEmpty) ...[
+                if (subtitleOverride != null || detail.isNotEmpty) ...[
                   const SizedBox(height: 4),
-                  Text(
-                    shownDetail,
-                    style: TextStyle(
-                        fontSize: 13, color: NotelColors.textSecondary),
-                  ),
+                  subtitleOverride?.call(detailStyle) ?? Text(detail, style: detailStyle),
                 ],
                 if (medsTotal > 0 || habitsTotal > 0) ...[
                   const SizedBox(height: 12),
