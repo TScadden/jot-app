@@ -2733,10 +2733,11 @@ class _HeartScreenState extends State<HeartScreen> {
               size: Size.infinite,
               painter: _HeartPatternPainter(
                 // Perf package: the painter draws a bucketed
-                // min/max downsample (every point a real sample,
-                // the day peak preserved exactly) instead of the
-                // full raw series. Cards and spike math above keep
-                // the raw series — see downsampleHrForChart.
+                // min/max downsample sized to its own width (every
+                // point a real sample, the day peak preserved
+                // exactly) instead of the full series. Cards and
+                // spike math above keep the raw series — see
+                // heartChartPoints.
                 //
                 // Heart Instant Load (Dec 6, 2026): with no raw
                 // series yet, the chart paints Health Connect's
@@ -2745,7 +2746,7 @@ class _HeartScreenState extends State<HeartScreen> {
                 // from the minute's real samples). Chart-only:
                 // no card value ever derives from the buckets.
                 samples: data.samples.isNotEmpty
-                    ? downsampleHrForChart(data.samples, 512)
+                    ? data.samples
                     : hrBucketChartPoints(
                         _chartBucketsByDate[_dateStr] ?? const []),
                 date: _selectedDate,
@@ -3457,13 +3458,14 @@ class _HeartPatternPainter extends CustomPainter {
       );
     }
 
-    // 4. HR polyline (≥ 2 samples, native rule). Samples are already
-    // valid-filtered (bpm > 0) by HeartDayData.
-    if (samples.length >= 2) {
+    // 4. HR polyline (≥ 2 samples, native rule). Decimated here,
+    // where the chart's width is known; also drops any 0 bpm point.
+    final points = heartChartPoints(samples, size.width);
+    if (points.length >= 2) {
       final path = Path();
-      for (var i = 0; i < samples.length; i++) {
-        final x = xToPx(samples[i].timeMs);
-        final y = yToPx(samples[i].bpm.toDouble());
+      for (var i = 0; i < points.length; i++) {
+        final x = xToPx(points[i].timeMs);
+        final y = yToPx(points[i].bpm.toDouble());
         if (i == 0) {
           path.moveTo(x, y);
         } else {
@@ -3486,7 +3488,7 @@ class _HeartPatternPainter extends CustomPainter {
 
     // 5. Peak marker + value.
     HrSample? peak;
-    for (final s in samples) {
+    for (final s in points) {
       if (peak == null || s.bpm > peak.bpm) peak = s;
     }
     if (peak != null && peak.bpm > 0) {

@@ -464,10 +464,10 @@ List<HrSample> spikeContextReadingsFromSorted(
 List<HrSample> downsampleHrForChart(List<HrSample> samples, int maxPoints) {
   final valid = validHrSamples(samples);
   if (maxPoints < 2 || valid.length <= maxPoints) return valid;
-  final bucketCount = (maxPoints / 2).ceil();
+  // Floor: two points per bucket must never exceed an odd cap.
+  final bucketCount = maxPoints ~/ 2;
   final startMs = valid.first.timeMs;
   final span = valid.last.timeMs - startMs;
-  if (span <= 0) return valid;
   final out = <HrSample>[];
   var bucket = -1;
   HrSample? lo;
@@ -476,7 +476,9 @@ List<HrSample> downsampleHrForChart(List<HrSample> samples, int maxPoints) {
     final l = lo;
     final h = hi;
     if (l == null || h == null) return;
-    if (l.timeMs == h.timeMs) {
+    // Identity, not timestamp: two readings can share an instant, and
+    // the higher one must not be dropped.
+    if (identical(l, h)) {
       out.add(l);
     } else if (l.timeMs < h.timeMs) {
       out
@@ -503,6 +505,14 @@ List<HrSample> downsampleHrForChart(List<HrSample> samples, int maxPoints) {
   }
   flush();
   return out;
+}
+
+/// The Heart pattern chart's input: [downsampleHrForChart] capped at
+/// two points per horizontal pixel of the chart's actual width, so
+/// each pixel column can still show its low and its high.
+List<HrSample> heartChartPoints(List<HrSample> samples, double chartWidth) {
+  final cap = (chartWidth * 2).floor();
+  return downsampleHrForChart(samples, cap < 2 ? 2 : cap);
 }
 
 /// Everything the Heart screen renders for one date, derived from the
