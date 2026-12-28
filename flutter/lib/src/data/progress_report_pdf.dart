@@ -2188,6 +2188,33 @@ const _pdfMonthShort = [
 String _generatedDateLabel(DateTime d) =>
     '${_pdfMonthShort[d.month - 1]} ${d.day}, ${d.year}';
 
+/// The y-axis bounds of one drawn chart: the series' own range
+/// with an 8% pad on each side, a 1-unit span when every value is
+/// equal, and — for a count or an amount, which cannot go
+/// negative — a floor pinned at zero.
+///
+/// Dec 28, 2026: the floor used to be set to zero BEFORE the pad
+/// was subtracted, so the pad carried it back under zero and a
+/// real report printed an HR-spikes axis starting at -4 and a
+/// calories axis starting at -53.
+({double min, double max}) reportChartAxisBounds({
+  required List<double> values,
+  required bool zeroFloor,
+}) {
+  var minV = values.reduce((a, b) => a < b ? a : b);
+  var maxV = values.reduce((a, b) => a > b ? a : b);
+  if (zeroFloor) minV = 0;
+  if (maxV == minV) {
+    maxV = minV + 1;
+  } else {
+    final pad = (maxV - minV) * 0.08;
+    minV -= pad;
+    maxV += pad;
+  }
+  if (zeroFloor && minV < 0) minV = 0;
+  return (min: minV, max: maxV);
+}
+
 /// One drawn chart (package:pdf CustomPaint): line series with
 /// the his-usual dashed reference, null gaps broken, hairline
 /// grid lines, day-number x-labels at ≤31 days (thinned date
@@ -2218,16 +2245,14 @@ pw.Widget _chartWidget(ComputedChartSeries s, ReportPdfPalette pal,
           if (s.normalRef != null) s.normalRef!,
         ];
         if (values.isEmpty) return;
-        var minV = values.reduce((a, b) => a < b ? a : b);
-        var maxV = values.reduce((a, b) => a > b ? a : b);
-        if (s.isBars || s.key == 'calories') minV = 0;
-        if (maxV == minV) {
-          maxV = minV + 1;
-        } else {
-          final pad = (maxV - minV) * 0.08;
-          minV -= pad;
-          maxV += pad;
-        }
+        double minV;
+        double maxV;
+        final bounds = reportChartAxisBounds(
+          values: values,
+          zeroFloor: s.isBars || s.key == 'calories',
+        );
+        minV = bounds.min;
+        maxV = bounds.max;
         double xFor(int i) =>
             left + (s.points.length <= 1 ? w / 2 : w * i / (s.points.length - 1));
         double yFor(double v) => bottom + h * (v - minV) / (maxV - minV);
