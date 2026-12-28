@@ -294,6 +294,10 @@ class HealthHistorySync {
   static const int caloriesChunkDays = 31;
   static const Duration spikeSummaryPassBudget = Duration(minutes: 4);
 
+  /// Largest daily HRV the server accepts; a larger one is out of
+  /// range and does not count as coverage evidence.
+  static const double _maxDailyHrvMs = 500;
+
   /// WHOLE-PASS DEADLINE (Dec 26, 2026 — founder report: "it's
   /// almost 2pm why don't I have a score").
   ///
@@ -1524,14 +1528,17 @@ class HealthHistorySync {
       // so a backlogged pass no longer reads as mass failure.
       final passDeferredDue = <String, int>{};
       void settleLeg(String type,
-          {required bool clean, required int windowDays}) {
+          {required bool clean,
+          required int windowDays,
+          Set<String> rejected = const {}}) {
         final due = dueByType[type] ?? const [];
         if (clean) {
           final covered =
               hcWindowDates(windowDays: windowDays, now: now).toSet();
-          passReadDue[type] =
-              due.where((d) => covered.contains(d)).length;
-          passFailedDue[type] = 0;
+          passReadDue[type] = due
+              .where((d) => covered.contains(d) && !rejected.contains(d))
+              .length;
+          passFailedDue[type] = due.where(rejected.contains).length;
         } else {
           passReadDue[type] = 0;
           passFailedDue[type] = due.length;
@@ -1673,10 +1680,34 @@ class HealthHistorySync {
       // Keep the scalar rows for the terminal merge so capture wins
       // over overlapping snapshot writes that land during the walk.
       final scalarRows = <DailyBiometrics>[];
+      // Coverage correctness gate: the days this leg's response
+      // answered (the rows in [byDate], plus [alsoSeen] for samples
+      // that never reduced to a row) without one valid value. A day
+      // the clean response never mentioned is explicitly empty and
+      // is not in this set.
+      Set<String> rejectedDates(String type,
+          [Iterable<String> alsoSeen = const []]) {
+        bool hrvInRange(double? v) =>
+            v != null && v > 0 && v <= _maxDailyHrvMs;
+        final valid = <String>{
+          for (final raw in byDate.values)
+            if (switch (type) {
+              'sleep' => (raw.sleepMinutes ?? 0) > 0,
+              'restingHr' => (raw.restingHrBpm ?? 0) > 0,
+              'hrv' => hrvInRange(raw.hrvRmssdMs) || hrvInRange(raw.hrvSdnnMs),
+              'calories' => (raw.caloriesKcal ?? 0) > 0,
+              _ => false,
+            })
+              raw.date,
+        };
+        return {...byDate.keys, ...alsoSeen}.difference(valid);
+      }
+
       Future<void> finishScalarLeg(
         String type,
         int windowDays, {
         required bool clean,
+        required Set<String> rejected,
       }) async {
         scalarRows.addAll(byDate.values);
         if (clean &&
@@ -1692,7 +1723,11 @@ class HealthHistorySync {
               _ => false,
             };
           });
-          await markLeg(type, windowDays, receivedData: receivedData);
+          await markCoverage(
+              type,
+              hcWindowDates(windowDays: windowDays, now: now)
+                  .where((d) => !rejected.contains(d)),
+              receivedData: receivedData);
         }
         byDate.clear();
       }
@@ -1803,11 +1838,16 @@ class HealthHistorySync {
       // Coverage (DESIGN §1): a clean read marks every day its
       // window covered; a failed/partial read marks nothing.
       final hrClean = _outcomeClean(hrOutcome);
-      settleLeg('restingHr', clean: hrClean, windowDays: restingHrWindowDays);
       for (final r in hrOutcome.value) {
         put(r.date, hr: r.bpm);
       }
-      await finishScalarLeg('restingHr', restingHrWindowDays, clean: hrClean);
+      final hrRejected = rejectedDates('restingHr');
+      settleLeg('restingHr',
+          clean: hrClean,
+          windowDays: restingHrWindowDays,
+          rejected: hrRejected);
+      await finishScalarLeg('restingHr', restingHrWindowDays,
+          clean: hrClean, rejected: hrRejected);
       // Daily Score morning fix (Dec 10, 2026): the sleep leg
       // keeps its ONE totals read (identical call, identical
       // behavior), and the read's outcome now also carries the
@@ -1840,11 +1880,16 @@ class HealthHistorySync {
           (sleepOutcome.windowsMissing ?? 0) == 0;
       // Coverage (DESIGN §1): clean sleep read marks its window.
       final sleepClean = _outcomeClean(sleepOutcome);
-      settleLeg('sleep', clean: sleepClean, windowDays: sleepWindowDays);
       for (final r in sleepOutcome.value) {
         put(r.date, sleep: r.mins, deep: r.deep);
       }
-      await finishScalarLeg('sleep', sleepWindowDays, clean: sleepClean);
+      final sleepRejected = rejectedDates('sleep');
+      settleLeg('sleep',
+          clean: sleepClean,
+          windowDays: sleepWindowDays,
+          rejected: sleepRejected);
+      await finishScalarLeg('sleep', sleepWindowDays,
+          clean: sleepClean, rejected: sleepRejected);
 
       // HRV — the platform-split leg (chunk 4, design §5).
       //
@@ -1900,7 +1945,6 @@ class HealthHistorySync {
         // coverage slot on iOS — clean marks, failed/partial
         // marks nothing, exactly like the RMSSD branch below.
         final sdnnClean = _outcomeClean(sdnnOutcome);
-        settleLeg('hrv', clean: sdnnClean, windowDays: sdnnWindowDays);
         if (sdnnCode != null && sdnnCode.isNotEmpty) {
           captureFailures['sdnn'] = sdnnCode;
           _lastCaptureEvidence['sdnn'] = CaptureMetricEvidence(
@@ -1936,7 +1980,24 @@ class HealthHistorySync {
         for (final entry in dailySdnn.entries) {
           put(entry.key, sdnn: entry.value);
         }
-        await finishScalarLeg('hrv', sdnnWindowDays, clean: sdnnClean);
+        // Zero samples never reduce to a daily value, so their days
+        // are found by attributing them on their own.
+        final sdnnRejected = rejectedDates(
+            'hrv',
+            attributeDailySdnn(
+              [
+                for (final s in sdnnOutcome.value)
+                  if (!(s.ms > 0)) HrvSdnnSample(t: s.t, ms: 1),
+              ],
+              sdnnDates,
+              sessions: sleepSessions,
+            ).keys);
+        settleLeg('hrv',
+            clean: sdnnClean,
+            windowDays: sdnnWindowDays,
+            rejected: sdnnRejected);
+        await finishScalarLeg('hrv', sdnnWindowDays,
+            clean: sdnnClean, rejected: sdnnRejected);
         // Becomes-empty clear (morning fix, Dec 10, 2026): on a
         // FULLY CLEAN SDNN leg, a window date whose samples ALL
         // MOVE to a wake date under the new attribution derives
@@ -1998,7 +2059,6 @@ class HealthHistorySync {
         // Coverage (DESIGN §1): a clean HRV read marks its
         // window; a failed/partial read marks nothing.
         final hrvClean = _outcomeClean(hrvOutcome);
-        settleLeg('hrv', clean: hrvClean, windowDays: hrvWindowDays);
         final hrvSamples = hrvOutcome.value;
         // Defect 1b — HRV outcome numbers: the partial code (the
         // read returned data with chunks missing — Defect 0's new
@@ -2022,7 +2082,22 @@ class HealthHistorySync {
         for (final entry in dailyHrv.entries) {
           put(entry.key, hrv: entry.value);
         }
-        await finishScalarLeg('hrv', hrvWindowDays, clean: hrvClean);
+        final hrvRejected = rejectedDates(
+            'hrv',
+            attributeDailyHrv(
+              [
+                for (final s in hrvSamples)
+                  if (!(s.ms > 0)) (t: s.t, ms: 1.0, tier: s.tier),
+              ],
+              hrvDates,
+              sessions: sleepSessions,
+            ).keys);
+        settleLeg('hrv',
+            clean: hrvClean,
+            windowDays: hrvWindowDays,
+            rejected: hrvRejected);
+        await finishScalarLeg('hrv', hrvWindowDays,
+            clean: hrvClean, rejected: hrvRejected);
         // Becomes-empty clear (morning fix, Dec 10, 2026): on a
         // FULLY CLEAN RMSSD leg (hrvReadClean — no error, no
         // partial, no missing windows), a window date whose
@@ -2158,10 +2233,14 @@ class HealthHistorySync {
         noteRead('calories', calOutcome);
         captureRowCounts['calories'] = calOutcome.value.length;
         // Coverage (DESIGN §1): clean calories read marks its window.
-        settleLeg('calories', clean: calClean, windowDays: caloriesWindowDays);
         for (final r in calOutcome.value) {
           put(r.date, kcal: r.kcal);
         }
+        final calRejected = rejectedDates('calories');
+        settleLeg('calories',
+            clean: calClean,
+            windowDays: caloriesWindowDays,
+            rejected: calRejected);
         if (calSalvagePartial) {
           // The salvage's clean chunks are clean reads of their own
           // days: persist them and mark exactly those days, instead
@@ -2171,12 +2250,14 @@ class HealthHistorySync {
           scalarRows.addAll(rows);
           if (await _store.mergeCaptureLeg(rows,
               stamp: stamp, obtainedAtMs: nowMs)) {
-            await markCoverage('calories', calSalvagedDates,
+            await markCoverage(
+                'calories', calSalvagedDates.difference(calRejected),
                 receivedData: rows.any((r) => r.sanitized().caloriesKcal != null));
           }
           byDate.clear();
         } else {
-          await finishScalarLeg('calories', caloriesWindowDays, clean: calClean);
+          await finishScalarLeg('calories', caloriesWindowDays,
+              clean: calClean, rejected: calRejected);
         }
       }
       if (!_store.stampIsCurrent(stamp)) return false;
@@ -2326,6 +2407,9 @@ class HealthHistorySync {
       // leaves only itself due.
       final spikeSummaryCleanDates = <String>{};
       final spikeSummaryDurableDates = <String>{};
+      // Days whose clean read held samples but not one valid reading:
+      // never marked, so they stay due.
+      final spikeZeroOnlyDates = <String>{};
       // HEART RIDER 3 (F3): the dates the walk actually STARTED,
       // split by outcome — the pass accounting's attempted set.
       // Due days outside this set were deferred (budget), never
@@ -2593,8 +2677,15 @@ class HealthHistorySync {
             stamp: stamp,
             obtainedAtMs: nowMs,
           )) {
-            spikeSummaryDurableDates.add(dateStr);
-            await markSpikeCoverage({dateStr}, receivedData: summary != null);
+            // An empty day is explicitly empty; samples with no
+            // summary mean every reading was a failed (zero) one.
+            if (summary == null && dayOutcome.value.isNotEmpty) {
+              spikeZeroOnlyDates.add(dateStr);
+            } else {
+              spikeSummaryDurableDates.add(dateStr);
+              await markSpikeCoverage({dateStr},
+                  receivedData: summary != null);
+            }
             // No extra Health Connect call: the same clean detection already
             // segmented every event before ranking its top five. Only recent
             // aggregate hour counts, not raw readings or starts, are retained
@@ -2705,10 +2796,13 @@ class HealthHistorySync {
       {
         for (final type in const ['spikeSummary', 'spikeCounts']) {
           final due = (dueByType[type] ?? const []).toSet();
-          passReadDue[type] =
-              due.intersection(spikeSummaryCleanDates).length;
-          passFailedDue[type] =
-              due.intersection(spikeWalkFailedDates).length;
+          passReadDue[type] = due
+              .intersection(spikeSummaryCleanDates)
+              .difference(spikeZeroOnlyDates)
+              .length;
+          passFailedDue[type] = due
+              .intersection({...spikeWalkFailedDates, ...spikeZeroOnlyDates})
+              .length;
           passDeferredDue[type] =
               due.difference(spikeWalkAttemptedDates).length;
         }

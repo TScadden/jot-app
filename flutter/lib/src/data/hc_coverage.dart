@@ -6,12 +6,14 @@
 /// window-shaped Health Connect reads:
 ///
 /// - A capture type is marked for a day ONLY when its read for
-///   that day succeeded (the mark-read rule). A returned empty /
-///   zero result that the leg treats as a successful read counts
-///   (Cusp's "0 counts" for steps): the read covered the day and
-///   found nothing, which is a read, not a miss. A failed or
-///   partial read marks NOTHING for its type — failure never
-///   advances a watermark, so the day stays due and is retried.
+///   that day succeeded (the mark-read rule) AND either a valid
+///   (non-zero, in-range) value came back for that day, or the
+///   clean response carried nothing at all for it (explicit empty:
+///   a failed read arrives as an error / partial code instead). A
+///   day answered only with zero / invalid values is a failed read
+///   of that day: it is not marked. A failed or partial read marks
+///   NOTHING for its type — failure never advances a watermark, so
+///   the day stays due and is retried.
 /// - A (day, type) pair is DUE when it has no mark, when it is
 ///   today (today is always due, subject to the pass entry gates
 ///   — the app-open 30-minute freshness floor, the background
