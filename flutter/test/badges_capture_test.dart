@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:tabs_lab/src/data/badge_engine.dart';
+import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/badge_store.dart';
 import 'package:tabs_lab/src/data/streak_engine.dart';
 import 'package:tabs_lab/src/data/weather_api.dart';
@@ -24,6 +25,33 @@ import 'package:tabs_lab/src/features/home/home_screen.dart';
 /// Output dir: $BADGE_CAPTURE_OUT, default
 /// ~/workspace/build-badges/captures.
 void main() {
+  // Health Connect has no platform side in tests. Before the
+  // Dec 25, 2026 cache hotfix, the Home capture machinery stalled
+  // harmlessly on the unmocked secure-storage channel before ever
+  // reaching a Health Connect read; with the history warm now
+  // completing from the in-memory test disk, the capture runs and
+  // its reads need the channel answered. isAvailable false makes
+  // every read degrade exactly like a device without Health
+  // Connect (the bp_indicators_capture_test pattern).
+  setUp(() {
+    const channel = MethodChannel(HealthConnectService.channelName);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      switch (call.method) {
+        case 'isAvailable':
+          return false;
+        case 'getGrantedPermissions':
+          return <String>[];
+      }
+      return null;
+    });
+  });
+  tearDown(() {
+    const channel = MethodChannel(HealthConnectService.channelName);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, null);
+  });
+
   testWidgets('capture the badges frames', (tester) async {
     final outDir = Directory(
       Platform.environment['BADGE_CAPTURE_OUT'] ??
