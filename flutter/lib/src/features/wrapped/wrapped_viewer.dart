@@ -11,6 +11,8 @@ import 'package:tabs_lab/src/theme/slide_page_route.dart';
 import 'wrapped_card_view.dart';
 import 'wrapped_models.dart';
 import 'wrapped_share.dart';
+import 'wrapped_video_player.dart';
+import 'wrapped_video_store.dart';
 
 /// The Wrapped viewer: a full-screen vertical card deck in the
 /// carousel design (DESIGN §2 delivery, Dec 12 founder rulings).
@@ -40,6 +42,11 @@ class WrappedViewerScreen extends StatefulWidget {
   final TabsBackend? backend; // [TabsBackend()]
   final Future<String?> Function(List<File> frames)? videoUploader;
   final Future<File?> Function(String url)? videoDownloader;
+  final WrappedVideoStore? videoStore; // [WrappedVideoStore.instance]
+  final Future<void> Function(
+    BuildContext context,
+    WrappedVideoPlaybackSource source,
+  )? videoPlayerLauncher;
   /// Answers true only when the user COMPLETED the share (not on
   /// an opened-then-cancelled sheet).
   final Future<bool> Function(GlobalKey key, WrappedCard card)?
@@ -52,6 +59,8 @@ class WrappedViewerScreen extends StatefulWidget {
     this.backend,
     this.videoUploader,
     this.videoDownloader,
+    this.videoStore,
+    this.videoPlayerLauncher,
     this.shareExecutor,
   });
 
@@ -87,9 +96,17 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
   bool _viewedFired = false;
   bool _sharing = false;
   bool _exporting = false;
+  bool _openingVideo = false;
+  File? _localVideoFile;
   String? _videoError;
 
   WrappedPayload get _payload => widget.payload;
+  WrappedVideoStore get _videoStore =>
+      widget.videoStore ?? WrappedVideoStore.instance;
+
+  bool get _hasWatchableVideo =>
+      _localVideoFile != null ||
+      (_payload.videoUrl != null && _payload.videoUrl!.isNotEmpty);
 
   @override
   void initState() {
@@ -97,11 +114,22 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
     _boundaryKeys = [
       for (var i = 0; i < _payload.cards.length; i++) GlobalKey(),
     ];
+    unawaited(_loadLocalVideo());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_viewedFired) return;
       _viewedFired = true;
       widget.onViewed?.call();
     });
+  }
+
+  Future<void> _loadLocalVideo() async {
+    final local = await _videoStore.localFile(
+      year: _payload.year,
+      owner: _payload.userId,
+    );
+    if (mounted && local != null) {
+      setState(() => _localVideoFile = local);
+    }
   }
 
   @override
@@ -219,6 +247,16 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
       final downloader = widget.videoDownloader ?? _defaultDownload;
       final mp4 = await downloader(url);
       if (mp4 == null) throw StateError('video download failed');
+      // Persist a local copy in app-private storage (fail-soft: if
+      // persistence fails, sharing the downloaded copy still works).
+      final persisted = await _videoStore.saveFromFile(
+        year: _payload.year,
+        source: mp4,
+        owner: _payload.userId,
+      );
+      if (mounted && persisted != null) {
+        setState(() => _localVideoFile = persisted);
+      }
       await WrappedShareService.shareFile(mp4);
     } catch (_) {
       if (mounted) {
@@ -227,6 +265,61 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
       }
     } finally {
       if (mounted) setState(() => _exporting = false);
+    }
+  }
+
+  Future<void> _defaultLaunchVideoPlayer(
+    BuildContext context,
+    WrappedVideoPlaybackSource source,
+  ) {
+    return Navigator.of(context).push(
+      InPlacePageRoute<void>(
+        builder: (_) => WrappedVideoPlayerScreen(
+          source: source,
+          year: _payload.year,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _playVideo() async {
+    if (_openingVideo) return;
+    setState(() {
+      _openingVideo = true;
+      _videoError = null;
+    });
+    try {
+      Future<List<int>?> Function(String url)? fetcher;
+      if (widget.videoDownloader != null) {
+        fetcher = (url) async {
+          final file = await widget.videoDownloader!(url);
+          if (file == null) return null;
+          return file.readAsBytes();
+        };
+      }
+      final source = await _videoStore.resolvePlaybackSource(
+        year: _payload.year,
+        owner: _payload.userId,
+        remoteUrl: _payload.videoUrl,
+        remoteExpiresAt: _payload.videoExpiresAt,
+        fetcher: fetcher,
+      );
+      if (source == null) {
+        throw StateError('video unavailable');
+      }
+      if (mounted && source.isLocal && source.file != null) {
+        setState(() => _localVideoFile = source.file);
+      }
+      if (!mounted) return;
+      final launcher = widget.videoPlayerLauncher ?? _defaultLaunchVideoPlayer;
+      await launcher(context, source);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _videoError =
+            "Couldn't play your Wrapped video. Please try again.");
+      }
+    } finally {
+      if (mounted) setState(() => _openingVideo = false);
     }
   }
 
@@ -365,6 +458,31 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
               onPressed: _exporting ? null : () => unawaited(_exportVideo()),
             ),
           ),
+          if (_hasWatchableVideo)
+            Positioned(
+              top: MediaQuery.paddingOf(context).top + 24,
+              right: 112,
+              child: IconButton(
+                key: const ValueKey('wrappedPlayVideoButton'),
+                tooltip: 'Watch video',
+                icon: _openingVideo
+                    ? const SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(
+                        Icons.play_circle_outline,
+                        size: 24,
+                        color: Colors.white,
+                      ),
+                onPressed:
+                    _openingVideo ? null : () => unawaited(_playVideo()),
+              ),
+            ),
           if (_videoError != null)
             Positioned(
               left: 24,

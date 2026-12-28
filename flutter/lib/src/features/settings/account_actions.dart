@@ -27,6 +27,7 @@ import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/data/weekly_snapshot_cache.dart';
 import 'package:tabs_lab/src/data/workout_sync_store.dart';
+import 'package:tabs_lab/src/features/wrapped/wrapped_video_store.dart';
 
 /// Logout's bool reports the server revoke. This error reports an incomplete
 /// local teardown, including when its confirmation deadline expires.
@@ -338,6 +339,9 @@ class AccountActions {
     // device-local medical text — the same wipe covers it.
     await _bounded(
         KnowledgeExtractionStore.instance.clear(), cacheStepTimeout);
+    // Wrapped video on-device persistence (Dec 28, 2026): account-bound
+    // local media — logout and account deletion both delete the local copy.
+    await _bounded(WrappedVideoStore.instance.clear(), cacheStepTimeout);
     // Round 52 — single widget-clear funnel: the HomeDataCache
     // clear at the top of this sequence IS the widget clear (it
     // fire-and-forgets WidgetSync.clear() — unawaited inside the

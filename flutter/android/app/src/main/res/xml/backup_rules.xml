@@ -4,4 +4,5 @@
     <exclude domain="sharedpref" path="FlutterSecureKeyStorage.xml" />
     <exclude domain="file" path="offline-run-maps/" />
     <exclude domain="file" path="encrypted-file-cache-v1/" />
+    <exclude domain="file" path="wrapped-videos/" />
 </full-backup-content>
