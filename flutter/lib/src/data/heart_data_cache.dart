@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:tabs_lab/src/data/encrypted_file_cache.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/heart_data.dart';
 
@@ -11,7 +11,7 @@ import 'package:tabs_lab/src/data/heart_data.dart';
 /// - **Memory** (process lifetime): per-date sample series, so tab
 ///   switches and date re-picks render instantly while a quiet
 ///   background refresh runs.
-/// - **Disk** (flutter_secure_storage, one JSON blob): the most
+/// - **Disk** (encrypted file cache, one JSON blob): the most
 ///   recently loaded date's series, so a cold start shows last-known
 ///   values instead of "--" everywhere. Warmed before first paint via
 ///   [warmFromDisk] when the Heart screen first mounts (the screen
@@ -37,21 +37,66 @@ class HeartDataCache {
   HeartDataCache._internal();
 
   Future<String?> Function(String key) _read =
-      (key) => const FlutterSecureStorage().read(key: key);
+      (key) => EncryptedFileCache.instance.read(key);
   Future<void> Function(String key, String value) _write =
-      (key, value) => const FlutterSecureStorage().write(key: key, value: value);
+      (key, value) => EncryptedFileCache.instance.write(key, value);
   Future<void> Function(String key) _delete =
-      (key) => const FlutterSecureStorage().delete(key: key);
+      (key) => EncryptedFileCache.instance.delete(key);
+
+  /// Generation fencing over the disk blob, mirroring
+  /// HealthHistoryStore (Dec 25, 2026 hotfix): warm takes the
+  /// payload and its fence from ONE cache snapshot, persist
+  /// commits through the fenced write with that fence, so a
+  /// persist built from pre-wipe state in another engine (or
+  /// this one) is refused after a logout/account-switch delete
+  /// instead of resurrecting the wiped blob. Injected test
+  /// stores have no fence concept: debugSetStore nulls the seams
+  /// and persist uses the plain write exactly as before.
+  Future<({String? value, CacheFence fence})?> Function(String key)?
+      _snapshotFor =
+      (key) => EncryptedFileCache.instance.readSnapshot(key);
+  Future<CacheFence?> Function(String key, String value, CacheFence fence)?
+      _writeFenced = (key, value, fence) =>
+          EncryptedFileCache.instance.writeFenced(key, value, fence);
+  CacheFence _diskFence = const CacheFence.absent();
+  bool _fenceEstablished = false;
+
+  /// Re-snapshots the disk fence after THIS cache's own delete,
+  /// so its next persist carries the post-delete fence instead of
+  /// being refused as a stranger's stale write. The fence is
+  /// adopted ONLY when the snapshot shows the post-delete state
+  /// (no value): if another engine committed after our delete,
+  /// that commit's fence is NOT adopted — adopting it would hand
+  /// this session a foreign fence, so the fence stays
+  /// unestablished and the next persist refuses until a warm
+  /// validates the new state.
+  Future<void> _refreshFenceAfterDelete() async {
+    final s = _snapshotFor;
+    if (s == null) return;
+    try {
+      final snap = await s(storageKey);
+      if (snap != null && snap.value == null) {
+        _diskFence = snap.fence;
+        _fenceEstablished = true;
+      }
+    } catch (_) {}
+  }
 
   @visibleForTesting
   void debugSetStore({
     required Future<String?> Function(String key) read,
     required Future<void> Function(String key, String value) write,
     Future<void> Function(String key)? delete,
+    Future<({String? value, CacheFence fence})?> Function(String key)?
+        snapshotFor,
+    Future<CacheFence?> Function(String key, String value, CacheFence fence)?
+        writeFenced,
   }) {
     _read = read;
     _write = write;
     if (delete != null) _delete = delete;
+    _snapshotFor = snapshotFor;
+    _writeFenced = writeFenced;
   }
 
   @visibleForTesting
@@ -67,6 +112,8 @@ class HeartDataCache {
     _lastSyncAt = null;
     _ownerEmail = null;
     _diskDateStr = null;
+    _diskFence = const CacheFence.absent();
+    _fenceEstablished = false;
   }
 
   /// Perf package (Nov 2, 2026) — how long a completed load for a
@@ -283,18 +330,43 @@ class HeartDataCache {
     if (dateStr == null) return;
     final samples = _byDate[dateStr];
     if (samples == null) return;
+    final payload = jsonEncode({
+      'ownerEmail': _ownerEmail,
+      'dateStr': dateStr,
+      'fetchedAt': _lastSyncAt?.toIso8601String(),
+      'samples': [
+        for (final s in samples) {'t': s.timeMs, 'bpm': s.bpm}
+      ],
+    });
     try {
-      await _write(
-        storageKey,
-        jsonEncode({
-          'ownerEmail': _ownerEmail,
-          'dateStr': dateStr,
-          'fetchedAt': _lastSyncAt?.toIso8601String(),
-          'samples': [
-            for (final s in samples) {'t': s.timeMs, 'bpm': s.bpm}
-          ],
-        }),
-      );
+      final wf = _writeFenced;
+      if (wf != null) {
+        if (!_fenceEstablished) {
+          // No owner-validated snapshot fence exists for this
+          // payload: no warm validated a blob for the bound
+          // session, and no commit of ours has landed. Querying
+          // the CURRENT fence now — after the payload was built —
+          // could hand this session's stale payload a fence the
+          // NEXT owner just created (their logout wipe or first
+          // commit landing in between), and the write would land
+          // over their state. Refuse instead: the persist is
+          // dropped, and the next warm establishes a validated
+          // fence for the then-current session.
+          return;
+        }
+        final committed = await wf(storageKey, payload, _diskFence);
+        if (committed == null) {
+          // Fenced out: the disk blob moved (another engine
+          // committed, or a wipe deleted it) since our snapshot.
+          // Drop this persist — the disk truth stands and the
+          // next warm reconciles memory with it.
+          return;
+        }
+        _diskFence = committed;
+        _fenceEstablished = true;
+      } else {
+        await _write(storageKey, payload);
+      }
     } catch (_) {
       // Memory cache stays; disk just won't have this refresh.
     }
@@ -306,7 +378,20 @@ class HeartDataCache {
   Future<void> warmFromDisk({String? currentEmail}) async {
     Map<String, dynamic>? map;
     try {
-      final raw = await _read(storageKey);
+      String? raw;
+      final snapshotFor = _snapshotFor;
+      if (snapshotFor != null) {
+        // Payload + fence from ONE snapshot; a null snapshot
+        // (indeterminate disk state) is a read failure here —
+        // warm nothing, bind nothing.
+        final snap = await snapshotFor(storageKey);
+        if (snap == null) return;
+        raw = snap.value;
+        _diskFence = snap.fence;
+        _fenceEstablished = true;
+      } else {
+        raw = await _read(storageKey);
+      }
       if (raw == null || raw.isEmpty) return;
       map = jsonDecode(raw) as Map<String, dynamic>;
     } catch (_) {
@@ -322,6 +407,7 @@ class HeartDataCache {
         try {
           await _delete(storageKey);
         } catch (_) {}
+        await _refreshFenceAfterDelete();
         return;
       }
     }
@@ -362,5 +448,6 @@ class HeartDataCache {
     try {
       await _delete(storageKey);
     } catch (_) {}
+    await _refreshFenceAfterDelete();
   }
 }

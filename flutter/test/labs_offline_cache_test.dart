@@ -44,8 +44,22 @@ LabsApi _api(Future<http.Response> Function(http.Request) send) =>
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  // The labs cache persists through the encrypted file cache since
+  // the Dec 25, 2026 OOM hotfix; drive its seam with an in-memory
+  // map, the role the secure-storage mock played before.
+  final labsCacheValues = <String, String>{};
   setUp(() async {
     FlutterSecureStorage.setMockInitialValues({});
+    labsCacheValues.clear();
+    LabsOfflineCache.debugSetStorage(
+      read: (key) async => labsCacheValues[key],
+      write: (key, value) async {
+        labsCacheValues[key] = value;
+      },
+      delete: (key) async {
+        labsCacheValues.remove(key);
+      },
+    );
     PatternsCacheSession.debugInProcessLocks = true;
     PatternsCacheSession.debugResetInProcessLocks();
     await _signIn('fiction@example.com');
@@ -53,6 +67,7 @@ void main() {
   tearDown(() {
     PatternsCacheSession.debugResetInProcessLocks();
     PatternsCacheSession.debugInProcessLocks = false;
+    LabsOfflineCache.debugResetStorage();
     FlutterSecureStorage.setMockInitialValues({});
   });
 

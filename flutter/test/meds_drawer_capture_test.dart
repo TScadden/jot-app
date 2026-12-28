@@ -91,6 +91,27 @@ void main() {
   final rootKey = GlobalKey();
   const stamp = '2026-11-23';
 
+  // Health Connect channel fake — see badges_capture_test.dart for
+  // why the Dec 25, 2026 cache hotfix made this necessary.
+  setUp(() {
+    const channel = MethodChannel(HealthConnectService.channelName);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      switch (call.method) {
+        case 'isAvailable':
+          return false;
+        case 'getGrantedPermissions':
+          return <String>[];
+      }
+      return null;
+    });
+  });
+  tearDown(() {
+    const channel = MethodChannel(HealthConnectService.channelName);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, null);
+  });
+
   setUpAll(() async {
     outDir = Directory(
       Platform.environment['MEDS_DRAWER_CAPTURE_OUT'] ??

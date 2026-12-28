@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 
 import 'package:tabs_lab/src/data/coach_memory_store.dart';
+import 'package:tabs_lab/src/data/encrypted_file_cache.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/knowledge_documents.dart';
 
@@ -113,6 +114,38 @@ class MigrationImportResult {
   });
 }
 
+/// [SecureStore] over the encrypted file cache — the production
+/// home of the health-history blob since the Dec 25, 2026 OOM
+/// hotfix (see encrypted_file_cache.dart).
+class _EncryptedFileCacheStore implements SecureStore {
+  const _EncryptedFileCacheStore();
+
+  @override
+  Future<String?> read(String key) => EncryptedFileCache.instance.read(key);
+
+  @override
+  Future<void> write(String key, String value) =>
+      EncryptedFileCache.instance.write(key, value);
+
+  @override
+  Future<void> delete(String key) => EncryptedFileCache.instance.delete(key);
+
+  /// Snapshot + fenced write over the cache, used by the import
+  /// path for the history blob: the import captures the record's
+  /// fence when it validates and commits against exactly that
+  /// fence, so a session change that lands mid-import (a logout
+  /// wipe or another engine's commit in a concurrent isolate)
+  /// refuses the history write instead of being overwritten by
+  /// it. The refusal surfaces as WRITE_FAILED and the import can
+  /// simply be retried in the settled session.
+  Future<({String? value, CacheFence fence})?> snapshot(String key) =>
+      EncryptedFileCache.instance.readSnapshot(key);
+
+  Future<CacheFence?> writeFenced(
+          String key, String value, CacheFence fence) =>
+      EncryptedFileCache.instance.writeFenced(key, value, fence);
+}
+
 /// Builds and consumes migration bundles against an injectable
 /// [SecureStore] (the app's flutter_secure_storage seam — see
 /// health_connect_service.dart). Tests drive it with in-memory maps;
@@ -189,6 +222,13 @@ class MigrationBundleService {
   ];
 
   final SecureStore _store;
+
+  /// The health-history blob outgrew secure storage (Dec 25, 2026
+  /// OOM hotfix): it now lives in the encrypted file cache, so this
+  /// one bundle key reads and writes through that seam instead of
+  /// the raw secure store. The VERBATIM RULE is unchanged — the
+  /// cache returns and accepts the exact stored string.
+  final SecureStore _largeStore;
   final DateTime Function() _now;
 
   /// The mirrored bundle stores whose in-memory state a successful
@@ -200,10 +240,17 @@ class MigrationBundleService {
 
   MigrationBundleService({
     SecureStore? store,
+    SecureStore? largeStore,
     DateTime Function()? now,
     CoachMemoryStore? coachStore,
     KnowledgeExtractionStore? knowledgeStore,
   })  : _store = store ?? const FlutterSecureStore(),
+        // With no explicit large-store seam, an injected secure
+        // store (tests) serves every key exactly as before; only
+        // the production default splits the history blob out to
+        // the encrypted file cache.
+        _largeStore =
+            largeStore ?? store ?? const _EncryptedFileCacheStore(),
         _now = now ?? DateTime.now,
         _coachStoreOverride = coachStore,
         _knowledgeStoreOverride = knowledgeStore;
@@ -244,7 +291,8 @@ class MigrationBundleService {
     final today = dateStrOf(now);
     final stores = <String, String>{};
     for (final key in importOrder) {
-      final raw = await _store.read(key);
+      final raw =
+          await (key == healthHistoryKey ? _largeStore : _store).read(key);
       if (raw == null) continue;
       if (key == todayPlanKey && !_isSameDayPlan(raw, today)) continue;
       stores[key] = raw;
@@ -407,10 +455,43 @@ class MigrationBundleService {
       }
     }
 
+    // When the history blob's home is the encrypted file cache
+    // (production), capture its fence NOW — after all validation,
+    // before the first write — and commit the history entry
+    // against it. A session change landing mid-import (a logout
+    // wipe, another engine's commit) then refuses that write
+    // instead of being overwritten by a restore whose session is
+    // gone; the refusal surfaces as WRITE_FAILED below, with the
+    // keys that did land invalidated as usual. An indeterminate
+    // snapshot fails the import before anything is written.
+    final largeStore = _largeStore;
+    CacheFence? historyFence;
+    if (largeStore is _EncryptedFileCacheStore &&
+        toWrite.containsKey(healthHistoryKey)) {
+      final snap = await largeStore.snapshot(healthHistoryKey);
+      if (snap == null) {
+        throw const MigrationException(
+          'WRITE_FAILED',
+          'Your saved data could not be checked just now, so '
+          'nothing was imported. Try the import again.',
+        );
+      }
+      historyFence = snap.fence;
+    }
+
     final written = <String>[];
     try {
       for (final entry in toWrite.entries) {
-        await _store.write(entry.key, entry.value);
+        if (entry.key == healthHistoryKey && historyFence != null) {
+          final committed = await (largeStore as _EncryptedFileCacheStore)
+              .writeFenced(entry.key, entry.value, historyFence);
+          if (committed == null) {
+            throw StateError('history import fenced out');
+          }
+        } else {
+          await (entry.key == healthHistoryKey ? _largeStore : _store)
+              .write(entry.key, entry.value);
+        }
         written.add(entry.key);
       }
       // Vera F3 (Oct 28, 2026): the no-seeds package owner-bound two
