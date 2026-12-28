@@ -50,7 +50,7 @@ void main() {
     await tester.pumpWidget(_wrap(const CoachMascotAvatar(size: 36)));
     await tester.pump();
     final image = tester.widget<Image>(find.byType(Image));
-    expect((image.image as AssetImage).assetName, kCoachAvatarAsset);
+    expect(imageAssetName(image), kCoachAvatarAsset);
   });
 
   testWidgets('new chat shows Bandit in header, greeting, label and hint',

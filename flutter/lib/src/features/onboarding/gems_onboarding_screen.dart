@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'package:tabs_lab/src/features/onboarding/onboarding_header.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/widgets/image_decode_bounds.dart';
 
 /// Flow3 (Nov 19, 2026) — NEW step between Connections and
 /// Membership: Streaks / Streak Freezes / Gems explainer.
@@ -72,6 +73,7 @@ class GemsOnboardingScreen extends StatelessWidget {
                           width: 140,
                           height: 140,
                           fit: BoxFit.contain,
+                          cacheHeight: kBanditCheerDecodeHeight,
                         ),
                       ),
                       const SizedBox(height: 16),

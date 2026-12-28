@@ -14,6 +14,8 @@ import 'package:tabs_lab/src/features/home/health_connect_banner.dart';
 import 'package:tabs_lab/src/features/onboarding/onboarding_connections_screen.dart';
 import 'package:tabs_lab/src/features/onboarding/onboarding_header.dart';
 
+import 'test_helpers.dart' show imageAssetName;
+
 /// iOS surface truth — Vera's PR #140 merge conditions + Juno's two
 /// signed copy addenda (Heart/Home banner, onboarding health step),
 /// implemented verbatim.
@@ -170,9 +172,7 @@ class FakeAndroidHc extends HealthConnectService {
 /// pinned asset.
 Finder hcLogoFinder() => find.byWidgetPredicate((w) =>
     w is Image &&
-    w.image is AssetImage &&
-    (w.image as AssetImage).assetName ==
-        'assets/images/ic_health_connect.png');
+    imageAssetName(w) == 'assets/images/ic_health_connect.png');
 
 /// The source row's heart-icon fallback glyph (size 20; the summary
 /// card's favorite icon is size 48, so size distinguishes them).

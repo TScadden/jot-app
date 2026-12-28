@@ -8,6 +8,7 @@ import 'package:tabs_lab/src/features/home/chest_art.dart';
 import 'package:tabs_lab/src/features/home/chest_open_flow.dart';
 import 'package:tabs_lab/src/features/home/gems_sheet.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/widgets/image_decode_bounds.dart';
 
 /// Chests inbox sheet (CHESTS package, Nov 26, 2026): opened by
 /// tapping the Home gem pill. Lists the unopened chests grouped by
@@ -212,6 +213,9 @@ class _ChestRow extends StatelessWidget {
             width: 52,
             height: 52,
             fit: BoxFit.contain,
+            // Sprites are landscape (about 596x477), so width limits
+            // the drawn size.
+            cacheWidth: imageDecodeExtent(52),
           ),
           const SizedBox(width: 12),
           Expanded(

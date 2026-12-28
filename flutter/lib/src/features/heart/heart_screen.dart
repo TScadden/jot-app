@@ -21,6 +21,7 @@ import 'package:tabs_lab/src/features/heart/heart_spike_review_screen.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/slide_page_route.dart';
+import 'package:tabs_lab/src/widgets/image_decode_bounds.dart';
 
 /// Ink on the Connect CTAs' primary fill (Heart fix F2). The
 /// full-width Connect buttons are LARGE bold primary buttons, and
@@ -3194,6 +3195,8 @@ class _HeartScreenState extends State<HeartScreen> {
                     'assets/images/ic_health_connect.png',
                     width: 24,
                     height: 24,
+                    cacheWidth: kHealthConnectLogoDecodeExtent,
+                    cacheHeight: kHealthConnectLogoDecodeExtent,
                     errorBuilder: (_, _, _) => const Icon(
                       Icons.favorite,
                       color: NotelColors.primary,

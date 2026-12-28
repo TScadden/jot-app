@@ -292,6 +292,8 @@ class _CoachCard extends StatelessWidget {
                 Image.asset(
                   kCoachFullAsset,
                   width: 48,
+                  // 438:512 art, so 48 wide draws about 56 tall.
+                  cacheHeight: coachFigureDecodeHeight(48 * 512 / 438),
                   excludeFromSemantics: true,
                 ),
                 const SizedBox(width: 12),

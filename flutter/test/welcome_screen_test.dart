@@ -34,6 +34,28 @@ void main() {
     expect(find.text('Tabs'), findsOneWidget);
   });
 
+  testWidgets('onboarding avatars decode at 3x their 58 dp circle, not 1024',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: WelcomeScreen(onRegister: () {}, onLogin: () {}),
+    ));
+    for (final name in ['man', 'woman1', 'woman2']) {
+      final asset = 'assets/images/onboarding_avatar_$name.png';
+      final finder = find.byWidgetPredicate(
+          (w) => w is Image && imageAssetName(w) == asset);
+      expect(finder, findsOneWidget, reason: asset);
+      final image = tester.widget<Image>(finder);
+      expect(image.image, isA<ResizeImage>(), reason: asset);
+      final resize = image.image as ResizeImage;
+      expect(resize.width, 174, reason: asset);
+      expect(resize.height, 174, reason: asset);
+      // Display geometry is unchanged: 58 less the 4 dp padding and
+      // 2 dp ring on each side.
+      expect(tester.getSize(finder), const Size(46, 46), reason: asset);
+      expect(image.fit, BoxFit.cover, reason: asset);
+    }
+  });
+
   testWidgets(
       'Get started enters the pre-account onboarding flow at consent',
       (tester) async {

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'package:tabs_lab/src/data/onboarding_store.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/widgets/image_decode_bounds.dart';
 
 /// Whether the one-time post-onboarding notification card should
 /// show on this Home landing: only for a user who completed the
@@ -150,6 +151,7 @@ class PostOnboardingNotificationCard extends StatelessWidget {
                   width: 120,
                   height: 120,
                   fit: BoxFit.contain,
+                  cacheHeight: kBanditCheerDecodeHeight,
                 ),
               ),
             ),

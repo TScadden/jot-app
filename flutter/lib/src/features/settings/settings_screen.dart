@@ -76,6 +76,7 @@ import 'package:tabs_lab/src/theme/theme_mode_controller.dart';
 import 'package:tabs_lab/src/widgets/user_avatar.dart';
 import 'package:tabs_lab/src/theme/slide_page_route.dart';
 import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
+import 'package:tabs_lab/src/widgets/image_decode_bounds.dart';
 import 'package:tabs_lab/src/features/connections/tracker_setup_button.dart';
 import 'package:tabs_lab/src/features/settings/connected_apps_tiles.dart';
 
@@ -4998,7 +4999,17 @@ class _SettingsScreenState extends State<SettingsScreen>
                           );
                         }
                         try {
-                          return Image.memory(raw, fit: BoxFit.contain);
+                          // A stored photo can be 12 MP or more. The
+                          // dialog is never wider than the screen, so
+                          // this bound always covers the drawn width;
+                          // smaller images are not scaled up.
+                          return Image.memory(
+                            raw,
+                            fit: BoxFit.contain,
+                            cacheWidth: imageDecodeExtent(
+                              MediaQuery.sizeOf(ctx2).width,
+                            ),
+                          );
                         } catch (_) {
                           return Text(
                             'Preview not available for this file type.',
@@ -5872,6 +5883,8 @@ class _SettingsScreenState extends State<SettingsScreen>
                 'assets/images/ic_google_logo.png',
                 width: 22,
                 height: 22,
+                cacheWidth: kGoogleLogoDecodeExtent,
+                cacheHeight: kGoogleLogoDecodeExtent,
               ),
             ),
             name: 'Google Account',
@@ -6464,6 +6477,8 @@ class _SettingsScreenState extends State<SettingsScreen>
               'assets/images/ic_google_logo.png',
               width: 20,
               height: 20,
+              cacheWidth: kGoogleLogoDecodeExtent,
+              cacheHeight: kGoogleLogoDecodeExtent,
             ),
             label: const Text(
               'Connect Google Calendar',
@@ -6535,6 +6550,8 @@ class _SettingsScreenState extends State<SettingsScreen>
               'assets/images/ic_google_logo.png',
               width: 20,
               height: 20,
+              cacheWidth: kGoogleLogoDecodeExtent,
+              cacheHeight: kGoogleLogoDecodeExtent,
             ),
             label: const Text(
               'Connect Google Account',
