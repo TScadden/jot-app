@@ -247,6 +247,14 @@ class HealthHistorySync {
       (outcome.errorCode == null || outcome.errorCode!.isEmpty) &&
       _capturePartialCode(outcome) == null;
 
+  /// The calorie salvage's trigger (Dec 28, 2026): the leg's
+  /// whole-window read ran out of its bound rather than failing
+  /// for a reason of its own.
+  static bool _calorieReadTimedOut(HcReadOutcome<dynamic> outcome) {
+    final code = outcome.errorCode;
+    return code != null && code.contains('TIMEOUT');
+  }
+
   static String? _capturePartialCode(HcReadOutcome<dynamic> outcome) {
     final code = outcome.partialCode;
     if (code != null && code.isNotEmpty) return code;
@@ -2070,7 +2078,7 @@ class HealthHistorySync {
         // returns NOTHING: on the founder's device every pass
         // reported 180/180 days failed, so calories never reached
         // the store at all and his reports were short of days. When
-        // that read comes back unclean and the window is wider than
+        // that read TIMES OUT and the window is wider than
         // one chunk, walk the SAME window backwards in
         // [caloriesChunkDays]-day chunks, each under its own read
         // bound. A chunk that lands cleanly is a clean read of its
@@ -2081,7 +2089,14 @@ class HealthHistorySync {
         // succeeds, so the healthy path is byte-for-byte unchanged.
         var calSalvagePartial = false;
         var calSalvagedDates = <String>{};
-        if (!calClean && caloriesWindowDays > caloriesChunkDays) {
+        // Only a timeout is salvaged: a read that came back with a
+        // failure code failed for a reason chunking cannot mend (a
+        // missing grant, a dead bridge), and re-reading the same
+        // window five more times would only spend the pass. The
+        // bound running out is the one failure that says the call
+        // was too wide.
+        if (_calorieReadTimedOut(calOutcome) &&
+            caloriesWindowDays > caloriesChunkDays) {
           final salvaged = <({String date, int kcal})>[];
           final landedDates = <String>{};
           var attempted = 0;
@@ -2095,9 +2110,20 @@ class HealthHistorySync {
             final chunkDays =
                 math.min(caloriesChunkDays, caloriesWindowDays - offset);
             attempted++;
-            final chunk = await boundedRead(
-                _hc.readCaloriesHistoryWindowWithOutcome(chunkDays,
-                    endOffsetDays: offset));
+            // A chunk read is best-effort in every sense: the
+            // service fails closed, but a bridge that throws
+            // outright (no channel at all) must cost this chunk
+            // and nothing more — the capture past this leg still
+            // has to run.
+            HcReadOutcome<List<({String date, int kcal})>> chunk;
+            try {
+              chunk = await boundedRead(
+                  _hc.readCaloriesHistoryWindowWithOutcome(chunkDays,
+                      endOffsetDays: offset));
+            } catch (_) {
+              chunk = const HcReadOutcome(
+                  value: [], errorCode: 'CALORIES_CHUNK_THREW');
+            }
             if (!_outcomeClean(chunk)) {
               firstFailure ??= chunk.errorCode;
               firstFailureDetails ??= chunk.errorDetails;

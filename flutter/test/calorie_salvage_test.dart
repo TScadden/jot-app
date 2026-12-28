@@ -24,7 +24,14 @@ import 'package:tabs_lab/src/data/health_history_sync.dart';
 /// costs only its own bound. When the whole-window read succeeds,
 /// no chunk is read at all.
 class _CaloriesHc extends HealthConnectService {
-  _CaloriesHc({this.hangWholeWindow = false, this.failChunkOffsets = const {}});
+  _CaloriesHc(
+      {this.hangWholeWindow = false,
+      this.wholeWindowErrorCode,
+      this.failChunkOffsets = const {}});
+
+  /// The whole-window read fails with a code of its own instead of
+  /// running out of its bound.
+  final String? wholeWindowErrorCode;
 
   /// The whole-window read never completes (the shape the read
   /// bound exists for — the founder's 180-day aggregate).
@@ -48,6 +55,17 @@ class _CaloriesHc extends HealthConnectService {
   @override
   Future<List<({int t, double ms, int tier})>> readHrvSamples(int days) async =>
       const [];
+
+  @override
+  Future<HcReadOutcome<List<({String date, int kcal})>>>
+      readCaloriesHistoryWithOutcome(int days) async {
+    final code = wholeWindowErrorCode;
+    if (code != null) {
+      wholeWindowCalls++;
+      return HcReadOutcome(value: const [], errorCode: code);
+    }
+    return HcReadOutcome(value: await readCaloriesHistory(days));
+  }
 
   @override
   Future<List<({String date, int kcal})>> readCaloriesHistory(int days) {
@@ -140,6 +158,17 @@ void main() {
         .toList()
       ..sort();
     expect(kcals, [1031, 1062, 1093, 1124, 1155, 2222]);
+  });
+
+  test('a whole-window read that FAILS is not salvaged', () async {
+    // Chunking mends a call that was too wide, not a read that
+    // failed for a reason of its own: a missing grant or a dead
+    // bridge fails every chunk too, and the retries would only
+    // spend the pass.
+    final run = await _run(_CaloriesHc(
+        wholeWindowErrorCode: 'CALORIES_HISTORY_READ_FAILED'));
+    expect(run.hc.wholeWindowCalls, 1);
+    expect(run.hc.chunkCalls, isEmpty);
   });
 
   test('chunks that land are kept when a sibling chunk fails', () async {
