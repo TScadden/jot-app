@@ -1563,11 +1563,46 @@ class HealthConnectService {
             () => _readCaloriesHistoryCore(days),
           );
 
+  /// Calorie salvage (Dec 28, 2026) — the same per-day calorie read
+  /// over a window that ENDS [endOffsetDays] days before today, so a
+  /// caller can walk a wide window in bounded chunks when the
+  /// whole-window read times out on a large Health Connect dataset
+  /// (the founder's device: 180/180 days failed on every pass).
+  /// `endOffsetDays: 0` is the whole-window read itself and
+  /// delegates to [readCaloriesHistory], so a subclass that
+  /// overrides only the legacy method keeps serving it.
+  Future<List<({String date, int kcal})>> readCaloriesHistoryWindow(int days,
+          {int endOffsetDays = 0}) async =>
+      (await readCaloriesHistoryWindowWithOutcome(days,
+              endOffsetDays: endOffsetDays))
+          .value;
+
+  /// Outcome-carrying variant of [readCaloriesHistoryWindow].
+  ///
+  /// An offset chunk runs its CORE directly, with no [_outcomeOf]
+  /// frame: the frame's unproven path serializes behind
+  /// [_slotGate], and the read this salvage exists to recover from
+  /// is a whole-window call that never returns — a Dart timeout
+  /// does not cancel it, so its frame holds that gate and every
+  /// gated read behind it would time out without ever reaching
+  /// the bridge. The chunk needs no frame anyway: its outcome
+  /// comes straight from the core it calls. A subclass that wants
+  /// to serve chunks overrides THIS method (the legacy
+  /// [readCaloriesHistoryWindow] delegates to it).
   Future<HcReadOutcome<List<({String date, int kcal})>>>
-      _readCaloriesHistoryCore(int days) async {
+      readCaloriesHistoryWindowWithOutcome(int days,
+              {int endOffsetDays = 0}) =>
+          endOffsetDays <= 0
+              ? readCaloriesHistoryWithOutcome(days)
+              : _readCaloriesHistoryCore(days, endOffsetDays: endOffsetDays);
+
+  Future<HcReadOutcome<List<({String date, int kcal})>>>
+      _readCaloriesHistoryCore(int days, {int endOffsetDays = 0}) async {
     try {
-      final raw = await _channel
-          .invokeMethod<List>('readCaloriesHistory', {'days': days});
+      final raw = await _channel.invokeMethod<List>('readCaloriesHistory', {
+        'days': days,
+        if (endOffsetDays > 0) 'endOffsetDays': endOffsetDays,
+      });
       final out = <({String date, int kcal})>[];
       for (final item in raw ?? const []) {
         if (item is Map) {

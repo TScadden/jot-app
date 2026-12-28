@@ -438,8 +438,14 @@ void main() {
       ));
       // Advance past the 100 ms read bound: the wedged read times
       // out, the capture completes, and Home reads the persisted
-      // score back from the store.
-      for (var i = 0; i < 6; i++) {
+      // score back from the store. (Calorie salvage, Dec 28, 2026:
+      // a wedged resting-HR read holds the service's slot gate, so
+      // the calorie whole-window read behind it times out too and
+      // the capture walks the salvage chunks — one more bounded
+      // read whose bound starts after the earlier pumps. The pumps
+      // cover every bound the capture can start, so the capture is
+      // finished and no timer is pending at teardown.)
+      for (var i = 0; i < 14; i++) {
         await tester.pump(const Duration(milliseconds: 100));
       }
       expect(find.text('82'), findsOneWidget);
@@ -471,7 +477,9 @@ void main() {
           snapshotCapture: wedgedSync(store).capture,
         ),
       ));
-      for (var i = 0; i < 6; i++) {
+      // 14 pumps, not 6: see the sibling test above (the calorie
+      // salvage adds one more bounded read behind the wedged one).
+      for (var i = 0; i < 14; i++) {
         await tester.pump(const Duration(milliseconds: 100));
       }
       // Loaded (not the blank SizedBox.shrink): the history list
