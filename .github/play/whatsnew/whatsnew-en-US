@@ -1,3 +1,1 @@
-A guided stand test. A new Tools entry walks you through the lean test a clinician would run: lie flat for a timed rest, then stand against a wall for ten minutes while Tabs records your heart rate. Tap how you feel at each check-in, stop whenever you want, and see the whole curve afterwards. It records measurements and does not interpret them.
-
-Push-Up View is back. The front-camera rep counter returned to the Tools grid, with its calibration step and Health Connect de-duplication.
+The Energy Battery keeps up through the day. Reading back today's heart data was bounded so tightly that on a phone with a dense day it timed out every time, and a timed-out read was treated as having no data at all — so the Battery kept starting from midnight, never caught up, and sat on the same few hours of zone time all day before jumping at night. It now reads the day already held in memory, so coverage moves forward on every sync.
