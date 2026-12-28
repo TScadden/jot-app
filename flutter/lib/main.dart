@@ -88,6 +88,7 @@ import 'package:tabs_lab/src/features/home/streak_celebration_presenter.dart';
 import 'package:tabs_lab/src/features/settings/settings_profile.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_entry_screen.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_presenter.dart';
+import 'package:tabs_lab/src/features/wrapped/wrapped_video_store.dart';
 import 'package:tabs_lab/src/features/home/daily_score_screen.dart';
 import 'package:tabs_lab/src/features/shell/main_shell.dart';
 import 'package:tabs_lab/src/features/shell/tablet_content_shell.dart';
@@ -1598,6 +1599,9 @@ class _AppFlowState extends State<AppFlow>
     unawaited(LocalMigraineNotifier.cancelPostedAttack());
     // Round 65: cached extracted document text is account-bound too.
     unawaited(KnowledgeExtractionStore.instance.clear());
+    // Wrapped video on-device persistence (Dec 28, 2026): account-bound
+    // local media — session expiry deletes the local copy too.
+    unawaited(WrappedVideoStore.instance.clear());
     // SessionStore.clear invalidates the epoch and wipes both blobs before
     // the expiry callback. Drop the shell's cached view of the session too.
     PatternsCacheSession.forget();

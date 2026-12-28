@@ -219,6 +219,8 @@ class WrappedPayload {
   final String windowStart;
   final String windowEnd;
   final List<WrappedCard> cards;
+  final String? videoUrl;
+  final DateTime? videoExpiresAt;
 
   const WrappedPayload({
     required this.userId,
@@ -229,6 +231,8 @@ class WrappedPayload {
     required this.windowStart,
     required this.windowEnd,
     required this.cards,
+    this.videoUrl,
+    this.videoExpiresAt,
   });
 
   static const closingPlaceholderRows = [
@@ -288,6 +292,21 @@ class WrappedPayload {
       return fallback;
     }
 
+    String? asNullableString(dynamic v) {
+      final s = v?.toString();
+      return (s == null || s.isEmpty) ? null : s;
+    }
+
+    DateTime? asNullableDateTime(dynamic v) {
+      if (v is num) {
+        return DateTime.fromMillisecondsSinceEpoch(v.toInt(), isUtc: true);
+      }
+      if (v is String && v.isNotEmpty) {
+        return DateTime.tryParse(v);
+      }
+      return null;
+    }
+
     return WrappedPayload(
       userId: json['userId']?.toString() ?? '',
       year: asInt(json['year'], 0),
@@ -297,6 +316,8 @@ class WrappedPayload {
       windowStart: json['windowStart']?.toString() ?? '',
       windowEnd: json['windowEnd']?.toString() ?? '',
       cards: cards,
+      videoUrl: asNullableString(json['videoUrl'] ?? json['videoDownloadUrl']),
+      videoExpiresAt: asNullableDateTime(json['videoExpiresAt']),
     );
   }
 }
