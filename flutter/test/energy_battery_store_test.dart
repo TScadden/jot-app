@@ -319,6 +319,10 @@ Future<HealthHistorySync> _buildCaptureSync({
   Set<String> cachedHeartDays = const {},
   Set<String> unavailableHeartDays = const {},
   Set<String> rangeOnlyHeartDays = const {},
+  /// Dates whose series file read from disk is too slow to land
+  /// inside the capture's bound — the shape of a dense day whose
+  /// JSON decode runs long on a worker isolate.
+  Set<String> stalledSeriesDiskReads = const {},
   Duration todayCacheLag = Duration.zero,
   int baselineDays = 10,
   Completer<void>? nativeGate,
@@ -393,7 +397,12 @@ Future<HealthHistorySync> _buildCaptureSync({
   String? seriesIndex;
   final seriesStore = HeartDaySeriesStore.testInstance();
   seriesStore.debugSetIO(
-    readDay: (d) async => seriesFiles[d],
+    readDay: (d) async {
+      if (stalledSeriesDiskReads.contains(d)) {
+        await Future<void>.delayed(const Duration(seconds: 5));
+      }
+      return seriesFiles[d];
+    },
     writeDay: (d, json) async => seriesFiles[d] = json,
     deleteDay: (d) async => seriesFiles.remove(d),
     readIndex: () async => seriesIndex,
@@ -1117,6 +1126,50 @@ void main() {
             'not a reason to show nothing');
     expect(summary!.computedAtMs, now.millisecondsSinceEpoch,
         reason: 'the walk runs until coverage reaches the clock');
+    expect(summary.zoneMinutesRest + summary.zoneMinutesSteady +
+        summary.zoneMinutesHigh + summary.zoneMinutesPeak, greaterThan(0));
+  });
+
+  test('a day whose series file is too slow to read still uses the series '
+      'already in memory', () async {
+    // Founder report, Dec 27 2026, on the build meant to fix this:
+    // the Battery still read the same 2h49m seven hours later. The
+    // recovery read today's series from DISK under a one-second
+    // bound, and on a day holding tens of thousands of readings
+    // that decode does not finish in a second. A timed-out read
+    // was treated as no coverage at all, so every pass threw away
+    // the coverage it had and started from midnight. The series is
+    // resident in memory — the capture just wrote it — so take it
+    // from there.
+    final clock = DateTime.now();
+    final now = DateTime(clock.year, clock.month, clock.day, 12);
+    final today = historyDateStr(now);
+    final yesterday = historyDateStr(DateTime(now.year, now.month, now.day - 1));
+    final battery = await _seedCalibratedStore(
+      disk: disk, initialB0: 40, setOnDate: today, recentEuSpent: 40,
+      yesterday: _summary(date: yesterday, euSpent: 40, remaining: 25,
+        crash: false, calibrationValid: true),
+    );
+    final samples = [
+      for (var i = 0; i <= 30; i += 5)
+        HrSample(timeMs: DateTime(now.year, now.month, now.day, 8, i)
+          .millisecondsSinceEpoch, bpm: 90),
+    ];
+    final sync = await _buildCaptureSync(
+      batteryStore: battery, now: now,
+      todayBiometrics: DailyBiometrics(date: today, restingHrBpm: 62,
+        sleepMinutes: 480, hrvRmssdMs: 50),
+      samplesByDate: {today: samples}, cachedHeartDays: {today},
+      unavailableHeartDays: {today}, baselineDays: 18,
+      stalledSeriesDiskReads: {today},
+      todayCacheLag: const Duration(minutes: 20),
+    );
+    await sync.captureInBackground();
+    final summary = battery.peekDay(today);
+    expect(summary, isNotNull,
+        reason: 'a slow file read is not a reason to forget the day');
+    expect(summary!.computedAtMs, now.subtract(const Duration(minutes: 20))
+        .millisecondsSinceEpoch);
     expect(summary.zoneMinutesRest + summary.zoneMinutesSteady +
         summary.zoneMinutesHigh + summary.zoneMinutesPeak, greaterThan(0));
   });
