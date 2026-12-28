@@ -82,6 +82,20 @@ Future<void> _enterHrAndSave(WidgetTester tester, String hr) async {
 }
 
 void main() {
+  testWidgets('rest countdown ticks without rebuilding the list', (tester) async {
+    _tallView(tester);
+    var now = DateTime(2026, 10, 28, 9);
+    await _pumpScreen(tester, store: _memoryStore({}),
+        gateway: FakeLeanGateway(), clock: () => now);
+    await _startTest(tester);
+    final list = tester.widget(find.byType(ListView));
+    expect(find.text('10:00'), findsOneWidget);
+    now = now.add(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('9:59'), findsOneWidget);
+    expect(tester.widget(find.byType(ListView)), same(list));
+  });
+
   group('§8.14 safety screen: order, gating, verbatim strings', () {
     testWidgets('E1, E2, D1, S2, S3 render in the ruled order; S5 '
         'disabled until the R4 confirmation', (tester) async {
@@ -211,6 +225,13 @@ void main() {
       await tester.tap(find.text(leanS7));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
+
+      final standingList = tester.widget(find.byType(ListView));
+      expect(find.text('0:00'), findsOneWidget);
+      now = now.add(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('0:01'), findsOneWidget);
+      expect(tester.widget(find.byType(ListView)), same(standingList));
 
       // Standing minutes 0–10.
       for (var m = 0; m <= 10; m++) {

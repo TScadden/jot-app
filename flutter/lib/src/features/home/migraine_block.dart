@@ -261,17 +261,19 @@ class _ActiveContentState extends State<_ActiveContent> {
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
-    final elapsedMin = _attack.elapsedMinutes(
-        DateTime.now().millisecondsSinceEpoch);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          formatElapsedDuration(elapsedMin),
-          style: TextStyle(
-            fontSize: 28,
-            fontWeight: FontWeight.w700,
-            color: NotelColors.textPrimary,
+        ListenableBuilder(
+          listenable: controller.elapsedTick,
+          builder: (_, _) => Text(
+            formatElapsedDuration(_attack.elapsedMinutes(
+                DateTime.now().millisecondsSinceEpoch)),
+            style: TextStyle(
+              fontSize: 28,
+              fontWeight: FontWeight.w700,
+              color: NotelColors.textPrimary,
+            ),
           ),
         ),
         const SizedBox(height: 2),

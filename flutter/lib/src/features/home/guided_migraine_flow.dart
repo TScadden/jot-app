@@ -43,6 +43,7 @@ class _GuidedMigraineFlowState extends State<GuidedMigraineFlow> {
   final _medications = <String>{};
   final _other = TextEditingController();
   Timer? _tick;
+  final _secondsTick = ValueNotifier<int>(0);
   int _pain = 5;
   int _relief = 5;
   bool _reliefRated = false;
@@ -135,7 +136,7 @@ class _GuidedMigraineFlowState extends State<GuidedMigraineFlow> {
         attack.guidedEndTimestamp == null) {
       _tick ??= Timer.periodic(const Duration(seconds: 1), (_) {
         if (mounted && (ModalRoute.of(context)?.isCurrent ?? true)) {
-          setState(() {});
+          _secondsTick.value++;
         }
       });
     } else {
@@ -148,6 +149,7 @@ class _GuidedMigraineFlowState extends State<GuidedMigraineFlow> {
   void dispose() {
     _controller.removeListener(_changed);
     _tick?.cancel();
+    _secondsTick.dispose();
     _other.dispose();
     super.dispose();
   }
@@ -291,10 +293,13 @@ class _GuidedMigraineFlowState extends State<GuidedMigraineFlow> {
         Text('Migraine in progress', style: title),
         Text('Starting pain: ${attack.guidedInitialPain}/10'),
         const SizedBox(height: 20),
-        Semantics(label: 'Elapsed time', child: Text(
-          _elapsed(attack.startTimestamp, attack.guidedAutoEndAtMs),
-          style: Theme.of(context).textTheme.displaySmall,
-          textAlign: TextAlign.center,
+        Semantics(label: 'Elapsed time', child: ListenableBuilder(
+          listenable: _secondsTick,
+          builder: (context, _) => Text(
+            _elapsed(attack.startTimestamp, attack.guidedAutoEndAtMs),
+            style: Theme.of(context).textTheme.displaySmall,
+            textAlign: TextAlign.center,
+          ),
         )),
         Text(attack.guidedAutoEndAtMs == null ? 'Ends when you tap End attack.' :
             'Auto-ends at 90 minutes.'),
