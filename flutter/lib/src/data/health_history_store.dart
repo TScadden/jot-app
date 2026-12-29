@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:tabs_lab/src/data/encrypted_file_cache.dart';
 import 'package:tabs_lab/src/data/hc_coverage_store.dart';
 import 'package:tabs_lab/src/data/health_data.dart' show HrSpikeEvent;
+import 'package:tabs_lab/src/data/owner_slot.dart';
 
 const dailyScoreMinimumLegs = 2;
 
@@ -43,9 +44,11 @@ int dailyScoreLegCount(num? sleep, num? hrv, num? restingHr) =>
 /// file cache (AES-256-GCM chunks, data key in Keystore-backed
 /// secure storage — see encrypted_file_cache.dart), an in-memory map
 /// warmed lazily, `debugSetStore`/`debugReset` test hooks, and
-/// account binding by normalized owner email — a snapshot owned by a
-/// different account is guarded/dropped exactly as the sibling caches
-/// do it; when no account is known, nothing is dropped.
+/// account binding by normalized owner email. An account change never
+/// deletes history: a snapshot owned by a different account leaves
+/// memory and is parked under that account's own key, and the current
+/// account's parked snapshot comes back (see [OwnerSlot]). When no
+/// account is known, nothing is moved or dropped.
 
 /// One day of biometrics, keyed by [date] ("YYYY-MM-DD",
 /// device-local). Immutable; every field nullable (null = no data,
@@ -932,6 +935,8 @@ class HealthHistoryStore {
   Future<CacheFence?> Function(String key, String value, CacheFence fence)?
       _writeFenced = (key, value, fence) =>
           EncryptedFileCache.instance.writeFenced(key, value, fence);
+  Future<CacheFence?> Function(String key, CacheFence fence)? _deleteFenced =
+      (key, fence) => EncryptedFileCache.instance.deleteFenced(key, fence);
 
   /// One consistent (value, fence) snapshot of the disk blob:
   /// warm and adoption read the payload and its generation from
@@ -980,6 +985,7 @@ class HealthHistoryStore {
         writeFenced,
     Future<({String? value, CacheFence fence})?> Function(String key)?
         snapshotFor,
+    Future<CacheFence?> Function(String key, CacheFence fence)? deleteFenced,
   }) {
     _read = read;
     _write = write;
@@ -990,13 +996,50 @@ class HealthHistoryStore {
     _fenceFor = fenceFor;
     _writeFenced = writeFenced;
     _snapshotFor = snapshotFor;
+    _deleteFenced = deleteFenced;
+    _slot.debugStorageReplaced();
+    _receiptSlot.debugStorageReplaced();
+    _settling = null;
   }
 
+  OwnerSlotIo _slotIo() => (
+        read: _read,
+        write: _write,
+        delete: _delete,
+        snapshotFor: _snapshotFor,
+        writeFenced: _writeFenced,
+        deleteFenced: _deleteFenced,
+      );
+
+  /// The history blob and the capture receipt, kept per account.
+  late final OwnerSlot _slot = OwnerSlot(storageKey, _slotIo);
+  late final OwnerSlot _receiptSlot =
+      OwnerSlot(_captureCompletionKey, _slotIo);
+
+  /// The account change in progress, if any (see [_settle]).
+  Future<void>? _settling;
+
+  /// Whether memory holds an earlier build's blob that recorded no
+  /// owner. The first known account adopts it.
+  bool _unownedIsLegacy = false;
+
+  /// [bindToAccount] changed the account but touched no storage, so the
+  /// slot can still hold the previous account's only copy. Set until a
+  /// claim for the bound account succeeds.
+  bool _claimOwed = false;
+
   @visibleForTesting
-  void debugReset() => _resetMemory();
+  void debugReset() {
+    _slot.debugReset();
+    _receiptSlot.debugReset();
+    _resetMemory();
+  }
 
   void _resetMemory() {
     _ownerGeneration++;
+    _settling = null;
+    _unownedIsLegacy = false;
+    _claimOwed = false;
     _days.clear();
     _scoreMeta.clear();
     _valueObtainedAt.clear();
@@ -1377,66 +1420,193 @@ class HealthHistoryStore {
     return (e == null || e.isEmpty) ? null : e;
   }
 
+  /// Binds the store to [email]. Rows that name no account are kept and
+  /// become [email]'s. Rows held for another account are never relabeled:
+  /// they leave memory at once, and the next read or save parks that
+  /// account's blob and brings [email]'s own history back.
   void bindToAccount(String? email) {
     final normalized = _normalizeEmail(email);
-    if (normalized != null) {
-      if (normalized != _ownerEmail) {
-        _ownerGeneration++;
-      }
-      _ownerEmail = normalized;
-      _requiredOwner = normalized;
+    if (normalized == null) return;
+    // After a failed warm only the requirement names the rows' account.
+    final holder = _ownerEmail ?? _requiredOwner;
+    if (holder != null && holder != normalized) {
+      final wasWarmed = _warmed;
+      _dropForSwitch();
+      // An unwarmed store stays unwarmed: its next warm reads the slot
+      // and decides against the account bound here.
+      _warmed = wasWarmed;
+      _claimOwed = wasWarmed;
+    } else if (normalized != _ownerEmail) {
+      _ownerGeneration++;
     }
+    _ownerEmail = normalized;
+    _requiredOwner = normalized;
+  }
+
+  /// Empties memory for an account change. The fence is kept, unlike at
+  /// sign-out: the previous account's queued saves name their own owner
+  /// and must still land before its blob is parked.
+  void _dropForSwitch() {
+    final fence = _diskFence;
+    _resetMemory();
+    _diskFence = fence;
   }
 
   /// Ownership enforcement — same contract as HomeDataCache /
-  /// HeartDataCache: a store owned by a different account (or
-  /// carrying data with no recorded owner) is wiped as soon as a
-  /// differing current account is known; a matching owner keeps
-  /// everything; no known account → no drop. Never throws.
+  /// HeartDataCache: data owned by a different account leaves
+  /// memory as soon as a differing current account is known, its
+  /// blob is parked on disk for its owner, and the current
+  /// account's own history is loaded. A matching owner keeps
+  /// everything; an earlier build's unowned history is adopted;
+  /// unowned data written by this build is dropped (it may be a
+  /// departed account's late write); no known account → no change.
+  /// Returns true when memory was dropped. Never throws.
   Future<bool> clearIfOwnerMismatch(String? email) async {
     final expected = _normalizeEmail(email);
     if (expected == null) return false;
     // The requirement lands synchronously, before the
     // warm below (and any concurrent warm) can adopt.
+    // VERA-OWNERATOMIC A2 (Dec 10, 2026): it also outlives the
+    // drop below, so no warm deciding during or after it (a
+    // failed delete leaves the foreign blob in the slot) can
+    // adopt that blob unrequired.
     _requiredOwner = expected;
-    await _ensureWarmed();
-    final hasData = _days.isNotEmpty;
-    if (_ownerEmail == expected) return false;
-    if (_ownerEmail == null && !hasData) {
-      _ownerEmail = expected;
+    if (!_warmed) await warmFromDisk();
+    if (_ownerEmail == expected) {
+      final pending = _pendingSettle();
+      if (pending != null) await pending;
       return false;
     }
-    // VERA-OWNERATOMIC A2 (Dec 10, 2026): a claim wipe is not
-    // a logout. The wipe's reset nulls the requirement;
-    // re-assert it right after the wipe's synchronous reset —
-    // before its chained disk delete is awaited — so no warm
-    // deciding during or after the wipe (a failed delete
-    // leaves the foreign blob on disk) can adopt it
-    // unrequired. The fence's [_clearForOwner] keeps the
-    // delete on the store's one disk chain and stamps the
-    // owner it was given.
-    final wipe = _clearForOwner(expected);
-    _requiredOwner = expected;
-    await wipe;
+    final adoptsLegacy = _unownedIsLegacy && _days.isNotEmpty;
+    if (_ownerEmail == null && (_days.isEmpty || adoptsLegacy)) {
+      _ownerEmail = expected;
+      _unownedIsLegacy = false;
+      final settle = adoptsLegacy
+          ? _settle(expected, load: false)
+          : _pendingSettle();
+      if (settle != null) await settle;
+      return false;
+    }
+    _dropForSwitch();
+    _ownerEmail = expected;
+    _warmed = true;
+    await _settle(expected);
     return true;
   }
 
-  /// Wipes memory + disk (logout / account-deletion hook). Never
-  /// throws.
-  Future<void> clear() => _clearForOwner(null);
-
-  Future<void> _clearForOwner(String? owner) async {
-    _resetMemory();
-    _ownerEmail = owner;
-    _requiredOwner = null;
-    _warmed = true; // memory is authoritative-empty until next write
-    await _deleteHistoryFromDisk();
+  /// Makes [owner] the active account on disk and, with [load],
+  /// brings its parked history into memory. Runs on the store's one
+  /// disk chain, so the previous account's submitted writes land
+  /// before its blob is parked. When the previous blob cannot be
+  /// parked, nothing is replaced and [_pendingSettle] retries.
+  /// [known] is the slot's content when the caller just read it.
+  Future<void> _settle(String owner, {SlotRecord? known, bool load = true}) {
+    late final Future<void> run;
+    run = _settleNow(owner, known, load).whenComplete(() {
+      if (identical(_settling, run)) _settling = null;
+    });
+    return _settling = run;
   }
 
-  Future<void> _deleteHistoryFromDisk() async {
+  Future<void> _settleNow(String owner, SlotRecord? known, bool load) async {
+    final generation = _ownerGeneration;
+    // A write still queued makes the caller's read out of date.
+    final current = _diskOpsPending == 0 ? known : null;
+    SlotRecord? claimed;
+    await _chainDisk(() async {
+      claimed = await _slot.claim(owner, known: current);
+      await _receiptSlot.claim(owner);
+    });
+    final record = claimed;
+    bool superseded() =>
+        generation != _ownerGeneration || _ownerEmail != owner;
+    if (record == null || superseded()) return;
+    _claimOwed = false;
+    final fence = record.fence;
+    if (fence != null) {
+      // The fence we passed in, handed back, is no news: a refresh may
+      // have replaced it meanwhile.
+      if (!identical(fence, current?.fence)) _diskFence = fence;
+    } else {
+      await _refreshDiskFence();
+      if (superseded()) return;
+    }
+    if (!load) return;
+    final blob = OwnerSlot.decode(record.value);
+    if (blob != null) _restoreBlob(blob);
+  }
+
+  /// The account change to wait for before reading or saving, or null
+  /// when memory already holds the bound account's history. Callers
+  /// await only a non-null result, so a settled store gains no hop.
+  Future<void>? _pendingSettle() {
+    final running = _settling;
+    if (running != null) return running;
+    final owner = _ownerEmail;
+    if (!_warmed || owner == null) return null;
+    if (_slot.unsettled || _claimOwed) return _settle(owner);
+    if (!_slot.disposable) return null;
+    // Our own fence, not a fresh one: if another engine committed since
+    // this store last read the slot, its commit is not ours to replace.
+    return _settle(owner,
+        known: _snapshotFor == null
+            ? null
+            : (value: null, fence: _diskFence));
+  }
+
+  /// Loads the account's stored blob beneath whatever this session
+  /// already wrote for it while the blob was being brought back.
+  void _restoreBlob(Map<String, dynamic> blob) {
+    final heldDays = Map.of(_days);
+    final heldMeta = Map.of(_scoreMeta);
+    final heldDiagnostics = Map.of(_captureDiagnostics);
+    final heldCaptureMs = _lastCaptureMs;
+    final heldTimes = {
+      for (final e in _valueObtainedAt.entries) e.key: Map.of(e.value),
+    };
+    _loadBlob(blob);
+    if (heldDays.isNotEmpty) {
+      _applyRefreshMerge(heldDays.values);
+      for (final held in heldDays.values) {
+        final row = _days[held.date];
+        if (held.dailyScore == null || row?.dailyScore != null) continue;
+        _days[held.date] = (row ?? held).withScores(
+          dailyScore: held.dailyScore,
+          scoreSleep: held.scoreSleep,
+          scoreHrv: held.scoreHrv,
+          scoreRestingHr: held.scoreRestingHr,
+        );
+        final meta = heldMeta[held.date];
+        if (meta != null) _scoreMeta[held.date] = meta;
+      }
+      // The merge carried no read times; the held values keep theirs.
+      _valueObtainedAt
+        ..clear()
+        ..addAll(heldTimes);
+    }
+    _captureDiagnostics.addAll(heldDiagnostics);
+    if (heldCaptureMs != null && heldCaptureMs > (_lastCaptureMs ?? 0)) {
+      _lastCaptureMs = heldCaptureMs;
+    }
+  }
+
+  /// Wipes memory and the active account's history on disk (logout /
+  /// account-deletion hook). Other accounts' parked history stays.
+  /// Never throws.
+  Future<void> clear() async {
+    final departing = _ownerEmail ?? _requiredOwner;
+    // Without a completed warm, or with a claim still owed, nothing
+    // proves whose blob the slot holds.
+    final verify = !_warmed || _claimOwed;
+    _resetMemory();
+    _requiredOwner = null;
+    _warmed = true; // memory is authoritative-empty until next write
+    // Set before the queued delete, so an account bound meanwhile
+    // still brings its own parked history back.
+    _slot.disposable = true;
     await Future.wait([
-      _chainDisk(() => _delete(_captureCompletionKey)),
-      _chainDisk(() => _delete(storageKey)),
+      _chainDisk(() => _receiptSlot.release(departing)),
+      _chainDisk(() => _slot.release(departing, verify: verify)),
     ]);
     // The wipe moved the disk fence (a delete bumps the cache's
     // generation floor): re-snapshot it, so this isolate's next
@@ -1450,8 +1620,8 @@ class HealthHistoryStore {
 
   /// Cold-start warm from the disk blob. Never throws — a missing or
   /// corrupt blob starts empty. When [currentEmail] is known, a blob
-  /// owned by a different account (or by no recorded account while
-  /// carrying data) is dropped exactly as the sibling caches do it.
+  /// owned by a different account is parked for that account and never
+  /// loaded; one an earlier build wrote without an owner is adopted.
   /// When there is no usable blob to adopt (missing, corrupt, or
   /// empty), the store instead binds to [currentEmail] — the
   /// session-resume path's only binding opportunity (R70 fix D).
@@ -1533,6 +1703,8 @@ class HealthHistoryStore {
     // decision time: a requirement set while this warm was
     // in flight (a restore claim, a bind) governs adoption.
     final expected = _normalizeEmail(currentEmail) ?? _requiredOwner;
+    final SlotRecord known =
+        (value: raw, fence: snapshotFor == null ? null : _diskFence);
     if (raw == null || raw.isEmpty) {
       // R70 fix D — no blob exists to adopt, so there is no
       // foreign-owned data to guard against: bind to the known
@@ -1548,6 +1720,9 @@ class HealthHistoryStore {
       _spikeWalkTimeoutAtMs = null;
       _spikeWalkTimeoutCount = 0;
       _warmed = true;
+      // The account may have history parked under its own key.
+      _slot.disposable = true;
+      if (expected != null) await _settle(expected, known: known);
       return;
     }
     Map<String, dynamic>? map;
@@ -1565,21 +1740,53 @@ class HealthHistoryStore {
       _spikeWalkTimeoutAtMs = null;
       _spikeWalkTimeoutCount = 0;
       _warmed = true;
+      _slot.disposable = true;
+      if (expected != null) await _settle(expected, known: known);
       return;
     }
-    if (expected != null) {
-      final blobOwner = _normalizeEmail(map['ownerEmail']?.toString());
-      final daysRaw = map['days'];
-      final hasData = daysRaw is Map && daysRaw.isNotEmpty;
-      if (blobOwner != expected && (blobOwner != null || hasData)) {
-        _resetMemory();
-        _warmed = true;
-        _ownerEmail = expected;
-        await _deleteHistoryFromDisk();
-        return;
-      }
-      if (blobOwner == null && !hasData) _ownerEmail = expected;
+    final blobOwner = _normalizeEmail(map['ownerEmail']?.toString());
+    final daysRaw = map['days'];
+    final hasData = daysRaw is Map && daysRaw.isNotEmpty;
+    final unverified = map[unverifiedOwnerField] == true;
+    if (expected != null &&
+        blobOwner != expected &&
+        (blobOwner != null || (hasData && unverified))) {
+      _resetMemory();
+      _warmed = true;
+      _ownerEmail = expected;
+      await _settle(expected, known: known);
+      return;
     }
+    _loadBlob(map);
+    // R70 fix D — reaching here with a known session account means
+    // nothing foreign was loaded (that blob was parked or dropped
+    // above, before this point), so the store must end bound to that
+    // account. This also covers a malformed blob (nothing loaded) and
+    // a blob whose ownerEmail is an empty/blank string.
+    if (expected != null) _ownerEmail = expected;
+    // H1-04 part A — record whether this warm adopted populated
+    // data with no verified owner (no session account known at
+    // warm time and the blob itself recorded none), so an
+    // owner-unverified caller can refuse to write over it (see
+    // [warmLoadedUnownedData]).
+    _warmLoadedUnownedData = _days.isNotEmpty && _ownerEmail == null;
+    _warmed = true;
+    if (blobOwner != null) return;
+    if (!hasData) {
+      if (!unverified) return;
+      _slot.disposable = true;
+      if (expected != null) await _settle(expected, known: known);
+    } else if (expected == null) {
+      _unownedIsLegacy = !unverified;
+    } else {
+      // Record the adoption on disk now, so no later account can
+      // adopt the same history.
+      await _settle(expected, known: known, load: false);
+    }
+  }
+
+  /// Reads a stored blob's fields into memory.
+  void _loadBlob(Map<String, dynamic> map) {
     try {
       final daysRaw = map['days'];
       if (daysRaw is Map) {
@@ -1651,22 +1858,6 @@ class HealthHistoryStore {
       // Malformed blob: start empty.
       _days.clear();
     }
-    // R70 fix D — reaching here with a known session account means
-    // no foreign-owned data was loaded (a mismatched / unowned-
-    // with-data blob was dropped above, before this point), so the
-    // store must end bound to that account. This also covers the
-    // malformed-blob catch above (days cleared, nothing loaded)
-    // and a blob whose ownerEmail is an empty/blank string, whose
-    // normalized owner would otherwise overwrite the empty-blob
-    // stamp above with null.
-    if (expected != null) _ownerEmail = expected;
-    // H1-04 part A — record whether this warm adopted populated
-    // data with no verified owner (no session account known at
-    // warm time and the blob itself recorded none), so an
-    // owner-unverified caller can refuse to write over it (see
-    // [warmLoadedUnownedData]).
-    _warmLoadedUnownedData = _days.isNotEmpty && _ownerEmail == null;
-    _warmed = true;
   }
 
   /// PACKAGE RESUME (Dec 9, 2026) — adopts the disk blob when
@@ -2019,6 +2210,8 @@ class HealthHistoryStore {
 
   Future<void> _ensureWarmed() async {
     if (!_warmed) await warmFromDisk();
+    final pending = _pendingSettle();
+    if (pending != null) await pending;
   }
 
   /// Persists the current memory state. Never throws.
@@ -2035,6 +2228,14 @@ class HealthHistoryStore {
 
   Future<bool> _persistSnapshot() async {
     if (!_warmed) return false;
+    final pending = _pendingSettle();
+    if (pending != null) {
+      final generation = _ownerGeneration;
+      await pending;
+      if (generation != _ownerGeneration || !_warmed) return false;
+    }
+    // The slot may still hold another account's only copy.
+    if (_slot.unsettled || _claimOwed) return false;
     try {
       // Capture exactly the submission-time rows and scalar metadata.
       // Large JSON assembly happens on a worker inside the same ordered
@@ -2042,6 +2243,8 @@ class HealthHistoryStore {
       final snapshot = (
         metadata: <String, Object?>{
           'ownerEmail': _ownerEmail,
+          if (_ownerEmail == null && !_unownedIsLegacy)
+            unverifiedOwnerField: true,
           'lastCaptureMs': _lastCaptureMs,
           'sleepTotalsRuleVersion': _sleepTotalsRuleVersion,
           'hrvBackfillComplete': _hrvBackfillComplete,
@@ -2164,7 +2367,7 @@ class HealthHistoryStore {
     if (_captureRowsDigest(held) == digest) return held.values.toList();
 
     final raw = await _read(storageKey).timeout(const Duration(seconds: 2));
-    if (raw == null || !stampIsCurrent(owner)) return null;
+    if (raw == null || raw.isEmpty || !stampIsCurrent(owner)) return null;
     final decoded = jsonDecode(raw);
     if (decoded is! Map || decoded['ownerEmail'] != owner.email) return null;
     final days = decoded['days'];
@@ -2838,7 +3041,9 @@ class HealthHistoryStore {
       DailyBiometrics Function(DailyBiometrics row,
               DailyBiometrics? current)?
           guardRow}) async {
-    await _ensureWarmed();
+    // Fresh rows land in memory at once, even while the account's
+    // stored history is still coming back; [persist] waits for it.
+    if (!_warmed) await warmFromDisk();
     // Session fence: a write pinned to a dead session is
     // dropped whole — no mutation, no persist.
     if (stamp != null && !stampIsCurrent(stamp)) {

@@ -342,9 +342,22 @@ class EncryptedFileCache {
   /// actually gone afterwards.
   Future<bool> deleteChecked(String key) async {
     try {
-      return await _serialize(key, () => _deleteInternal(key));
+      return await _serialize(key, () => _deleteInternal(key)) != null;
     } catch (_) {
       return false;
+    }
+  }
+
+  /// Deletes the record only if it still carries [fence], checked
+  /// under the same lock as the delete, so a commit that landed
+  /// since is never destroyed. Returns the deleted record's fence
+  /// (see [CacheFence]), or null when the delete was refused or
+  /// failed.
+  Future<CacheFence?> deleteFenced(String key, CacheFence fence) async {
+    try {
+      return await _serialize(key, () => _deleteInternal(key, fence: fence));
+    } catch (_) {
+      return null;
     }
   }
 
@@ -1426,17 +1439,21 @@ class EncryptedFileCache {
     );
   }
 
-  Future<bool> _deleteInternal(String key) async {
+  /// Returns the fence the delete left behind, or null when it was
+  /// refused ([fence] no longer matches) or failed.
+  Future<CacheFence?> _deleteInternal(String key, {CacheFence? fence}) async {
     final mem = _inMemoryDisk;
     if (mem != null) {
+      final current = mem.fences[key] ?? const CacheFence.absent();
+      if (fence != null && fence != current) return null;
       mem.records.remove(key);
-      final gen = (mem.fences[key]?.generation ?? 0) + 1;
-      mem.fences[key] = CacheFence(gen, null);
+      final deleted = CacheFence(current.generation + 1, null);
+      mem.fences[key] = deleted;
       mem.legacyConsumed.add(key);
       try {
         await _legacyDelete(key);
       } catch (_) {}
-      return true;
+      return deleted;
     }
     final dir = await _directory();
     // The legacy value is never READ here: a logout must not pay
@@ -1448,13 +1465,21 @@ class EncryptedFileCache {
       // zero. An indeterminate floor fails the delete with the
       // record intact.
       final floorStrict = await _readGenFloorStrict(dir, key);
-      if (floorStrict == null) return false;
+      if (floorStrict == null) return null;
       var floor = floorStrict;
-      if (existed) {
-        final header = await _readHeaderOf(file, maxValueBytesLimit);
-        if (header != null && header.generation > floor) {
-          floor = header.generation;
-        }
+      final header =
+          existed ? await _readHeaderOf(file, maxValueBytesLimit) : null;
+      if (fence != null) {
+        // The same current truth _commitRecordLocked checks.
+        final current = (header != null && header.generation >= floorStrict)
+            ? CacheFence(header.generation, header.sha256)
+            : floorStrict > 0
+                ? CacheFence(floorStrict, null)
+                : const CacheFence.absent();
+        if (fence != current) return null;
+      }
+      if (header != null && header.generation > floor) {
+        floor = header.generation;
       }
       // The tombstone lands FIRST — migration marker, then
       // generation floor, each atomic and read back — and it
@@ -1471,7 +1496,7 @@ class EncryptedFileCache {
       final tombstone = floor + 1;
       if (!await _ensureMarkerChecked(dir, key, tombstone) ||
           !await _writeGenFloorChecked(dir, key, tombstone)) {
-        return false;
+        return null;
       }
       var gone = true;
       if (existed) {
@@ -1491,7 +1516,7 @@ class EncryptedFileCache {
       try {
         await _legacyDelete(key);
       } catch (_) {}
-      return gone;
+      return gone ? CacheFence(tombstone, null) : null;
     });
   }
 
