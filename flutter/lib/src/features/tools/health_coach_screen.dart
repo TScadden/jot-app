@@ -1853,6 +1853,7 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
   CoachChatScreen _chat({CoachSessionSummary? session, bool direct = false}) =>
       CoachChatScreen(
           banditDesign: true,
+          premiumActive: _unlocked == true,
           onHistory: direct ? _openChats : null,
           backend: _backend,
           notificationService: widget.notificationService,
@@ -2620,6 +2621,7 @@ class CoachChatScreen extends StatefulWidget {
   final List<Map<String, dynamic>> pullCategories;
 
   final bool banditDesign;
+  final bool premiumActive;
   final VoidCallback? onHistory;
 
   const CoachChatScreen({
@@ -2639,6 +2641,7 @@ class CoachChatScreen extends StatefulWidget {
     this.calendarEmail = '',
     this.sessionId,
     this.banditDesign = false,
+    this.premiumActive = false,
     this.onHistory,
     this.sessionTitle = 'New Chat',
     this.sessionCreatedAt = 0,
@@ -2693,7 +2696,8 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
   final _chatMetadata = CoachChatMetadataStore.instance;
   late final int _chatMetadataGeneration = _chatMetadata.generation;
   bool get _pilot => widget.banditDesign &&
-      const bool.fromEnvironment('TABS_COACH_MCP_INTERNAL');
+      (widget.premiumActive ||
+          const bool.fromEnvironment('TABS_COACH_MCP_INTERNAL'));
   bool _actionBusy = false;
   Future<({String owner, int generation})?>? _presentedActionSession;
   final _preferenceOutcomes = <String, String>{};
