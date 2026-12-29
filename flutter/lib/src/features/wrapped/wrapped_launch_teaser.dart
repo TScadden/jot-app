@@ -212,7 +212,7 @@ class _WrappedArtworkState extends State<_WrappedArtwork>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (MediaQuery.disableAnimationsOf(context) || !TickerMode.of(context)) {
+    if (MediaQuery.disableAnimationsOf(context) || !TickerMode.valuesOf(context).enabled) {
       _loop.stop();
       _loop.value = 0;
     } else if (!_loop.isAnimating) {
