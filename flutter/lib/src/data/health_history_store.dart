@@ -825,10 +825,14 @@ class HealthHistoryMergeResult {
   /// Dates touched by the merge (added + updated).
   final int daysTouched;
 
+  /// False when a fill could not be saved. A no-op fill succeeds.
+  final bool saved;
+
   const HealthHistoryMergeResult({
     required this.daysAdded,
     required this.cellsFilled,
     required this.daysTouched,
+    this.saved = true,
   });
 
   static const empty =
@@ -1043,6 +1047,16 @@ class HealthHistoryStore {
     _settling = null;
     _unownedIsLegacy = false;
     _claimOwed = false;
+    _clearSnapshot();
+  }
+
+  // Invalidate queued payloads built from the previous memory image.
+  int _snapshotEpoch = 0;
+  final _pendingReadings = <({DailyBiometrics row, int? obtainedAtMs})>[];
+
+  void _clearSnapshot() {
+    _snapshotEpoch++;
+    _pendingReadings.clear();
     _days.clear();
     _scoreMeta.clear();
     _valueObtainedAt.clear();
@@ -2229,6 +2243,66 @@ class HealthHistoryStore {
     await _persistSnapshot();
   }
 
+  // Run inside the disk queue, before another payload can use the new
+  // fence. Unlike resume adoption this replaces every row and scalar.
+  Future<void> _reloadAfterFailure(HealthHistoryStoreStamp owner,
+      {required bool refused}) async {
+    String? raw;
+    CacheFence fence = const CacheFence.absent();
+    Map<String, dynamic>? blob;
+    var readable = false;
+    try {
+      final snapshotFor = _snapshotFor;
+      if (snapshotFor != null) {
+        final snapshot = await snapshotFor(storageKey);
+        if (snapshot == null) throw StateError('History unavailable');
+        raw = snapshot.value;
+        fence = snapshot.fence;
+      } else {
+        raw = await _read(storageKey);
+        fence = await _fenceFor?.call(storageKey) ?? fence;
+      }
+      if (raw != null && raw.isNotEmpty) {
+        blob = jsonDecode(raw) as Map<String, dynamic>;
+      }
+      readable = true;
+    } catch (_) {
+      // Leave writes gated until a successful warm.
+    }
+    if (!stampIsCurrent(owner)) return;
+    final pending = _pendingReadings.toList();
+    _clearSnapshot();
+    _ownerEmail = owner.email;
+    if (!readable) return;
+    _warmed = true;
+    if (blob != null) {
+      // A conflict must never delete another account's blob or adopt
+      // its fence. Only a normal session warm can resolve that mismatch.
+      if (_normalizeEmail(blob['ownerEmail']?.toString()) != owner.email ||
+          blob['days'] is! Map) {
+        return;
+      }
+      _loadBlob(blob);
+      // The merged _loadBlob keeps main's one-argument shape; the
+      // owner stamp and unowned-data record that task #67's two-arg
+      // version applied at its tail happen here instead. The guard
+      // above already verified the blob's owner is this owner.
+      if (owner.email != null) _ownerEmail = owner.email;
+      _warmLoadedUnownedData = _days.isNotEmpty && _ownerEmail == null;
+    } else if (refused || !fence.isAbsent) {
+      // Another engine wiped history. Never replay pre-wipe readings.
+      _diskFence = fence;
+      return;
+    }
+    _diskFence = fence;
+    // Replay only sanitized refresh inputs, never whole speculative
+    // days (which could bring back refused scores or gap fills).
+    for (final reading in pending) {
+      _applyRefreshMerge([reading.row],
+          obtainedAtMs: reading.obtainedAtMs, trackUnchanged: true);
+    }
+  }
+
   Future<bool> _persistSnapshot() async {
     if (!_warmed) return false;
     final pending = _pendingSettle();
@@ -2239,6 +2313,9 @@ class HealthHistoryStore {
     }
     // The slot may still hold another account's only copy.
     if (_slot.unsettled || _claimOwed) return false;
+    final owner = ownerStamp;
+    final epoch = _snapshotEpoch;
+    final submitted = _pendingReadings.toSet();
     try {
       // Capture exactly the submission-time rows and scalar metadata.
       // Large JSON assembly happens on a worker inside the same ordered
@@ -2278,28 +2355,36 @@ class HealthHistoryStore {
       );
       var written = false;
       await _chainDisk(() async {
-        final payload = snapshot.days.length < 90
-            ? _encodeHistorySnapshot(snapshot)
-            : await compute(_encodeHistorySnapshot, snapshot,
-                debugLabel: 'encode-health-history');
-        final wf = _writeFenced;
-        if (wf != null) {
-          final committed = await wf(storageKey, payload, _diskFence);
-          if (committed == null) {
-            // Fenced out: the disk blob moved under this isolate
-            // (another engine committed, or a wipe deleted it)
-            // since our last read. Adopt the disk truth and drop
-            // this stale snapshot — overwriting would destroy the
-            // newer commit or resurrect the wipe. `written` stays
-            // false, so the caller knows the persist did not land.
-            await refreshFromDiskIfChanged();
-            return;
+        if (epoch != _snapshotEpoch || !stampIsCurrent(owner)) return;
+        var refused = false;
+        try {
+          final payload = snapshot.days.length < 90
+              ? _encodeHistorySnapshot(snapshot)
+              : await compute(_encodeHistorySnapshot, snapshot,
+                  debugLabel: 'encode-health-history');
+          if (!stampIsCurrent(owner)) return;
+          final wf = _writeFenced;
+          if (wf != null) {
+            final committed = await wf(storageKey, payload, _diskFence);
+            if (committed == null) {
+              refused = true;
+              return;
+            }
+            if (!stampIsCurrent(owner)) return;
+            _diskFence = committed;
+          } else {
+            await _slot.writeActive(payload);
           }
-          _diskFence = committed;
-        } else {
-          await _slot.writeActive(payload);
+          written = stampIsCurrent(owner);
+          if (written) {
+            _pendingReadings.removeWhere(
+                (reading) => submitted.contains(reading));
+          }
+        } finally {
+          if (!written && stampIsCurrent(owner)) {
+            await _reloadAfterFailure(owner, refused: refused);
+          }
         }
-        written = true;
       });
       return written;
     } catch (_) {
@@ -3068,7 +3153,7 @@ class HealthHistoryStore {
     await _ensureWarmed();
     if (!_warmed || !stampIsCurrent(stamp)) return false;
     if (rows.isEmpty) return true;
-    _applyRefreshMerge(rows, obtainedAtMs: obtainedAtMs);
+    _applyRefreshMerge(rows, obtainedAtMs: obtainedAtMs, trackUnchanged: true);
     // Even identical rows can still be awaiting a write, or have
     // survived a failed write in memory. Submit and await this snapshot.
     return await _persistSnapshot() && stampIsCurrent(stamp);
@@ -3105,9 +3190,13 @@ class HealthHistoryStore {
   HealthHistoryMergeResult _applyRefreshMerge(
       Iterable<DailyBiometrics> rows,
       {int? obtainedAtMs,
+      bool trackUnchanged = false,
       DailyBiometrics Function(DailyBiometrics row,
               DailyBiometrics? current)?
           guardRow}) {
+    // Keep the complete input of a submitted batch. A reading equal
+    // to our cache may differ from the concurrent writer's value.
+    final readings = <DailyBiometrics>[];
     var daysAdded = 0;
     var cellsFilled = 0;
     var daysTouched = 0;
@@ -3122,6 +3211,7 @@ class HealthHistoryStore {
         incoming = guardRow(incoming, _days[incoming.date]);
       }
       if (!incoming.hasAnyValue) continue;
+      readings.add(incoming);
       final existing = _days[incoming.date];
       // Value write-times (RESUME round 4): a timed merge
       // stamps every type the LANDED row carries (after the
@@ -3174,6 +3264,11 @@ class HealthHistoryStore {
         daysTouched++;
       }
     }
+    if (daysTouched > 0 || trackUnchanged || _diskOpsPending > 0) {
+      for (final row in readings) {
+        _pendingReadings.add((row: row, obtainedAtMs: obtainedAtMs));
+      }
+    }
     return HealthHistoryMergeResult(
         daysAdded: daysAdded,
         cellsFilled: cellsFilled,
@@ -3185,7 +3280,11 @@ class HealthHistoryStore {
   /// to incoming rows first (a CSV "0" never fills anything).
   Future<HealthHistoryMergeResult> mergeFillGaps(
       Iterable<DailyBiometrics> rows) async {
+    final generation = _ownerGeneration;
     await _ensureWarmed();
+    const failed = HealthHistoryMergeResult(
+        daysAdded: 0, cellsFilled: 0, daysTouched: 0, saved: false);
+    if (!_warmed || generation != _ownerGeneration) return failed;
     var daysAdded = 0;
     var cellsFilled = 0;
     var daysTouched = 0;
@@ -3241,7 +3340,11 @@ class HealthHistoryStore {
         daysTouched++;
       }
     }
-    if (daysTouched > 0) await persist();
+    // A concurrent fill can make this look like a no-op before its
+    // write has settled. Do not certify speculative values as saved.
+    if (daysTouched > 0 || _diskOpsPending > 0 || _pendingReadings.isNotEmpty) {
+      if (!await _persistSnapshot()) return failed;
+    }
     return HealthHistoryMergeResult(
         daysAdded: daysAdded,
         cellsFilled: cellsFilled,
@@ -3254,6 +3357,7 @@ class HealthHistoryStore {
   /// the engine can replace a legacy score or complete a two-leg score.
   /// The guard runs against the current row, including concurrent writes.
   /// The explicit refresh uses [replaceScore] instead.
+  /// Returns true only after a successful commit.
   Future<bool> persistScore(
     String date, {
     required int dailyScore,
@@ -3268,7 +3372,9 @@ class HealthHistoryStore {
     bool scoreProvisional = false,
     bool allowScoreUpgrade = false,
   }) async {
+    final generation = _ownerGeneration;
     await _ensureWarmed();
+    if (!_warmed || generation != _ownerGeneration) return false;
     final existing = _days[date];
     if (existing == null) return false;
     if (allowScoreUpgrade) {
@@ -3301,16 +3407,15 @@ class HealthHistoryStore {
         provisional: scoreProvisional,
       );
     }
-    await persist();
-    return true;
+    return _persistSnapshot();
   }
 
   /// ⚠ USER-INITIATED REFRESH ONLY — the one score overwrite path.
   ///
   /// Replaces the four score fields on the stored day [date] with
   /// the values given (nulls included, exactly as [persistScore]
-  /// writes them) and persists. Returns false — writing nothing —
-  /// when the day is not in the store.
+  /// writes them) and persists. Returns false if the day is absent
+  /// or the replacement could not be committed.
   ///
   /// Founder direction (Oct 20, 2026): scores stay write-once for
   /// every automatic behavior, but the founder can tap Refresh on
@@ -3335,7 +3440,9 @@ class HealthHistoryStore {
     int? scorePullAtMs,
     bool scoreProvisional = false,
   }) async {
+    final generation = _ownerGeneration;
     await _ensureWarmed();
+    if (!_warmed || generation != _ownerGeneration) return false;
     final existing = _days[date];
     if (existing == null) return false;
     _days[date] = existing.withScores(
@@ -3382,8 +3489,7 @@ class HealthHistoryStore {
         provisional: scoreProvisional,
       );
     }
-    await persist();
-    return true;
+    return _persistSnapshot();
   }
 
   /// Scoped HRV clear (Daily Score morning fix, Dec 10, 2026):

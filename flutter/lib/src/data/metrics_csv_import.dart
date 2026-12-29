@@ -255,6 +255,9 @@ Future<MetricsImportOutcome> importMetricsCsv({
   final success = parsed as MetricsCsvParseSuccess;
   final target = store ?? HealthHistoryStore.instance;
   final merged = await target.mergeFillGaps(success.rows);
+  if (!merged.saved) {
+    return MetricsImportError('Could not save imported readings. Please retry.');
+  }
   return MetricsImportOk(MetricsImportReport(
     rowsRead: success.rowsRead,
     daysAdded: merged.daysAdded,
