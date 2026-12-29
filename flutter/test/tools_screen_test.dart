@@ -478,6 +478,7 @@ void main() {
 
     testWidgets('Tools Wrapped checks readiness only when tapped',
         (tester) async {
+      FlutterSecureStorage.setMockInitialValues(const {});
       final wrapped = _FixtureWrapped(null);
       await _pumpTools(tester, _memoryStore(), wrapped: wrapped);
       expect(wrapped.reads, 0);

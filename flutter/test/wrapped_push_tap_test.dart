@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
@@ -11,9 +12,16 @@ import 'package:tabs_lab/src/features/wrapped/wrapped_entry_screen.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_models.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_presenter.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_service.dart';
+import 'package:tabs_lab/src/features/wrapped/wrapped_video_store.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_viewer.dart';
 
 import 'test_helpers.dart';
+
+// Keep the signed-in no-payload path independent of path_provider and real I/O.
+class _EmptyVideoStore extends WrappedVideoStore {
+  @override
+  Future<File?> localFile({required int year, String? owner}) async => null;
+}
 
 /// Tabs Wrapped — wrapped_ready push-tap path (NYE prep). Simulates
 /// the FCM tap of the server's wrapped_ready message (jot-server
@@ -157,6 +165,7 @@ void main() {
           wrappedService:
               entryService ?? _FakeWrappedService(payload, viewedStore),
           sessionStore: session,
+          videoStore: _EmptyVideoStore(),
           reducedMotion: true,
         );
         if (route != null) navKey.currentState!.push(route);
