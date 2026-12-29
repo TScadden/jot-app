@@ -170,7 +170,14 @@ void main() {
   );
 
   Future<void> pumpSeeded(WidgetTester tester, TodayPlanData plan,
-      {Brightness brightness = Brightness.dark, Key? boundaryKey}) async {
+      {Brightness brightness = Brightness.dark,
+      Key? boundaryKey,
+      String? checkInScoredLine,
+      Widget? headerTrailing,
+      double headerTrailingReserve = 0,
+      double headerTrailingTop = 1,
+      double? minHeight,
+      double? cardWidth}) async {
     NotelColors.setBrightness(brightness);
     final planStore = TodayPlanStore.testInstance();
     final planMem = _MemStore();
@@ -189,6 +196,44 @@ void main() {
     final session = FakeSessionStore()
       ..token = 'tok'
       ..email = 'a@x.com';
+    Widget card = TodaySummaryCard(
+      // The pull fails honestly, so the card stands on its
+      // cache seed — the production offline path.
+      backend: TabsBackend(
+        // Every call fails; habit writes fail only after 30s,
+        // so a test can see the optimistic state first.
+        client: MockClient((request) async {
+          if (request.url.path.contains('habit')) {
+            await Future<void>.delayed(const Duration(seconds: 30));
+          }
+          return http.Response('boom', 500);
+        }),
+        sessionStore: session,
+      ),
+      healthConnectService: _NoHc(),
+      planStore: planStore,
+      summaryCache: cache,
+      sessionStore: session,
+      margin: cardWidth != null
+          ? EdgeInsets.zero
+          : const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      checkInScoredLine: checkInScoredLine,
+      headerTrailing: headerTrailing,
+      headerTrailingReserve: headerTrailingReserve,
+      headerTrailingTop: headerTrailingTop,
+    );
+    if (minHeight != null || cardWidth != null) {
+      card = Align(
+        alignment: Alignment.topLeft,
+        child: SizedBox(
+          width: cardWidth,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: minHeight ?? 0),
+            child: card,
+          ),
+        ),
+      );
+    }
     await tester.pumpWidget(
       RepaintBoundary(
         key: boundaryKey,
@@ -200,25 +245,7 @@ void main() {
           home: Scaffold(
             body: MediaQuery(
               data: const MediaQueryData(disableAnimations: true),
-              child: TodaySummaryCard(
-                // The pull fails honestly, so the card stands on its
-                // cache seed — the production offline path.
-                backend: TabsBackend(
-                  // Every call fails; habit writes fail only after 30s,
-                  // so a test can see the optimistic state first.
-                  client: MockClient((request) async {
-                    if (request.url.path.contains('habit')) {
-                      await Future<void>.delayed(const Duration(seconds: 30));
-                    }
-                    return http.Response('boom', 500);
-                  }),
-                  sessionStore: session,
-                ),
-                healthConnectService: _NoHc(),
-                planStore: planStore,
-                summaryCache: cache,
-                sessionStore: session,
-              ),
+              child: card,
             ),
           ),
         ),
@@ -269,6 +296,119 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text("Today's Plan"), findsNothing);
     expect(find.text('2 items remaining'), findsOneWidget);
+  });
+
+  testWidgets(
+      'tapping the middle of the card body (not an inner control) opens '
+      'Daily Summary while keeping the corner control working', (tester) async {
+    var innerControlTaps = 0;
+    await pumpSeeded(
+      tester,
+      seededPlan,
+      // Match Home's narrow two-column layout with the scored line,
+      // progress bar, and corner control.
+      cardWidth: 200,
+      minHeight: 142,
+      checkInScoredLine: 'Morning Score: 3 · Average',
+      headerTrailingReserve: 44,
+      headerTrailingTop: 44,
+      headerTrailing: InkWell(
+        key: const ValueKey('test_inner_corner_control'),
+        onTap: () => innerControlTaps++,
+        customBorder: const CircleBorder(),
+        child: const SizedBox(
+          width: 48,
+          height: 48,
+          child: Center(child: Icon(Icons.circle_outlined)),
+        ),
+      ),
+    );
+
+    final cardRect = tester.getRect(find.byType(TodaySummaryCard));
+    final tapTargetRect =
+        tester.getRect(find.byKey(const ValueKey('todaySummaryCardTapTarget')));
+    expect(tapTargetRect.width, closeTo(cardRect.width - 2, 0.5));
+    expect(tapTargetRect.height, closeTo(cardRect.height - 2, 0.5));
+
+    final innerControlRect =
+        tester.getRect(find.byKey(const ValueKey('test_inner_corner_control')));
+    expect(innerControlRect.contains(cardRect.center), isFalse,
+        reason: 'card center must be in the card body, not the inner control');
+
+    // Tap the exact middle of the card body.
+    await tester.tapAt(cardRect.center);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump();
+
+    expect(innerControlTaps, 0);
+    expect(find.text("Today's Plan"), findsOneWidget);
+    expect(find.text('2 things left'), findsOneWidget);
+    expect(find.text('Meds 1/1'), findsOneWidget);
+    expect(find.text('Habits 1/3'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
+    expect(find.text("Today's Plan"), findsNothing);
+
+    // Tapping the Average row, the progress bar, and the items-remaining
+    // subtitle also open Daily Summary.
+    for (final target in [
+      find.text('2 items remaining'),
+      find.text('Morning Score: 3 · Average'),
+      find.byKey(const ValueKey('todaySummaryProgressBar')),
+    ]) {
+      await tester.tap(target);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump();
+      expect(find.text("Today's Plan"), findsOneWidget);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text("Today's Plan"), findsNothing);
+    }
+
+    // Inner corner control keeps its own tap behavior and does not open
+    // Daily Summary.
+    await tester.tap(find.byKey(const ValueKey('test_inner_corner_control')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump();
+    expect(innerControlTaps, 1);
+    expect(find.text("Today's Plan"), findsNothing);
+  });
+
+  testWidgets(
+      'tapping the lower body of a minHeight-stretched card opens Daily Summary',
+      (tester) async {
+    const emptyPlan = TodayPlanData(
+      items: [],
+      resolvedItems: [],
+      plannedCount: 0,
+      remainingCount: 0,
+      overdueCount: 0,
+      summaryText: 'No plans recorded today',
+    );
+    await pumpSeeded(
+      tester,
+      emptyPlan,
+      cardWidth: 200,
+      minHeight: 142,
+      headerTrailingReserve: 44,
+      headerTrailingTop: 44,
+    );
+
+    final cardRect = tester.getRect(find.byType(TodaySummaryCard));
+    expect(cardRect.height, greaterThanOrEqualTo(142));
+
+    // Tap near the bottom of the stretched card surface (well below the header).
+    await tester.tapAt(Offset(cardRect.center.dx, cardRect.bottom - 16));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump();
+
+    expect(find.text("Today's Plan"), findsOneWidget);
+    expect(find.text('Nothing planned'), findsOneWidget);
   });
 
   testWidgets('a check-off moves the item into the done count at once',
