@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:tabs_lab/src/data/encrypted_file_cache.dart';
 import 'package:tabs_lab/src/data/health_repository.dart';
+import 'package:tabs_lab/src/data/owner_slot.dart';
 import 'package:tabs_lab/src/data/weekly_snapshot.dart';
 import 'package:tabs_lab/src/data/widget_sync.dart';
 import 'package:tabs_lab/src/features/settings/settings_profile.dart';
@@ -57,12 +58,14 @@ typedef HomeRingReading = ({int? value, bool canonical});
 /// Account binding (Round 19c fix, Vera BLOCKING 1 — parity with
 /// [QuickLogCache]): the snapshot is owned by exactly one account.
 /// The owner's session email is stored in the disk blob
-/// (`ownerEmail`) and in memory; [warmFromDisk] and the login-success
-/// hook ([clearIfOwnerMismatch], called from `main.dart`) drop the
-/// whole snapshot — memory AND disk — whenever the cached owner
-/// differs from the current session account. A blob with no owner
-/// (written before this binding existed) is dropped the same way as
-/// soon as a current account is known.
+/// (`ownerEmail`) and in memory; whenever the cached owner differs
+/// from the current session account, [warmFromDisk] and the
+/// login-success hook ([clearIfOwnerMismatch], called from
+/// `main.dart`) drop the snapshot from memory, park its blob on disk
+/// for its owner and bring back the current account's (see
+/// [OwnerSlot]). A blob an earlier build wrote without an owner is
+/// adopted by the first known account; one this build wrote without
+/// an owner is dropped as soon as a current account is known.
 class HomeDataCache {
   /// Disk key for the JSON blob.
   static const String storageKey = 'home_data_cache_v1';
@@ -97,6 +100,8 @@ class HomeDataCache {
   Future<CacheFence?> Function(String key, String value, CacheFence fence)?
       _writeFenced = (key, value, fence) =>
           EncryptedFileCache.instance.writeFenced(key, value, fence);
+  Future<CacheFence?> Function(String key, CacheFence fence)? _deleteFenced =
+      (key, fence) => EncryptedFileCache.instance.deleteFenced(key, fence);
   CacheFence _diskFence = const CacheFence.absent();
 
   /// Re-snapshots the disk fence after THIS cache's own delete,
@@ -112,7 +117,8 @@ class HomeDataCache {
     if (s == null) return;
     try {
       final snap = await s(storageKey);
-      if (snap != null && snap.value == null) _diskFence = snap.fence;
+      // An empty record is a deleted one (see OwnerSlot.release).
+      if (snap != null && (snap.value ?? '').isEmpty) _diskFence = snap.fence;
     } catch (_) {}
   }
 
@@ -125,19 +131,98 @@ class HomeDataCache {
         snapshotFor,
     Future<CacheFence?> Function(String key, String value, CacheFence fence)?
         writeFenced,
+    Future<CacheFence?> Function(String key, CacheFence fence)? deleteFenced,
   }) {
     _read = read;
     _write = write;
     if (delete != null) _delete = delete;
     _snapshotFor = snapshotFor;
     _writeFenced = writeFenced;
+    _deleteFenced = deleteFenced;
+    _slot.debugStorageReplaced();
+    _settling = null;
+  }
+
+  late final OwnerSlot _slot = OwnerSlot(
+    storageKey,
+    () => (
+      read: _read,
+      write: _write,
+      delete: _delete,
+      snapshotFor: _snapshotFor,
+      writeFenced: _writeFenced,
+      deleteFenced: _deleteFenced,
+    ),
+  );
+
+  Future<void>? _settling;
+
+  /// Whether memory holds an earlier build's blob that recorded no
+  /// owner. The first known account adopts it.
+  bool _unownedIsLegacy = false;
+
+  /// Parks any other account's blob, makes [owner] the active account
+  /// on disk and, with [load], fills the sections memory does not hold
+  /// from [owner]'s own blob. [known] is the slot's content when the
+  /// caller just read it.
+  Future<void> _settle(String owner,
+      {SlotRecord? known, bool load = true, DateTime? at}) {
+    late final Future<void> run;
+    run = _settleNow(owner, known, load, at).whenComplete(() {
+      if (identical(_settling, run)) _settling = null;
+    });
+    return _settling = run;
+  }
+
+  Future<void> _settleNow(
+      String owner, SlotRecord? known, bool load, DateTime? at) async {
+    final generation = _ringGeneration;
+    final record = await _slot.claim(owner, known: known);
+    if (record == null ||
+        generation != _ringGeneration ||
+        _ownerEmail != owner) {
+      return;
+    }
+    final fence = record.fence;
+    // The fence we passed in, handed back, is no news: a refresh may
+    // have replaced it meanwhile.
+    if (fence != null && !identical(fence, known?.fence)) _diskFence = fence;
+    final map = load ? OwnerSlot.decode(record.value) : null;
+    if (map == null) return;
+    try {
+      _applyDiskMap(map, at ?? DateTime.now());
+    } catch (_) {
+      // Malformed blob (wrong types): start empty.
+    }
+  }
+
+  /// The account change to wait for before saving, or null when the
+  /// slot already belongs to the bound account.
+  Future<void>? _pendingSettle() {
+    final running = _settling;
+    if (running != null) return running;
+    final owner = _ownerEmail;
+    if (!_warmed || owner == null) return null;
+    if (_slot.unsettled) return _settle(owner);
+    if (!_slot.disposable) return null;
+    // Our own fence, not a fresh one: if another engine committed since
+    // this cache last read the slot, its commit is not ours to replace.
+    return _settle(owner,
+        known: _snapshotFor == null
+            ? null
+            : (value: null, fence: _diskFence));
   }
 
   @visibleForTesting
-  void debugReset() => _resetMemory();
+  void debugReset() {
+    _slot.debugReset();
+    _resetMemory();
+  }
 
   void _resetMemory() {
     _ringGeneration++;
+    _settling = null;
+    _unownedIsLegacy = false;
     _ringDate = null;
     _ringReadings.clear();
     _vitals = null;
@@ -195,23 +280,37 @@ class HomeDataCache {
 
   /// Login-success / warm-time ownership enforcement (Vera BLOCKING
   /// 1, parity with QuickLogCache). If the cached snapshot belongs
-  /// to a different account than [email] — or carries data with no
-  /// recorded owner at all — the whole snapshot is wiped (memory
-  /// synchronously, disk asynchronously) and true is returned. The
-  /// new account is bound either way, so the next load stamps its
-  /// data with the new owner. A matching owner (or an empty, unowned
-  /// cache) keeps everything and returns false. Never throws.
+  /// to a different account than [email] — or carries unowned data
+  /// this build wrote — memory is wiped synchronously and true is
+  /// returned; the other account's blob is parked on disk and
+  /// [email]'s own comes back. The new account is bound either way,
+  /// so the next load stamps its data with the new owner. A matching
+  /// owner, an empty unowned cache, or an earlier build's unowned
+  /// data (adopted) keeps everything and returns false. Never throws.
   Future<bool> clearIfOwnerMismatch(String? email) async {
     final expected = _normalizeEmail(email);
     if (expected == null) return false;
-    final hasData = _hasLoaded;
-    if (_ownerEmail == expected) return false;
-    if (_ownerEmail == null && !hasData) {
-      _ownerEmail = expected;
+    if (_ownerEmail == expected) {
+      final pending = _pendingSettle();
+      if (pending != null) await pending;
       return false;
     }
-    await clear();
+    final adoptsLegacy = _unownedIsLegacy && _hasLoaded;
+    if (_ownerEmail == null && (!_hasLoaded || adoptsLegacy)) {
+      _ownerEmail = expected;
+      _unownedIsLegacy = false;
+      final settle = adoptsLegacy
+          ? _settle(expected, load: false)
+          : _pendingSettle();
+      if (settle != null) await settle;
+      return false;
+    }
+    _resetMemory();
     _ownerEmail = expected;
+    _warmed = true;
+    // The widget must never keep the previous account's numbers.
+    unawaited(WidgetSync.clear());
+    await _settle(expected);
     return true;
   }
 
@@ -315,19 +414,21 @@ class HomeDataCache {
     );
   }
 
-  /// Wipes memory + disk. Hook for the future logout/account-deletion
-  /// flow (privacy §5 promises users can purge all personal and health
-  /// data on request). Never throws.
+  /// Wipes memory and the active account's blob on disk (logout /
+  /// account deletion — privacy §5 promises users can purge all
+  /// personal and health data on request). Other accounts' parked
+  /// blobs stay. Never throws.
   Future<void> clear() async {
+    final departing = _ownerEmail ?? _expectedOwnerEmail;
+    // Without a completed warm nothing proves whose blob the slot holds.
+    final verify = !_warmed;
     _resetMemory();
     _warmed = true; // memory is authoritative-empty until next write
-    try {
-      await _delete(storageKey);
-    } catch (_) {}
+    await _slot.release(departing, verify: verify);
     await _refreshFenceAfterDelete();
     // Round 50 — every cache clear is also a widget clear: logout,
-    // account delete, session expiry, and owner-mismatch all funnel
-    // through here, and the home-screen widget must never keep a
+    // account delete, and session expiry all funnel through here
+    // (an owner mismatch clears it itself), and the home-screen widget must never keep a
     // signed-out (or previous) account's numbers. Fire-and-forget;
     // WidgetSync never throws.
     unawaited(WidgetSync.clear());
@@ -461,10 +562,10 @@ class HomeDataCache {
   /// owner recorded by the last attempted owner-bound warm
   /// ([_expectedOwnerEmail], falling back to the in-memory
   /// [_ownerEmail] binding), so a healed read that finds a FOREIGN
-  /// blob takes the reset+delete branch — never adoption. After such
-  /// a reset no section is loaded anymore, so the write below is
-  /// re-gated on a section still being loaded: persist never writes
-  /// an empty (or mixed) blob over the delete.
+  /// blob takes the reset+park branch — never adoption. After such
+  /// a reset only the bound account's own sections can be loaded, so
+  /// the write below is re-gated on a section still being loaded:
+  /// persist never writes an empty (or mixed) blob.
   bool get _hasLoaded =>
       _vitalsLoaded || _streakLoaded || _countersLoaded || _ringReadings.isNotEmpty;
 
@@ -475,9 +576,16 @@ class HomeDataCache {
           currentEmail: _expectedOwnerEmail ?? _ownerEmail);
       if (!_warmed) return;
       // A foreign-blob reset inside the ensured warm wiped every
-      // section (reset+delete): do not resurrect a write over it.
+      // section: do not write an empty blob.
       if (!_hasLoaded) return;
     }
+    final pending = _pendingSettle();
+    if (pending != null) {
+      await pending;
+      if (!_hasLoaded) return;
+    }
+    // The slot may still hold another account's only copy.
+    if (_slot.unsettled) return;
     var landed = false;
     try {
       final payload = jsonEncode(_toJson());
@@ -493,7 +601,7 @@ class HomeDataCache {
         // truth stands; this stale snapshot does not land and is
         // not pushed to the widget either.
       } else {
-        await _write(storageKey, payload);
+        await _slot.writeActive(payload);
         landed = true;
       }
     } catch (_) {
@@ -525,9 +633,9 @@ class HomeDataCache {
   ///
   /// Account binding (Vera BLOCKING 1): when [currentEmail] (the
   /// stored session account) is known, a blob owned by a different
-  /// account — or by no recorded account — is dropped entirely
-  /// (memory + disk) instead of loaded, and the current account is
-  /// bound in its place.
+  /// account is parked for that account instead of loaded, and the
+  /// current account is bound in its place. A blob without an owner
+  /// is adopted when an earlier build wrote it and dropped otherwise.
   Future<void> warmFromDisk({DateTime? now, String? currentEmail}) async {
     final at = now ?? DateTime.now();
     // Vera PR #65 D1 — record the attempted owner BEFORE the read:
@@ -536,7 +644,10 @@ class HomeDataCache {
     // [persist]'s ensure-warm retry enforces it against the healed
     // read instead of warming unbound and adopting whatever blob —
     // including a foreign account's — it finds.
-    final expected = _normalizeEmail(currentEmail);
+    // While an account change is unfinished the slot can still hold the
+    // previous account's blob, so even an unbound warm has an owner.
+    final expected = _normalizeEmail(currentEmail) ??
+        (_slot.unsettled || _settling != null ? _ownerEmail : null);
     if (expected != null) _expectedOwnerEmail = expected;
     // C-02b — the read is separated from the decode so a storage
     // READ failure is neither missing nor corrupt (the pre-PR-#44
@@ -569,7 +680,9 @@ class HomeDataCache {
       }
     }
     if (raw == null || raw.isEmpty) {
-      // Missing blob: a completed warm over an empty disk.
+      // Missing blob: a completed warm over an empty disk. The account
+      // may have one parked; it comes back when the account is bound.
+      _slot.disposable = true;
       _warmed = true;
       return;
     }
@@ -579,35 +692,49 @@ class HomeDataCache {
     } catch (_) {
       // Corrupt blob: provably unusable — a completed warm that
       // starts empty (the blob may safely be overwritten later).
+      _slot.disposable = true;
       _warmed = true;
       return;
     }
-    if (expected != null) {
-      final rawOwner = map['ownerEmail'];
-      final blobOwner = rawOwner is String ? _normalizeEmail(rawOwner) : null;
-      if (blobOwner != expected) {
+    final SlotRecord known =
+        (value: raw, fence: snapshotFor == null ? null : _diskFence);
+    final blobOwner = OwnerSlot.ownerOf(map);
+    final unverified = map[unverifiedOwnerField] == true;
+    if (expected != null &&
+        blobOwner != expected &&
+        (blobOwner != null || unverified)) {
+      // A blob that could not be parked earlier is no reason to drop
+      // what the bound account has loaded since.
+      if (!(_slot.unsettled && _ownerEmail == expected)) {
         _resetMemory();
         _ownerEmail = expected;
-        _warmed = true;
-        try {
-          await _delete(storageKey);
-        } catch (_) {}
-        await _refreshFenceAfterDelete();
         // Round 52 — this mismatch path bypasses clear() (it resets
         // memory inline), so it must clear the widget explicitly:
-        // otherwise a dropped previous-account blob leaves that
+        // otherwise a parked previous-account blob leaves that
         // account's numbers sitting in the widget store until Home
         // next mounts. Fire-and-forget; WidgetSync never throws.
         unawaited(WidgetSync.clear());
-        return;
       }
+      _warmed = true;
+      await _settle(expected, known: known, at: at);
+      return;
     }
+    final wasEmpty = !_hasLoaded;
     try {
       _applyDiskMap(map, at);
     } catch (_) {
       // Malformed blob (wrong types): start empty. Never crash startup.
     }
     _warmed = true;
+    if (blobOwner != null || unverified) return;
+    if (expected != null) {
+      // An earlier build's blob: adopt it, and record the owner on disk
+      // now so no later account can adopt it too.
+      _ownerEmail = expected;
+      await _settle(expected, known: known, load: false);
+    } else {
+      _unownedIsLegacy = wasEmpty && _ownerEmail == null;
+    }
   }
 
   /// Applies a decoded disk blob to memory, enforcing the staleness
@@ -711,6 +838,8 @@ class HomeDataCache {
 
   Map<String, dynamic> _toJson() => {
         'ownerEmail': _ownerEmail,
+        if (_ownerEmail == null && !_unownedIsLegacy)
+          unverifiedOwnerField: true,
         'ringDate': _ringDate,
         'ringReadings': {
           for (final entry in _ringReadings.entries)

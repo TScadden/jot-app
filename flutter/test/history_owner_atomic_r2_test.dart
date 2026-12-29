@@ -33,6 +33,11 @@ class _Disk {
   final Completer<void> gate = Completer<void>();
 
   Future<String?> read(String key) async {
+    // Count concurrent warm reads while the first read is blocked.
+    // The subsequent compare-and-delete must read again.
+    if (key != HealthHistoryStore.storageKey || gate.isCompleted) {
+      return values[key];
+    }
     reads++;
     final n = reads;
     final snapshot = values[key];

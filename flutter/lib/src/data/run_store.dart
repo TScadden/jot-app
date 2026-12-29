@@ -3,10 +3,12 @@
 ///
 /// Shape cloned from [WorkoutSyncStore]: one encrypted JSON blob
 /// in Flutter Secure Storage under `runs_v1`, injectable IO for
-/// tests, warmed owner-bound at bootstrap, wiped on owner
-/// mismatch / logout. LOCAL-ONLY by decision: there is no server
-/// copy, so run records and HR series enter no sharing category,
-/// no MCP tool, and no report — by construction.
+/// tests, warmed owner-bound at bootstrap, wiped on logout. An
+/// owner mismatch parks the other account's blob under its own key
+/// (see [OwnerSlot]) and brings back the current account's.
+/// LOCAL-ONLY by decision: there is no server copy, so run records
+/// and HR series enter no sharing category, no MCP tool, and no
+/// report — by construction.
 ///
 /// HR series and expressly kept GPS geometry are capped. A route has no
 /// point-level timestamps or sensor data and never enters the sync outbox.
@@ -22,6 +24,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/heart_data.dart';
+import 'package:tabs_lab/src/data/owner_slot.dart';
 import 'package:tabs_lab/src/data/run_file_parser.dart';
 
 /// The History-entry link state of a run record. All three
@@ -348,13 +351,69 @@ class RunStore {
     _read = read;
     _write = write;
     if (delete != null) _delete = delete;
+    _slot.debugStorageReplaced();
+    _settling = null;
+  }
+
+  /// Runs have always recorded their owner, so an ownerless blob is
+  /// discarded, never adopted: nothing says whose GPS routes it holds.
+  late final OwnerSlot _slot = OwnerSlot(
+    storageKey,
+    () => (
+      read: _read,
+      write: _write,
+      delete: _delete,
+      snapshotFor: null,
+      writeFenced: null,
+      deleteFenced: null,
+    ),
+    adoptUnowned: false,
+  );
+
+  Future<void>? _settling;
+
+  /// Parks any other account's blob, then brings back [owner]'s runs.
+  Future<void> _settle(String owner, {SlotRecord? known}) {
+    late final Future<void> run;
+    run = _settleNow(owner, known).whenComplete(() {
+      if (identical(_settling, run)) _settling = null;
+    });
+    return _settling = run;
+  }
+
+  Future<void> _settleNow(String owner, SlotRecord? known) async {
+    final generation = _ownerGeneration;
+    final record = await _slot.claim(owner, known: known);
+    if (generation != _ownerGeneration ||
+        _ownerEmail != owner ||
+        _deletion.blocked) {
+      return;
+    }
+    final map = OwnerSlot.decode(record?.value);
+    if (map == null) return;
+    _loadRuns(map['runs'], owner);
+    _changedRoutes();
+  }
+
+  /// The settle to wait for before reading or saving, or null when
+  /// memory already holds the bound account's runs.
+  Future<void>? _pendingSettle() {
+    final running = _settling;
+    if (running != null) return running;
+    final owner = _ownerEmail;
+    if (!_warmed || owner == null) return null;
+    return _slot.unsettled || _slot.disposable ? _settle(owner) : null;
   }
 
   @visibleForTesting
-  void debugReset() => _resetMemory();
+  void debugReset() {
+    _slot.debugReset();
+    _resetMemory();
+  }
 
   void _resetMemory() {
     _ownerGeneration++;
+    _settling = null;
     _runs.clear();
     _reverse.clear();
     _ownerEmail = null;
@@ -461,11 +520,13 @@ class RunStore {
     }
     if (_deletion.blocked || generation != _ownerGeneration) return;
     if (raw == null || raw.isEmpty) {
+      _slot.disposable = true;
+      _warmed = true;
       if (expected != null) {
         _ownerEmail = expected;
         _verifiedOwnerForRoutes = expected;
+        await _settle(expected, known: (value: raw, fence: null));
       }
-      _warmed = true;
       return;
     }
     Map<String, dynamic>? map;
@@ -476,11 +537,13 @@ class RunStore {
       map = null;
     }
     if (map == null) {
+      _slot.disposable = true;
+      _warmed = true;
       if (expected != null) {
         _ownerEmail = expected;
         _verifiedOwnerForRoutes = expected;
+        await _settle(expected, known: (value: raw, fence: null));
       }
-      _warmed = true;
       return;
     }
     final blobOwner = _normalizeEmail(map['ownerEmail']?.toString());
@@ -493,26 +556,10 @@ class RunStore {
       _warmed = true;
       _ownerEmail = expected;
       _verifiedOwnerForRoutes = expected;
-      try {
-        await _delete(storageKey);
-      } catch (_) {}
+      await _settle(expected, known: (value: raw, fence: null));
       return;
     }
-    if (runsRaw is Map) {
-      for (final entry in runsRaw.entries) {
-        final record = RunRecord.fromJson(entry.value);
-        if (record == null) continue;
-        _runs[record.id] = blobOwner == null && record.routeSegments.isNotEmpty
-            ? record.copyWith(routeSegments: const [])
-            : record.copyWith(
-                routeOwner: blobOwner, routeOwnerGeneration: _ownerGeneration,
-              );
-        final entryId = record.entryId;
-        if (entryId != null && !record.isTombstoned) {
-          _reverse[entryId] = record.id;
-        }
-      }
-    }
+    _loadRuns(runsRaw, blobOwner);
     _ownerEmail = blobOwner;
     if (expected != null) {
         _ownerEmail = expected;
@@ -523,13 +570,35 @@ class RunStore {
     _changedRoutes();
   }
 
+  /// Adds the stored runs to memory. A run already there is newer than
+  /// its stored copy and wins.
+  void _loadRuns(Object? runsRaw, String? blobOwner) {
+    if (runsRaw is! Map) return;
+    for (final entry in runsRaw.entries) {
+      final record = RunRecord.fromJson(entry.value);
+      if (record == null || _runs.containsKey(record.id)) continue;
+      _runs[record.id] = blobOwner == null && record.routeSegments.isNotEmpty
+          ? record.copyWith(routeSegments: const [])
+          : record.copyWith(
+              routeOwner: blobOwner, routeOwnerGeneration: _ownerGeneration,
+            );
+      final entryId = record.entryId;
+      if (entryId != null && !record.isTombstoned) {
+        _reverse[entryId] = record.id;
+      }
+    }
+  }
+
   Future<void> _ensureWarmed() async {
     if (!_warmed) await warmFromDisk();
+    final pending = _pendingSettle();
+    if (pending != null) await pending;
   }
 
   /// Ownership enforcement — the sibling-store contract. Never
   /// throws. Returns true when a populated foreign/unowned store
-  /// was dropped.
+  /// was dropped from memory; a foreign account's runs stay on disk
+  /// under its own key.
   Future<bool> clearIfOwnerMismatch(String? email) async {
     if (_deletion.blocked && !await _deletion.ready()) return false;
     final expected = _normalizeEmail(email);
@@ -546,38 +615,47 @@ class RunStore {
       _ownerEmail = expected;
       _verifiedOwnerForRoutes = expected;
       _ownerGeneration++;
+      final pending = _pendingSettle();
+      if (pending != null) await pending;
       _changedRoutes();
       return false;
     }
-    await clear();
+    _resetMemory();
+    _warmed = true;
     _ownerEmail = expected;
     _verifiedOwnerForRoutes = expected;
+    await _settle(expected);
     _changedRoutes();
     return true;
   }
 
-  /// Deletes only the departing account's locally retained workouts.
-  Future<bool> eraseDeletedAccount(String email) {
+  /// Deletes only the departing account's locally retained workouts,
+  /// from the active slot and from the key they wait under while
+  /// another account is active.
+  Future<bool> eraseDeletedAccount(String email) async {
     final owner = _normalizeEmail(email);
-    if (owner == null) return Future.value(false);
-    return _deletion.erase(
+    if (owner == null) return false;
+    final settling = _settling;
+    if (settling != null) await settling;
+    final erased = await _deletion.erase(
       owner: owner,
       currentOwner: _ownerEmail,
       resetMemory: _resetMemory,
       read: () => _read(storageKey),
       delete: () => _delete(storageKey),
-      writeEmpty: () => _write(storageKey, ''),
+      writeEmpty: () => _slot.writeActive(''),
     );
+    return await _slot.forget(owner) && erased;
   }
 
-  /// Wipes memory + disk (owner-mismatch drop). Never throws.
+  /// Wipes memory and the active account's runs on disk. Never throws.
   Future<void> clear() async {
     if (_deletion.blocked && !await _deletion.ready()) return;
+    final departing = _ownerEmail;
+    final verify = !_warmed;
     _resetMemory();
     _warmed = true;
-    try {
-      await _delete(storageKey);
-    } catch (_) {}
+    await _slot.release(departing, verify: verify);
   }
 
   /// Persists the current memory state. Returns false when the
@@ -586,10 +664,16 @@ class RunStore {
   /// (Juno §A: never a phantom import). Never throws.
   Future<bool> persist() async {
     if (!_warmed || _deletion.blocked) return false;
+    final pending = _pendingSettle();
+    if (pending != null) {
+      final generation = _ownerGeneration;
+      await pending;
+      if (generation != _ownerGeneration || _deletion.blocked) return false;
+    }
+    // The slot may still hold another account's only copy.
+    if (_slot.unsettled) return false;
     try {
-      await _deletion.trackWrite(() => _write(
-        storageKey,
-        jsonEncode({
+      await _deletion.trackWrite(() => _slot.writeActive(jsonEncode({
           'ownerEmail': _ownerEmail,
           'runs': {
             for (final e in _runs.entries) e.key: e.value.toJson(),
