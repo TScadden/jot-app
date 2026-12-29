@@ -328,23 +328,34 @@ class _AccessibleTeaser extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 32),
-      child: Column(
-        children: [
-          const Text('Tabs', style: _smallBrand),
-          const SizedBox(height: 24),
-          Text(seconds > 0 ? 'COMING SOON' : 'COMING TODAY', style: _eyebrow),
-          const SizedBox(height: 24),
-          const FittedBox(child: Text('WRAPPED', style: _hero)),
-          const FittedBox(child: Text('2026', style: _year)),
-          const SizedBox(height: 24),
-          const Text('Your year, one story.', style: _subtitle),
-          const SizedBox(height: 32),
-          _Countdown(seconds: seconds, accessible: true),
-          const SizedBox(height: 24),
-          const Text('DECEMBER 31', style: _date),
-        ],
+    // Match the fixed-ratio artwork's centered composition when the
+    // content fits. When large type or a short viewport requires more
+    // room, keep the entire countdown reachable by scrolling.
+    return LayoutBuilder(
+      builder: (context, constraints) => SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 32),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            minHeight: math.max(0.0, constraints.maxHeight - 64),
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Text('Tabs', style: _smallBrand),
+              const SizedBox(height: 24),
+              Text(seconds > 0 ? 'COMING SOON' : 'COMING TODAY', style: _eyebrow),
+              const SizedBox(height: 24),
+              const FittedBox(child: Text('WRAPPED', style: _hero)),
+              const FittedBox(child: Text('2026', style: _year)),
+              const SizedBox(height: 24),
+              const Text('Your year, one story.', style: _subtitle),
+              const SizedBox(height: 32),
+              _Countdown(seconds: seconds, accessible: true),
+              const SizedBox(height: 24),
+              const Text('DECEMBER 31', style: _date),
+            ],
+          ),
+        ),
       ),
     );
   }

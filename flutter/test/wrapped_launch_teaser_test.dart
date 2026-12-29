@@ -26,14 +26,15 @@ void main() {
     DateTime Function() now, {
     bool reduceMotion = true,
     double textScale = 1,
+    Size size = const Size(360, 640),
   }) async {
-    tester.view.physicalSize = const Size(360, 640);
+    tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(MaterialApp(
       home: MediaQuery(
         data: MediaQueryData(
-          size: const Size(360, 640),
+          size: size,
           disableAnimations: reduceMotion,
           textScaler: TextScaler.linear(textScale),
         ),
@@ -84,6 +85,33 @@ void main() {
     await show(tester, () => now, textScale: 1.8);
     expect(find.byType(SingleChildScrollView), findsOneWidget);
     expect(digit(tester, 'HRS'), '01');
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('accessible teaser is vertically centered on a tall phone',
+      (tester) async {
+    final now = wrapped2026Launch.subtract(const Duration(hours: 1));
+    await show(tester, () => now, textScale: 1.2, size: const Size(360, 850));
+    final body = tester.getRect(find.byType(WrappedLaunchTeaser));
+    final title = tester.getRect(find.text('Tabs'));
+    final date = tester.getRect(find.text('DECEMBER 31'));
+    expect((title.top + date.bottom) / 2, closeTo(body.center.dy, 1));
+    expect(title.top - body.top, greaterThan(32));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('short viewport retains scrolling at large text sizes',
+      (tester) async {
+    final now = wrapped2026Launch.subtract(const Duration(hours: 1));
+    await show(tester, () => now, textScale: 1.8, size: const Size(320, 360));
+    final body = tester.getRect(find.byType(WrappedLaunchTeaser));
+    final date = find.text('DECEMBER 31');
+    expect(tester.getBottomLeft(date).dy, greaterThan(body.bottom));
+    await tester.ensureVisible(date);
+    await tester.pump();
+    expect(tester.getBottomLeft(date).dy, lessThanOrEqualTo(body.bottom + 1));
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
