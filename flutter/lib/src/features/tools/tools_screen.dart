@@ -165,6 +165,8 @@ const bool pushUpViewEnabled =
 const ToolTile pushUpToolTile = ToolTile(
   'push_up_view', 'Push-Up View', Icons.fitness_center,
   PushUpViewStrings.tileDescription,
+);
+
 // Hidden until an authenticated, owner-bound adapter is explicitly wired.
 const ToolTile healthRecordsToolTile = ToolTile(
   'health_records',
