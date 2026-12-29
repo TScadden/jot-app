@@ -1,3 +1,7 @@
+// The OwnerScopedStorage constructor deliberately takes public named
+// parameters (read:, write:, ...) and assigns them to private fields:
+// callers in other libraries cannot name a private initializing formal.
+// ignore_for_file: prefer_initializing_formals
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart' show sha256;
