@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:tabs_lab/src/data/owner_slot.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 
 /// Round 19c — stale-while-revalidate cache for the Quick Log screen,
@@ -49,16 +50,18 @@ import 'package:tabs_lab/src/data/quick_log_models.dart';
 ///
 /// Account binding (Round 19c fix, Vera BLOCKING 1): the snapshot is
 /// owned by exactly one account. The owner's session email is stored
-/// in the disk blob (`ownerEmail`) and in memory; [warmFromDisk] and
+/// in the disk blob (`ownerEmail`) and in memory; whenever the cached
+/// owner differs from the current session account, [warmFromDisk] and
 /// the login-success hook ([clearIfOwnerMismatch], called from
-/// `main.dart`) drop the whole snapshot — memory AND disk — whenever
-/// the cached owner differs from the current session account. A
-/// blob with no owner (written before this binding existed) is
-/// treated as untrusted and dropped the same way as soon as a
-/// current account is known. After a drop, the first frame can only
-/// show skeletons — never another account's rows. The new account is
-/// bound in place of the old one, so the next completed load stamps
-/// its loads with the new owner.
+/// `main.dart`) drop the snapshot from memory, park its blob on disk
+/// for its owner and bring back the current account's (see
+/// [OwnerSlot]). A blob an earlier build wrote without an owner is
+/// adopted by the first known account; one this build wrote without
+/// an owner is dropped as soon as a current account is known. The
+/// first frame can only show the current account's rows or skeletons
+/// — never another account's rows. The new account is bound in place
+/// of the old one, so the next completed load stamps its loads with
+/// the new owner.
 class QuickLogCache {
   /// Disk key for the JSON blob.
   static const String storageKey = 'quick_log_cache_v1';
@@ -85,12 +88,82 @@ class QuickLogCache {
     _read = read;
     _write = write;
     if (delete != null) _delete = delete;
+    _slot.debugStorageReplaced();
+    _settling = null;
+  }
+
+  late final OwnerSlot _slot = OwnerSlot(
+    storageKey,
+    () => (
+      read: _read,
+      write: _write,
+      delete: _delete,
+      snapshotFor: null,
+      writeFenced: null,
+    ),
+  );
+
+  Future<void>? _settling;
+
+  /// Moves on every memory reset, so a settle that finishes late never
+  /// loads into another account's session.
+  int _generation = 0;
+
+  /// Whether memory holds an earlier build's blob that recorded no
+  /// owner. The first known account adopts it.
+  bool _unownedIsLegacy = false;
+
+  bool get _hasLoaded =>
+      _categoriesLoaded || _recentsLoaded || _membershipKnown;
+
+  /// Parks any other account's blob, makes [owner] the active account
+  /// on disk and, with [load], fills the sections memory does not hold
+  /// from [owner]'s own blob. [known] is the slot's content when the
+  /// caller just read it.
+  Future<void> _settle(String owner,
+      {SlotRecord? known, bool load = true, DateTime? at}) {
+    late final Future<void> run;
+    run = _settleNow(owner, known, load, at).whenComplete(() {
+      if (identical(_settling, run)) _settling = null;
+    });
+    return _settling = run;
+  }
+
+  Future<void> _settleNow(
+      String owner, SlotRecord? known, bool load, DateTime? at) async {
+    final generation = _generation;
+    final record = await _slot.claim(owner, known: known);
+    if (generation != _generation || _ownerEmail != owner) return;
+    final map =
+        load && !_hasLoaded ? OwnerSlot.decode(record?.value) : null;
+    if (map == null) return;
+    try {
+      _applyDiskMap(map, at ?? DateTime.now());
+    } catch (_) {
+      // Malformed blob (wrong types): start empty.
+    }
+  }
+
+  /// The account change to wait for before saving, or null when the
+  /// slot already belongs to the bound account.
+  Future<void>? _pendingSettle() {
+    final running = _settling;
+    if (running != null) return running;
+    final owner = _ownerEmail;
+    if (owner == null) return null;
+    return _slot.unsettled || _slot.disposable ? _settle(owner) : null;
   }
 
   @visibleForTesting
-  void debugReset() => _resetMemory();
+  void debugReset() {
+    _slot.debugReset();
+    _resetMemory();
+  }
 
   void _resetMemory() {
+    _generation++;
+    _settling = null;
+    _unownedIsLegacy = false;
     _categories = const [];
     _categoriesLoaded = false;
     _recentSuggestions = const [];
@@ -125,24 +198,34 @@ class QuickLogCache {
 
   /// Login-success / warm-time ownership enforcement (Vera BLOCKING
   /// 1). If the cached snapshot belongs to a different account than
-  /// [email] — or carries data with no recorded owner at all — the
-  /// whole snapshot is wiped (memory synchronously, disk
-  /// asynchronously) and true is returned. The new account is bound
-  /// either way, so the next [applyLoad] stamps its data with the
-  /// new owner. A matching owner (or an empty, unowned cache) keeps
+  /// [email] — or carries unowned data this build wrote — memory is
+  /// wiped synchronously and true is returned; the other account's
+  /// blob is parked on disk and [email]'s own comes back. The new
+  /// account is bound either way, so the next [applyLoad] stamps its
+  /// data with the new owner. A matching owner, an empty unowned
+  /// cache, or an earlier build's unowned data (adopted) keeps
   /// everything and returns false. Never throws.
   Future<bool> clearIfOwnerMismatch(String? email) async {
     final expected = _normalizeEmail(email);
     if (expected == null) return false;
-    final hasData =
-        _categoriesLoaded || _recentsLoaded || _membershipKnown;
-    if (_ownerEmail == expected) return false;
-    if (_ownerEmail == null && !hasData) {
-      _ownerEmail = expected;
+    if (_ownerEmail == expected) {
+      final pending = _pendingSettle();
+      if (pending != null) await pending;
       return false;
     }
-    await clear();
+    final adoptsLegacy = _unownedIsLegacy && _hasLoaded;
+    if (_ownerEmail == null && (!_hasLoaded || adoptsLegacy)) {
+      _ownerEmail = expected;
+      _unownedIsLegacy = false;
+      final settle = adoptsLegacy
+          ? _settle(expected, load: false)
+          : _pendingSettle();
+      if (settle != null) await settle;
+      return false;
+    }
+    _resetMemory();
     _ownerEmail = expected;
+    await _settle(expected);
     return true;
   }
 
@@ -200,14 +283,16 @@ class QuickLogCache {
     );
   }
 
-  /// Wipes memory + disk. Called by [clearIfOwnerMismatch] on an
-  /// account change, and the hook for a future
-  /// logout/account-deletion flow. Never throws.
+  /// Wipes memory and the active account's blob on disk (logout /
+  /// account-deletion hook). Other accounts' parked blobs stay. Never
+  /// throws.
   Future<void> clear() async {
+    final departing = _ownerEmail;
+    // Set when the last warm read nothing usable, so nothing proves
+    // whose blob the slot holds.
+    final verify = _slot.disposable;
     _resetMemory();
-    try {
-      await _delete(storageKey);
-    } catch (_) {}
+    await _slot.release(departing, verify: verify);
   }
 
   /// Stores one completed Quick Log load. Returns true when the
@@ -272,9 +357,14 @@ class QuickLogCache {
   /// has ever loaded. Never throws — storage failures keep the memory
   /// cache and are silently dropped.
   Future<void> persist() async {
-    if (!_categoriesLoaded && !_recentsLoaded && !_membershipKnown) {
-      return;
+    if (!_hasLoaded) return;
+    final pending = _pendingSettle();
+    if (pending != null) {
+      await pending;
+      if (!_hasLoaded) return;
     }
+    // The slot may still hold another account's only copy.
+    if (_slot.unsettled) return;
     try {
       await _write(storageKey, jsonEncode(_toJson()));
     } catch (_) {
@@ -291,32 +381,59 @@ class QuickLogCache {
   ///
   /// Account binding (Vera BLOCKING 1): when [currentEmail] (the
   /// stored session account) is known, a blob owned by a different
-  /// account — or by no recorded account — is dropped entirely
-  /// (memory + disk) instead of loaded, and the current account is
-  /// bound in its place. Without a known current account the blob
-  /// loads as before; the login-success hook enforces ownership
-  /// again before any screen can mount.
+  /// account is parked for that account instead of loaded, and the
+  /// current account is bound in its place. A blob without an owner
+  /// is adopted when an earlier build wrote it and dropped otherwise.
+  /// Without a known current account the blob loads as before; the
+  /// login-success hook enforces ownership again before any screen
+  /// can mount.
   Future<void> warmFromDisk({DateTime? now, String? currentEmail}) async {
     final at = now ?? DateTime.now();
-    final map = await _readCacheMap();
-    if (map == null) return;
-    final expected = _normalizeEmail(currentEmail);
-    if (expected != null) {
-      final rawOwner = map['ownerEmail'];
-      final blobOwner = rawOwner is String ? _normalizeEmail(rawOwner) : null;
-      if (blobOwner != expected) {
+    String? raw;
+    try {
+      raw = await _read(storageKey);
+    } catch (_) {
+      // Unknown, not empty: the flag below makes the first save check
+      // whose blob the slot holds before writing over it.
+    }
+    final map = OwnerSlot.decode(raw);
+    if (map == null) {
+      _slot.disposable = true;
+      return;
+    }
+    final SlotRecord known = (value: raw, fence: null);
+    // While an account change is unfinished the slot can still hold the
+    // previous account's blob, so even an unbound warm has an owner.
+    final expected = _normalizeEmail(currentEmail) ??
+        (_slot.unsettled || _settling != null ? _ownerEmail : null);
+    final blobOwner = OwnerSlot.ownerOf(map);
+    final unverified = map[unverifiedOwnerField] == true;
+    if (expected != null &&
+        blobOwner != expected &&
+        (blobOwner != null || unverified)) {
+      // A blob that could not be parked earlier is no reason to drop
+      // what the bound account has loaded since.
+      if (!(_slot.unsettled && _ownerEmail == expected)) {
         _resetMemory();
         _ownerEmail = expected;
-        try {
-          await _delete(storageKey);
-        } catch (_) {}
-        return;
       }
+      await _settle(expected, known: known, at: at);
+      return;
     }
+    final wasEmpty = !_hasLoaded;
     try {
       _applyDiskMap(map, at);
     } catch (_) {
       // Malformed blob (wrong types): start empty. Never crash startup.
+    }
+    if (blobOwner != null || unverified) return;
+    if (expected != null) {
+      // An earlier build's blob: adopt it, and record the owner on disk
+      // now so no later account can adopt it too.
+      _ownerEmail = expected;
+      await _settle(expected, known: known, load: false);
+    } else {
+      _unownedIsLegacy = wasEmpty && _ownerEmail == null;
     }
   }
 
@@ -371,18 +488,10 @@ class QuickLogCache {
     return out;
   }
 
-  Future<Map<String, dynamic>?> _readCacheMap() async {
-    try {
-      final raw = await _read(storageKey);
-      if (raw == null || raw.isEmpty) return null;
-      return jsonDecode(raw) as Map<String, dynamic>;
-    } catch (_) {
-      return null;
-    }
-  }
-
   Map<String, dynamic> _toJson() => {
         'ownerEmail': _ownerEmail,
+        if (_ownerEmail == null && !_unownedIsLegacy)
+          unverifiedOwnerField: true,
         'fetchedAt': _fetchedAt?.toIso8601String(),
         'categoriesLoaded': _categoriesLoaded,
         'categories': _categories.map((c) => c.toSyncJson()).toList(),

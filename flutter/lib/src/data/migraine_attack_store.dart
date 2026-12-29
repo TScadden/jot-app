@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'coach_memory_store.dart';
+import 'owner_slot.dart';
 
 /// One migraine attack record — the Lab `MigraineAttack` fields,
 /// ported to production's local-store shape.
@@ -209,10 +210,10 @@ class MigraineAttack {
 ///
 /// Audit 4e (Oct 27, 2026): the blob is account-bound, mirroring
 /// [CoachMemoryStore] — it carries its owner's normalized email,
-/// logout / account deletion / session expiry clear it, and a
-/// login by a different owner wipes it instead of serving the
-/// previous account's records. An in-progress attack is the
-/// departing owner's data and wipes with the rest.
+/// logout / account deletion / session expiry clear it. A login by
+/// a different owner never serves the previous account's records:
+/// their blob, an in-progress attack included, is parked under that
+/// account's own key and comes back with them (see [OwnerSlot]).
 ///
 /// Never throws on reads / clears: storage failures degrade to
 /// "no attacks" on reads, and writes surface as a thrown
@@ -253,9 +254,23 @@ class MigraineAttackStore {
 
   /// The account this instance is bound to (normalized), set by
   /// [clearIfOwnerMismatch]. Writes stamp it; a load whose blob
-  /// carries a different stamp is wiped instead of served. Null
+  /// carries a different stamp parks it instead of serving it. Null
   /// while unbound (no login has bound this instance yet).
   String? _boundOwner;
+
+  /// An unstamped blob is discarded, never adopted: nothing says
+  /// whose attacks it holds.
+  late final OwnerSlot _slot = OwnerSlot(
+    storageKey,
+    () => (
+      read: _read,
+      write: _write,
+      delete: _delete,
+      snapshotFor: null,
+      writeFenced: null,
+    ),
+    adoptUnowned: false,
+  );
 
   /// C-10 serialization: each read-modify-write operation is
   /// queued, so operations run one at a time, in call order, each
@@ -417,6 +432,7 @@ class MigraineAttackStore {
     _read = read;
     _write = write;
     if (delete != null) _delete = delete;
+    _slot.debugStorageReplaced();
     _storageInjected = true;
   }
 
@@ -433,10 +449,11 @@ class MigraineAttackStore {
   }
 
   /// Strict loader for read-modify-write mutations: a storage READ
-  /// throw propagates to the caller, while an empty blob, a
-  /// corrupt blob, and an owner-mismatch wipe still resolve to the
-  /// empty record exactly as the read path has always treated
-  /// them. Only the throw is distinguished (C-06a).
+  /// throw propagates to the caller, while an empty blob and a
+  /// corrupt blob still resolve to the empty record exactly as the
+  /// read path has always treated them (C-06a). Another account's
+  /// blob is parked and the bound account's own is loaded; if it
+  /// cannot be parked this throws, so a save never overwrites it.
   Future<({List<MigraineAttack> attacks, int? activeId})>
       _loadBlobStrict() async {
     final raw = await _read(storageKey);
@@ -452,24 +469,30 @@ class MigraineAttackStore {
     if (decoded is! Map<String, dynamic>) {
       return (attacks: <MigraineAttack>[], activeId: null);
     }
+    Map<String, dynamic> blob = decoded;
     {
       // Load enforcement (audit 4e): a stamped blob served to a
       // differently-bound instance is another account's data —
-      // wipe the key and serve empty. When unbound, serve: the
-      // stamp's owner is the only account whose session could
-      // have written it, and every path into a different account
-      // binds first (login/register owner-mismatch, or a wipe).
-      final stamp = _normalizeEmail(decoded['ownerEmail']?.toString());
-      if (stamp != null &&
-          _boundOwner != null &&
-          stamp != _boundOwner) {
-        try {
-          await _delete(storageKey);
-        } catch (_) {}
-        return (attacks: <MigraineAttack>[], activeId: null);
+      // park it and serve the bound account's own. When unbound,
+      // serve: the stamp's owner is the only account whose session
+      // could have written it, and every path into a different
+      // account binds first (login/register owner-mismatch, or a
+      // wipe).
+      final stamp = _normalizeEmail(blob['ownerEmail']?.toString());
+      final bound = _boundOwner;
+      if (stamp != null && bound != null && stamp != bound) {
+        final record = await _slot.claim(bound);
+        if (record == null) {
+          throw StateError("Another account's attacks could not be parked");
+        }
+        final own = OwnerSlot.decode(record.value);
+        if (own == null || bound != _boundOwner) {
+          return (attacks: <MigraineAttack>[], activeId: null);
+        }
+        blob = own;
       }
       final attacks = <MigraineAttack>[];
-      final rawList = decoded['attacks'];
+      final rawList = blob['attacks'];
       if (rawList is List) {
         for (final row in rawList) {
           if (row is Map<String, dynamic>) {
@@ -478,7 +501,7 @@ class MigraineAttackStore {
           }
         }
       }
-      final activeRaw = decoded['activeAttackId'];
+      final activeRaw = blob['activeAttackId'];
       final activeId =
           activeRaw is num ? activeRaw.toInt() : int.tryParse('$activeRaw');
       return (attacks: attacks, activeId: activeId);
@@ -595,7 +618,8 @@ class MigraineAttackStore {
         }
       });
 
-  /// Drops the whole blob and unbinds the owner. Called on
+  /// Drops the active account's blob and unbinds the owner; other
+  /// accounts' parked blobs stay. Called on
   /// logout / account deletion (via `AccountActions`) and on
   /// session expiry (via `main.dart`), exactly like the other
   /// account-bound stores. Never throws.
@@ -605,38 +629,39 @@ class MigraineAttackStore {
   }
 
   Future<void> _clearInternal() async {
+    final departing = _boundOwner;
     _boundOwner = null;
-    try {
-      await _delete(storageKey);
-    } catch (_) {}
+    await _slot.release(departing);
   }
 
   /// Login/register ownership enforcement, mirroring
   /// [CoachMemoryStore.clearIfOwnerMismatch]: binds this instance
-  /// to [email] and wipes the blob when it is stamped for a
-  /// different account — or carries no stamp at all (coach
-  /// semantics: no recorded account → wipe; unstamped legacy
-  /// blobs predate audit 4e). Returns true when a wipe happened.
+  /// to [email] and brings back that account's parked blob. A blob
+  /// stamped for a different account is parked for it; one with no
+  /// stamp at all is wiped (coach semantics: no recorded account →
+  /// wipe; unstamped legacy blobs predate audit 4e). Returns true
+  /// when a blob left the active key.
   /// A null/blank [email] binds nothing and wipes nothing.
   /// Never throws.
   Future<bool> clearIfOwnerMismatch(String? email) {
     final expected = _normalizeEmail(email);
     if (expected == null) return Future.value(false);
     if (_boundOwner != expected) _ownerRevision++;
-    // Serialized with saves (C-10): a login-time wipe must not
-    // interleave with an in-flight save's load→write. The internal
-    // clear runs directly — it must not re-enter the queue.
+    // Serialized with saves (C-10): a login-time claim must not
+    // interleave with an in-flight save's load→write.
     return _serialized(() async {
       try {
         final raw = await _read(storageKey);
+        final SlotRecord known = (value: raw, fence: null);
         if (raw == null || raw.isEmpty) {
           _boundOwner = expected;
+          await _slot.claim(expected, known: known);
           return false;
         }
         final decoded = jsonDecode(raw);
         if (decoded is! Map<String, dynamic>) {
-          await _clearInternal();
           _boundOwner = expected;
+          await _slot.claim(expected, known: known);
           return true;
         }
         final owner = _normalizeEmail(decoded['ownerEmail']?.toString());
@@ -644,8 +669,8 @@ class MigraineAttackStore {
           _boundOwner = expected;
           return false;
         }
-        await _clearInternal();
         _boundOwner = expected;
+        await _slot.claim(expected, known: known);
         return true;
       } catch (_) {
         return false;
