@@ -69,6 +69,9 @@ class WrappedService {
         viewedStore = viewedStore ?? WrappedViewedStore(),
         _now = now ?? DateTime.now;
 
+  /// Shared clock for the entry UI and deterministic availability tests.
+  DateTime get currentTime => _now();
+
   static List<int> candidateYears(DateTime now) {
     final years = <int>[now.year];
     if (now.month == 1) years.add(now.year - 1);
