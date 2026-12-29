@@ -130,9 +130,14 @@ void main() {
     expect(find.byType(HomeScreen), findsOneWidget);
     // With the HC channel answered (fail-fast) instead of left pending,
     // B's own Home capture lands and may persist B's (empty) blob with
-    // its capture diagnostics. What must hold is that nothing of A's
-    // remains: no blob, or a blob owned by B holding zero days.
-    final afterLogin = fake.values[HealthHistoryStore.storageKey];
+    // its capture diagnostics. What must hold is that nothing of A's is
+    // in it, and that A's own blob is still on disk.
+    final aKey = HealthHistoryStore.storageKeyFor('a@x.com');
+    final bKey = HealthHistoryStore.storageKeyFor('b@x.com');
+    final aBlob = jsonDecode(fake.values[aKey]!) as Map<String, dynamic>;
+    expect(aBlob['days'], contains('2026-10-01'));
+    expect(fake.values.containsKey(HealthHistoryStore.storageKey), isFalse);
+    final afterLogin = fake.values[bKey];
     if (afterLogin != null) {
       final blob = jsonDecode(afterLogin) as Map<String, dynamic>;
       expect(blob['ownerEmail'], 'b@x.com');
@@ -151,6 +156,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.byType(WelcomeScreen), findsOneWidget);
     expect(fake.values.containsKey(HealthHistoryStore.storageKey), isFalse);
+    expect(fake.values.containsKey(bKey), isFalse);
     expect(await store.readAll(), isEmpty);
 
     // Account-clear wiring (logout / account deletion): the
@@ -162,6 +168,7 @@ void main() {
     await seedOwnedBy('b@x.com');
     await tester.runAsync(() => AccountActions.clearDefaultCaches());
     expect(fake.values.containsKey(HealthHistoryStore.storageKey), isFalse);
+    expect(fake.values.containsKey(bKey), isFalse);
     expect(await store.readAll(), isEmpty);
 
   });

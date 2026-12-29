@@ -53,8 +53,8 @@ void main() {
   group('C-02b follow-up (Vera PR #65 D1/D2)', () {
     test(
         'D1: persist after a failed owner-bound warm does NOT adopt a '
-        'foreign blob — it takes the reset+delete path and writes no '
-        'mixed blob', () async {
+        'foreign blob — it moves to its own account\'s key and no mixed '
+        'blob is written', () async {
       final cache = HomeDataCache.instance;
 
       // Seed account A's blob through A's own applies + persist.
@@ -65,7 +65,8 @@ void main() {
       cache.applyStreak(12, 30, ownerEmail: 'a@example.com');
       cache.applyCounters(const [counter], ownerEmail: 'a@example.com');
       await cache.persist();
-      final blobA = store.values[HomeDataCache.storageKey]!;
+      final keyA = HomeDataCache.storageKeyFor('a@example.com');
+      final blobA = store.values[keyA]!;
       expect(blobA, contains('"ownerEmail":"a@example.com"'));
       expect(blobA, contains('"currentStreak":12'));
 
@@ -98,18 +99,20 @@ void main() {
           reason: "A's counters must never render in B's session");
       expect(s.counters, isEmpty);
       expect(s.ownerEmail, 'b@example.com',
-          reason: 'the session owner is bound by the reset path, '
-              'never overwritten by the foreign blob owner');
+          reason: 'the session owner is bound, never overwritten by '
+              'the foreign blob owner');
 
-      // And persist must never write a mixed blob: the foreign blob
-      // takes the reset+delete path, so the disk key is gone and
-      // persist performed no write at all on the healed store.
-      expect(flaky.writes, 0,
-          reason: 'persist must not write after the foreign reset — '
-              'certainly not a mixed blob under the foreign owner');
-      expect(flaky.values.containsKey(HomeDataCache.storageKey), isFalse,
-          reason: 'the foreign blob is deleted, never rewritten with '
-              "B's data under A's ownerEmail");
+      // And persist must never write a mixed blob: A's blob is moved
+      // to A's own key unchanged, and B's holds only B's vitals.
+      expect(flaky.values.containsKey(HomeDataCache.storageKey), isFalse);
+      expect(jsonDecode(flaky.values[keyA]!), jsonDecode(blobA));
+      final blobB = jsonDecode(
+              flaky.values[HomeDataCache.storageKeyFor('b@example.com')]!)
+          as Map<String, dynamic>;
+      expect(blobB['ownerEmail'], 'b@example.com');
+      expect((blobB['vitals'] as Map)['heartRate'], 99);
+      expect(blobB['streakLoaded'], isFalse);
+      expect(blobB['countersLoaded'], isFalse);
     });
 
     test(

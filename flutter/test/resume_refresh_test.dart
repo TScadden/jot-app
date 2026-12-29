@@ -132,14 +132,16 @@ void main() {
     final other = _storeOn(disk);
     other.debugReset();
     other.bindToAccount(_b);
-    // The other account's store clears and writes its own blob
-    // over the shared disk (a different device session shape).
     await other.clear();
     other.bindToAccount(_b);
     await other.mergeRefresh([
       DailyBiometrics(date: _d2, sleepMinutes: 999),
     ]);
     await other.markCaptured(3000);
+    // The other account has its own key, so put its blob where this
+    // account reads: the recorded owner alone must reject it.
+    disk.values[HealthHistoryStore.storageKeyFor(_a)] =
+        disk.values[HealthHistoryStore.storageKeyFor(_b)]!;
     final changed = await fg.refreshFromDiskIfChanged();
     expect(changed, isFalse);
     expect(fg.peekDay(_d2), isNull,
@@ -205,8 +207,8 @@ void main() {
       DailyBiometrics(date: _d2, sleepMinutes: 300),
     ]);
     await bgOld.markCaptured(1000);
-    disk.values[HealthHistoryStore.storageKey] =
-        older.values[HealthHistoryStore.storageKey]!;
+    disk.values[HealthHistoryStore.storageKeyFor(_a)] =
+        older.values[HealthHistoryStore.storageKeyFor(_a)]!;
     final changed = await fg.refreshFromDiskIfChanged();
     expect(changed, isTrue, reason: 'd2 was filled');
     expect(fg.peekDay(_d1)?.sleepMinutes, 446,
@@ -221,7 +223,7 @@ void main() {
   test('R7: a valid-JSON blob with an invalid body adopts '
       'nothing (all-or-nothing validation)', () async {
     await backgroundCapture();
-    final good = disk.values[HealthHistoryStore.storageKey]!;
+    final good = disk.values[HealthHistoryStore.storageKeyFor(_a)]!;
     Map<String, dynamic> mutate(
         void Function(Map<String, dynamic>) f) {
       final m = jsonDecode(good) as Map<String, dynamic>;
@@ -231,7 +233,7 @@ void main() {
 
     Future<void> expectRejected(
         Map<String, dynamic> blob, String why) async {
-      disk.values[HealthHistoryStore.storageKey] =
+      disk.values[HealthHistoryStore.storageKeyFor(_a)] =
           jsonEncode(blob);
       expect(await fg.refreshFromDiskIfChanged(), isFalse,
           reason: why);

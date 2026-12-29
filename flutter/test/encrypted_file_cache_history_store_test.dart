@@ -156,9 +156,12 @@ void main() {
     legacyStore.bindToAccount('owner@example.com');
     final days = denseDays(120);
     await legacyStore.mergeRefresh(days);
-    expect(legacy.values.containsKey(HealthHistoryStore.storageKey),
-        isTrue);
-    final legacyPayload = legacy.values[HealthHistoryStore.storageKey]!;
+    // That build knew only the shared key.
+    final legacyPayload = legacy
+        .values[HealthHistoryStore.storageKeyFor('owner@example.com')]!;
+    legacy.values
+      ..clear()
+      ..[HealthHistoryStore.storageKey] = legacyPayload;
 
     // New build: store wired to the encrypted file cache, whose
     // legacy seam is the same map. First load must adopt the blob
@@ -187,19 +190,24 @@ void main() {
     store.bindToAccount('owner@example.com');
     await store.mergeRefresh(denseDays(30));
 
-    // A different account asking for the history gets a wipe, not
-    // the previous owner's days.
-    final wiped = await store.clearIfOwnerMismatch('other@example.com');
-    expect(wiped, isTrue);
+    final ownerKey = HealthHistoryStore.storageKeyFor('owner@example.com');
+    final ownerBlob = await cache.read(ownerKey);
+    expect(ownerBlob, isNotNull);
+
+    // A different account asking for the history gets none of the
+    // previous owner's days, and the previous owner's record stays.
+    final dropped = await store.clearIfOwnerMismatch('other@example.com');
+    expect(dropped, isTrue);
     final after = await store.readAll();
     expect(after, isEmpty);
-    expect(await cache.read(HealthHistoryStore.storageKey), isNull);
+    expect(await cache.read(ownerKey), ownerBlob);
 
     // Logout path: clear() removes the record from the backend.
     store.bindToAccount('owner@example.com');
     await store.mergeRefresh(denseDays(10));
-    expect(await cache.read(HealthHistoryStore.storageKey), isNotNull);
+    expect(await store.dayCount(), 30);
+    expect(await cache.read(ownerKey), isNotNull);
     await store.clear();
-    expect(await cache.read(HealthHistoryStore.storageKey), isNull);
+    expect(await cache.read(ownerKey), isNull);
   });
 }

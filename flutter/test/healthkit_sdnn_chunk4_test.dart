@@ -152,14 +152,14 @@ void main() {
     test('the persisted store blob round-trips SDNN beside RMSSD', () async {
       final disk = <String, String>{
         HealthHistoryStore.storageKey: jsonEncode({
-          'ownerEmail': null,
+          'ownerEmail': 'owner@example.com',
           'days': {
             '2026-11-19': {'date': '2026-11-19', 'restingHrBpm': 60},
           },
         }),
       };
       final store = _storeFor(disk);
-      await store.warmFromDisk();
+      await store.warmFromDisk(currentEmail: 'owner@example.com');
       final before = await store.readAll();
       // Legacy day: SDNN absent, not invented.
       expect(before['2026-11-19']!.hrvSdnnMs, isNull);
@@ -172,7 +172,8 @@ void main() {
       expect(after['2026-11-19']!.restingHrBpm, 60);
       expect(after['2026-11-19']!.hrvRmssdMs, isNull);
 
-      final blob = jsonDecode(disk[HealthHistoryStore.storageKey]!)
+      final blob = jsonDecode(
+              disk[HealthHistoryStore.storageKeyFor('owner@example.com')]!)
           as Map<String, dynamic>;
       expect((blob['days'] as Map)['2026-11-19']['hrvSdnnMs'], 47.0);
     });

@@ -95,12 +95,12 @@ HcCoverageStore _cov(dynamic disk) {
 }
 
 int? _diskCalories(_MemStorage disk, String date) {
-  final m = jsonDecode(disk.values[HealthHistoryStore.storageKey]!) as Map;
+  final m = jsonDecode(disk.values[HealthHistoryStore.storageKeyFor(_a)]!) as Map;
   return ((m['days'] as Map)[date] as Map?)?['caloriesKcal'] as int?;
 }
 
 bool _diskHasDay(_MemStorage disk, String date) {
-  final m = jsonDecode(disk.values[HealthHistoryStore.storageKey]!) as Map;
+  final m = jsonDecode(disk.values[HealthHistoryStore.storageKeyFor(_a)]!) as Map;
   return (m['days'] as Map).containsKey(date);
 }
 
@@ -345,11 +345,11 @@ void main() {
     // The background's blob: _d7 calories 1200 and NO sleep;
     // _day calories 650. Marks: _d7 calories + sleep newer,
     // _day calories EQUAL to the foreground's.
-    final m = jsonDecode(hDisk.values[HealthHistoryStore.storageKey]!)
+    final m = jsonDecode(hDisk.values[HealthHistoryStore.storageKeyFor(_a)]!)
         as Map<String, dynamic>;
     (m['days'] as Map)[_d7] = {'date': _d7, 'caloriesKcal': 1200};
     (m['days'] as Map)[_day] = {'date': _day, 'caloriesKcal': 650};
-    hDisk.values[HealthHistoryStore.storageKey] = jsonEncode(m);
+    hDisk.values[HealthHistoryStore.storageKeyFor(_a)] = jsonEncode(m);
     final bgCov = _cov(cDisk);
     await bgCov.warmFromDisk(currentEmail: _a);
     await bgCov.markRead(
@@ -396,10 +396,10 @@ void main() {
         now: DateTime(2026, 12, 9, 1));
     // One row in the blob fails validation -> the whole
     // history blob is rejected.
-    final m = jsonDecode(hDisk.values[HealthHistoryStore.storageKey]!)
+    final m = jsonDecode(hDisk.values[HealthHistoryStore.storageKeyFor(_a)]!)
         as Map<String, dynamic>;
     (m['days'] as Map)['2026-12-01'] = 'unparseable';
-    hDisk.values[HealthHistoryStore.storageKey] = jsonEncode(m);
+    hDisk.values[HealthHistoryStore.storageKeyFor(_a)] = jsonEncode(m);
 
     final r =
         await adoptBackgroundCaptureFromDisk(history: fg, coverage: fgCov);

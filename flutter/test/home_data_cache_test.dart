@@ -388,7 +388,8 @@ void main() {
       cache.applyCounters(const [counter],
           ownerEmail: 'owner@example.com');
       await cache.persist();
-      final blob = store.values[HomeDataCache.storageKey]!;
+      final ownerKey = HomeDataCache.storageKeyFor('owner@example.com');
+      final blob = store.values[ownerKey]!;
       expect(blob, contains('"ownerEmail":"owner@example.com"'));
 
       // Cold start against a storage layer whose reads throw.
@@ -410,10 +411,11 @@ void main() {
           reason: 'counters and owner must survive on disk untouched');
 
       // Reads heal: the following warm adopts the original blob —
-      // the owner matches, so nothing is deleted as foreign.
+      // it moves from the shared key to its owner's.
       flaky.throwOnRead = false;
       await cache.warmFromDisk(currentEmail: 'owner@example.com');
-      expect(flaky.values.containsKey(HomeDataCache.storageKey), isTrue);
+      expect(jsonDecode(flaky.values[ownerKey]!), jsonDecode(blob));
+      expect(flaky.values.containsKey(HomeDataCache.storageKey), isFalse);
       final s = cache.snapshot;
       expect(s.ownerEmail, 'owner@example.com');
       expect(s.countersLoaded, isTrue);

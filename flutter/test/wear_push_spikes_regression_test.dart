@@ -331,7 +331,8 @@ void main() {
       );
 
       final blob = jsonDecode(
-          historyValues[HealthHistoryStore.storageKey]!) as Map<String, dynamic>;
+              historyValues[HealthHistoryStore.storageKeyFor(email)]!)
+          as Map<String, dynamic>;
       final diag = (blob['lastCaptureDiagnostics'] as Map)['wearPush'] as Map;
       expect(diag['code'], 'none-nodata',
           reason: 'the record is the TRUE last push, whichever '

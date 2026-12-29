@@ -199,16 +199,21 @@ void main() {
       expect(store.ownerEmail, 'other@example.com');
     });
 
-    test('warmFromDisk drops a blob owned by another account', () async {
+    test('warmFromDisk never serves a blob owned by another account, and '
+        'leaves it on disk', () async {
       await store.mergeRefresh(const [
         DailyBiometrics(date: '2026-10-01', restingHrBpm: 60),
       ]);
       store.bindToAccount('a@example.com');
       await store.persist();
+      final aKey = HealthHistoryStore.storageKeyFor('a@example.com');
+      final aBlob = fake.values[aKey];
+      expect(aBlob, isNotNull);
       store.debugReset(); // memory only; disk blob survives
       await store.warmFromDisk(currentEmail: 'b@example.com');
       expect(await store.dayCount(), 0);
       expect(fake.values.containsKey(HealthHistoryStore.storageKey), isFalse);
+      expect(fake.values[aKey], aBlob);
     });
 
     test('warmFromDisk with no account known loads the blob', () async {

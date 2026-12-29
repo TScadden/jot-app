@@ -805,7 +805,7 @@ void main() {
         ownerEmail: 'a@b.c',
       );
       await HeartDataCache.instance.persist();
-      final seededBlob = store[HeartDataCache.storageKey];
+      final seededBlob = store[HeartDataCache.storageKeyFor('a@b.c')];
       expect(seededBlob, contains('"bpm":80'));
 
       await tester.pumpWidget(MaterialApp(
@@ -828,8 +828,8 @@ void main() {
       // load's, not "just now".
       expect(HeartDataCache.instance.lastSyncAt, seededAt);
       // Disk: the persisted blob still holds the real series.
-      expect(store[HeartDataCache.storageKey], seededBlob);
-      expect(store[HeartDataCache.storageKey], contains('"bpm":80'));
+      expect(store[HeartDataCache.storageKeyFor('a@b.c')], seededBlob);
+      expect(store[HeartDataCache.storageKeyFor('a@b.c')], contains('"bpm":80'));
     });
   });
 

@@ -190,13 +190,17 @@ void main() {
       );
       await cache.persist();
       await pumpEventQueue();
-      expect(disk.containsKey(HomeDataCache.storageKey), isTrue);
+      final firstKey = HomeDataCache.storageKeyFor('first@example.com');
+      final firstBlob = disk[firstKey];
+      expect(firstBlob, isNotNull);
       // Cold start: memory empty, blob still on disk.
       cache.debugReset();
       bridge.reset();
       await cache.warmFromDisk(currentEmail: 'second@example.com');
       await pumpEventQueue();
-      expect(disk.containsKey(HomeDataCache.storageKey), isFalse);
+      expect(disk[firstKey], firstBlob,
+          reason: 'the first account keeps its blob for its return');
+      expect(cache.snapshot.vitalsLoaded, isFalse);
       expect(bridge.saved, _signedOutMap);
       expect(bridge.updateAttempts, 1);
     });

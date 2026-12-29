@@ -208,7 +208,7 @@ void main() {
             'account-bound day');
     expect(HeartDataCache.instance.snapshot('2026-12-06'), isNull,
         reason: 'the blob was never adopted into memory');
-    expect(kv.values[HeartDataCache.storageKey], isNotNull,
+    expect(kv.values[HeartDataCache.storageKeyFor('a@b.c')], isNotNull,
         reason: 'the blob stays on disk for its owner');
   });
 

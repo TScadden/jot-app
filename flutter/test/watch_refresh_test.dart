@@ -16,6 +16,7 @@ import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/health_history_sync.dart';
 import 'package:tabs_lab/src/data/heart_day_detail_store.dart';
 import 'package:tabs_lab/src/data/heart_day_series_store.dart';
+import 'package:tabs_lab/src/data/owner_scoped_storage.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/wear_companion_sync.dart';
 
@@ -852,7 +853,8 @@ void main() {
     );
 
     group('POST repair receipt', () {
-      const completionKey = 'health_capture_completion_v1';
+      final completionKey =
+          ownerScopedKey('health_capture_completion_v1', email);
       late Future<http.Response> Function(http.Request) handleRequest;
       // The production sync singleton keeps its client across tests.
       final client = MockClient((request) => handleRequest(request));

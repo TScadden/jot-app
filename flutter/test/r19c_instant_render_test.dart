@@ -283,7 +283,8 @@ void main() {
         ownerEmail: 'a@example.com',
       );
       await QuickLogCache.instance.persist();
-      final blob = jsonDecode(store.values[QuickLogCache.storageKey]!)
+      final blob = jsonDecode(
+              store.values[QuickLogCache.storageKeyFor('a@example.com')]!)
           as Map<String, dynamic>;
       expect(blob['ownerEmail'], 'a@example.com');
 
@@ -296,8 +297,8 @@ void main() {
       expect(snap.ownerEmail, 'a@example.com');
     });
 
-    test('warm as a DIFFERENT account drops the blob (memory + disk)',
-        () async {
+    test('warm as a DIFFERENT account never loads the blob, and leaves it '
+        'on disk', () async {
       QuickLogCache.instance.applyLoad(
         categories: const [_cat],
         recentSuggestions: const [_recent],
@@ -316,15 +317,17 @@ void main() {
       expect(snap.recentsLoaded, isFalse);
       expect(snap.membershipKnown, isFalse);
       expect(snap.todayCountLoaded, isFalse);
-      // The other account's blob is gone from disk, and the cache is
-      // now bound to the new account.
+      // The other account's blob stays under its own key, and the cache
+      // is now bound to the new account.
       expect(store.values.containsKey(QuickLogCache.storageKey), isFalse);
+      expect(store.values[QuickLogCache.storageKeyFor('a@example.com')],
+          contains('Symptoms'));
       expect(QuickLogCache.instance.ownerEmail, 'b@example.com');
     });
 
-    test('legacy blob with no owner is dropped once an account is known',
-        () async {
-      // Pre-binding blobs carry no ownerEmail: untrusted by default.
+    test('a blob written with no known account is dropped once an account '
+        'is known', () async {
+      // It is marked unverified: it can hold a departed account's rows.
       QuickLogCache.instance.applyLoad(
         categories: const [_cat],
         recentSuggestions: const [_recent],
@@ -373,7 +376,8 @@ void main() {
         isAdmin: false,
       );
       await QuickLogCache.instance.persist();
-      final blob = jsonDecode(store.values[QuickLogCache.storageKey]!)
+      final blob = jsonDecode(
+              store.values[QuickLogCache.storageKeyFor('b@example.com')]!)
           as Map<String, dynamic>;
       expect(blob['ownerEmail'], 'b@example.com');
     });
@@ -395,8 +399,9 @@ void main() {
       );
       HomeDataCache.instance.applyStreak(12, 30);
       await HomeDataCache.instance.persist();
-      final blob = jsonDecode(homeStore.values[HomeDataCache.storageKey]!)
-          as Map<String, dynamic>;
+      final aKey = HomeDataCache.storageKeyFor('a@example.com');
+      final aBlob = homeStore.values[aKey]!;
+      final blob = jsonDecode(aBlob) as Map<String, dynamic>;
       expect(blob['ownerEmail'], 'a@example.com');
 
       // Warm-time enforcement as account B.
@@ -407,6 +412,7 @@ void main() {
       expect(HomeDataCache.instance.snapshot.streakLoaded, isFalse);
       expect(
           homeStore.values.containsKey(HomeDataCache.storageKey), isFalse);
+      expect(homeStore.values[aKey], aBlob);
 
       // Login-hook enforcement as account B over an in-memory A seed.
       HomeDataCache.instance.applyVitals(

@@ -281,7 +281,8 @@ void main() {
             final todayJson = live?[today] as Map<String, dynamic>?;
             if (todayJson != null && todayJson['startPercent'] != null) {
               sawBatteryStartWrite = true;
-              final historyRaw = historyDisk[HealthHistoryStore.storageKey];
+              final historyRaw =
+                  historyDisk[HealthHistoryStore.storageKeyFor(_owner)];
               if (historyRaw != null) {
                 final historyBlob =
                     jsonDecode(historyRaw) as Map<String, dynamic>;

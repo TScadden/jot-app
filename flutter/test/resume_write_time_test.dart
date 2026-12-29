@@ -77,7 +77,7 @@ HcCoverageStore _cov(_Disk disk) {
 }
 
 Map _diskDay(_Disk disk, String date) {
-  final m = jsonDecode(disk.values[HealthHistoryStore.storageKey]!) as Map;
+  final m = jsonDecode(disk.values[HealthHistoryStore.storageKeyFor(_a)]!) as Map;
   return ((m['days'] as Map)[date] as Map?) ?? const {};
 }
 
@@ -167,10 +167,10 @@ Future<({int? value, int? mark, int? obtainedAt})> _pairRun({
     await fgCov.markRead(
         dates: [_d], type: 'sleep', readAtMs: fgMark, now: DateTime(2026, 12, 9, 1));
   }
-  final m = jsonDecode(hDisk.values[HealthHistoryStore.storageKey]!)
+  final m = jsonDecode(hDisk.values[HealthHistoryStore.storageKeyFor(_a)]!)
       as Map<String, dynamic>;
   (m['days'] as Map)[_d] = {'date': _d, 'sleepMinutes': 420};
-  hDisk.values[HealthHistoryStore.storageKey] = jsonEncode(m);
+  hDisk.values[HealthHistoryStore.storageKeyFor(_a)] = jsonEncode(m);
   cDisk.values[HcCoverageStore.storageKey] = jsonEncode({
     'ownerEmail': _a,
     'marks': {

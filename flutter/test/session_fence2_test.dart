@@ -275,6 +275,8 @@ void main() {
       await clearing;
       expect(store.peekDay(ago(3)), isNull);
       expect(histDisk.values[HealthHistoryStore.storageKey], isNull);
+      expect(histDisk.values[HealthHistoryStore.storageKeyFor(_ownerA)],
+          isNull);
       expect(union.sleepMinutes, isEmpty);
       expect(union.deepSleepMinutes, isEmpty);
       expect(union.failedMetrics, contains(HistoryMetric.sleep));
@@ -351,7 +353,7 @@ void main() {
 
       Future<void>? bMerge;
       if (writeDuringSwitch) {
-        // Let the switch reset memory and enqueue its delete behind A.
+        // Let the switch reset memory and load B's (absent) blob.
         await Future<void>.delayed(Duration.zero);
         bMerge = mergeB();
         // B's mutation and payload encoding happen while A is held.
@@ -364,11 +366,18 @@ void main() {
       await (bMerge ?? mergeB());
 
       expect(store.peekDay(ago(2)), isNull);
-      final raw = histDisk.values[HealthHistoryStore.storageKey];
+      final raw = histDisk.values[HealthHistoryStore.storageKeyFor(_ownerB)];
       expect(raw, isNotNull);
       final blob = jsonDecode(raw!) as Map<String, dynamic>;
       expect(blob['ownerEmail'], _ownerB);
       expect(blob['days'].keys, [ago(1)]);
+      // A's delayed write landed on A's own blob.
+      final aBlob = jsonDecode(
+              histDisk.values[HealthHistoryStore.storageKeyFor(_ownerA)]!)
+          as Map<String, dynamic>;
+      expect(aBlob['ownerEmail'], _ownerA);
+      expect((aBlob['days'] as Map)[ago(1)]['sleepMinutes'], 555);
+      expect((aBlob['days'] as Map)[ago(2)]['sleepMinutes'], 300);
 
       final reopened = HealthHistoryStore.testInstance();
       reopened.debugSetStore(
@@ -394,7 +403,7 @@ void main() {
     await pendingMerge;
     await histDisk.heldWriteFinished!.future;
     expect(store.peekDay(ago(1)), isNull);
-    expect(histDisk.values[HealthHistoryStore.storageKey], isNull,
+    expect(histDisk.values[HealthHistoryStore.storageKeyFor(_ownerA)], isNull,
         reason: 'the queued delete must be the last disk operation');
 
     final reopened = HealthHistoryStore.testInstance();

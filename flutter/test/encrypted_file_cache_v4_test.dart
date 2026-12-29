@@ -238,9 +238,12 @@ void main() {
         const HrSample(timeMs: 1000, bpm: 60),
       ], ownerEmail: 'a@example.com');
       await heart.persist();
-      final landed = await cache.read(HeartDataCache.storageKey);
+      final landed =
+          await cache.read(HeartDataCache.storageKeyFor('a@example.com'));
       expect(landed, isNotNull);
       expect(landed, isNot(blobB));
+      expect(await cache.read(HeartDataCache.storageKey), blobB,
+          reason: 'A signing out and saving again leaves B\'s blob alone');
     });
 
     test('history: an adoption rejected by a mid-flight account '

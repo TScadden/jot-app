@@ -43,6 +43,8 @@ class _FlakyStore {
   }
 }
 
+final _ownerKey = HealthHistoryStore.storageKeyFor('owner@example.com');
+
 HealthHistoryStore _storeOver(_FlakyStore fake) {
   final s = HealthHistoryStore.testInstance();
   s.debugSetStore(read: fake.read, write: fake.write, delete: fake.delete);
@@ -73,7 +75,7 @@ void main() {
       isTrue,
     );
     await seed.persist();
-    final blob = fake.values[HealthHistoryStore.storageKey]!;
+    final blob = fake.values[_ownerKey]!;
     expect(jsonDecode(blob)['ownerEmail'], 'owner@example.com');
     return blob;
   }
@@ -92,14 +94,14 @@ void main() {
       // the disk: the blob stays byte-identical.
       expect(await store.dayCount(), 0);
       await store.persist();
-      expect(fake.values[HealthHistoryStore.storageKey], originalBlob);
+      expect(fake.values[_ownerKey], originalBlob);
 
       // The capture shape: a merge during the failed window must
       // not overwrite the blob with just the new window either.
       await store.mergeRefresh(const [
         DailyBiometrics(date: '2026-10-03', restingHrBpm: 62),
       ]);
-      expect(fake.values[HealthHistoryStore.storageKey], originalBlob);
+      expect(fake.values[_ownerKey], originalBlob);
 
       // The read recovers: the next warm retries and loads the
       // FULL original history, unioned with the in-memory merge.
@@ -119,7 +121,7 @@ void main() {
       // And a persist now writes the full union, owner intact.
       await store.persist();
       final decoded = jsonDecode(
-        fake.values[HealthHistoryStore.storageKey]!,
+        fake.values[_ownerKey]!,
       ) as Map<String, dynamic>;
       expect((decoded['days'] as Map).length, 4);
       expect(decoded['ownerEmail'], 'owner@example.com');
@@ -133,7 +135,7 @@ void main() {
       final store = _storeOver(fake);
       await store.warmFromDisk();
       await store.markCaptured(123456789);
-      expect(fake.values[HealthHistoryStore.storageKey], originalBlob);
+      expect(fake.values[_ownerKey], originalBlob);
 
       fake.throwOnRead = false;
       await store.warmFromDisk();
@@ -170,12 +172,12 @@ void main() {
       expect(await store.dayCount(), 0);
 
       // Warmed (unlike the read-throw path): a persist is live
-      // and stamps the bound owner over the corrupt blob.
+      // and stamps the bound owner on that account's blob.
       await store.mergeRefresh(const [
         DailyBiometrics(date: '2026-10-02', restingHrBpm: 61),
       ]);
       final decoded = jsonDecode(
-        fake.values[HealthHistoryStore.storageKey]!,
+        fake.values[_ownerKey]!,
       ) as Map<String, dynamic>;
       expect(decoded['ownerEmail'], 'owner@example.com');
       expect((decoded['days'] as Map).length, 1);

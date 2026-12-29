@@ -9,6 +9,7 @@ import 'package:tabs_lab/src/data/first_run_sync.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/knowledge_documents.dart';
 import 'package:tabs_lab/src/data/migration_bundle.dart';
+import 'package:tabs_lab/src/data/owner_scoped_storage.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/tools/food_screen.dart';
@@ -324,10 +325,16 @@ void main() {
         MigrationBundleService.knowledgeExtractedKey,
         MigrationBundleService.todayPlanKey,
       ]);
-      // Byte-identical landing for every key.
+      // Byte-identical landing for every key; the history lands under
+      // the account's own key.
       for (final key in result.importedKeys) {
-        expect(prod[key], lab[key], reason: 'round trip: $key');
+        final landedKey = key == MigrationBundleService.healthHistoryKey
+            ? ownerScopedKey(key, founder)
+            : key;
+        expect(prod[landedKey], lab[key], reason: 'round trip: $key');
       }
+      expect(prod.containsKey(MigrationBundleService.healthHistoryKey),
+          isFalse);
       expect(prod.containsKey('settings_last_sync_time'), isFalse);
       expect(prod.containsKey('auth_token'), isFalse);
       // The REAL coach store loads the imported blob: same facts,

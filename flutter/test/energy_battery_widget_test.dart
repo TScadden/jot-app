@@ -1372,18 +1372,21 @@ void main() {
           scoreHrv: 70,
           scoreRestingHr: 70,
         );
-        final aHistoryBlob = aHistoryDisk[HealthHistoryStore.storageKey]!;
+        expect(
+          aHistoryDisk[HealthHistoryStore.storageKeyFor(ownerA)],
+          isNotNull,
+        );
 
         // Gate account A's initial history storage read with a Completer so we can
         // genuinely advance the battery store's owner stamp mid-await.
-        final inFlightHistoryRead = Completer<String?>();
+        final inFlightHistoryRead = Completer<void>();
         var historyReadCount = 0;
         final historyA = HealthHistoryStore.testInstance();
         historyA.debugSetStore(
-          read: (key) {
+          read: (key) async {
             historyReadCount++;
-            if (historyReadCount == 1) return inFlightHistoryRead.future;
-            return Future.value(aHistoryDisk[key]);
+            if (historyReadCount == 1) await inFlightHistoryRead.future;
+            return aHistoryDisk[key];
           },
           write: (key, value) async => aHistoryDisk[key] = value,
           delete: (key) async => aHistoryDisk.remove(key),
@@ -1424,7 +1427,7 @@ void main() {
         expect(batteryStore.stampIsCurrent(stampBefore), isFalse);
 
         // Now complete account A's awaited history storage read.
-        inFlightHistoryRead.complete(aHistoryBlob);
+        inFlightHistoryRead.complete();
         await tester.pump(const Duration(milliseconds: 300));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 150));

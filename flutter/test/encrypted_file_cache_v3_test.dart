@@ -12,6 +12,7 @@ import 'package:tabs_lab/src/data/health_repository.dart';
 import 'package:tabs_lab/src/data/heart_data_cache.dart';
 import 'package:tabs_lab/src/data/home_data_cache.dart';
 import 'package:tabs_lab/src/data/migration_bundle.dart';
+import 'package:tabs_lab/src/data/owner_scoped_storage.dart';
 import 'package:tabs_lab/src/data/posix_file_lock.dart';
 
 /// Revision-3 tests for the Dec 25, 2026 OOM hotfix, written
@@ -565,27 +566,28 @@ void main() {
       final cache = engine();
       wireHeart(cache);
       final heart = HeartDataCache.instance;
+      final key = HeartDataCache.storageKeyFor('a@example.com');
       await heart.warmFromDisk(currentEmail: 'a@example.com');
       heart.apply('2026-03-01', [
         const HrSample(timeMs: 1000, bpm: 60),
         const HrSample(timeMs: 2000, bpm: 62),
       ], ownerEmail: 'a@example.com');
       await heart.persist();
-      expect(await cache.read(HeartDataCache.storageKey), isNotNull);
+      expect(await cache.read(key), isNotNull);
       // A wipe lands from another engine.
-      expect(await cache.deleteChecked(HeartDataCache.storageKey), isTrue);
+      expect(await cache.deleteChecked(key), isTrue);
       heart.apply('2026-03-02', [
         const HrSample(timeMs: 3000, bpm: 65),
       ], ownerEmail: 'a@example.com');
       await heart.persist();
-      expect(await cache.read(HeartDataCache.storageKey), isNull);
+      expect(await cache.read(key), isNull);
       // Its own clear re-snapshots the fence: persisting works.
       await heart.clear();
       heart.apply('2026-03-02', [
         const HrSample(timeMs: 3000, bpm: 65),
       ], ownerEmail: 'a@example.com');
       await heart.persist();
-      expect(await cache.read(HeartDataCache.storageKey), isNotNull);
+      expect(await cache.read(key), isNotNull);
     });
 
     test('home: a persist after a foreign wipe is refused; after its '
@@ -593,21 +595,22 @@ void main() {
       final cache = engine();
       wireHome(cache);
       final home = HomeDataCache.instance;
+      final key = HomeDataCache.storageKeyFor('a@example.com');
       await home.warmFromDisk(currentEmail: 'a@example.com');
       home.applyVitals(const TodayVitals(heartRate: 72),
           ownerEmail: 'a@example.com');
       await home.persist(publishWidget: false);
-      expect(await cache.read(HomeDataCache.storageKey), isNotNull);
-      expect(await cache.deleteChecked(HomeDataCache.storageKey), isTrue);
+      expect(await cache.read(key), isNotNull);
+      expect(await cache.deleteChecked(key), isTrue);
       home.applyVitals(const TodayVitals(heartRate: 75),
           ownerEmail: 'a@example.com');
       await home.persist(publishWidget: false);
-      expect(await cache.read(HomeDataCache.storageKey), isNull);
+      expect(await cache.read(key), isNull);
       await home.clear();
       home.applyVitals(const TodayVitals(heartRate: 75),
           ownerEmail: 'a@example.com');
       await home.persist(publishWidget: false);
-      expect(await cache.read(HomeDataCache.storageKey), isNotNull);
+      expect(await cache.read(key), isNotNull);
     });
   });
 
@@ -629,12 +632,10 @@ void main() {
           await service.importBundleJson(bundle, currentEmail: 'a@example.com');
       expect(result.importedKeys,
           contains(MigrationBundleService.healthHistoryKey));
-      expect(
-          await EncryptedFileCache.instance
-              .read(MigrationBundleService.healthHistoryKey),
-          'imported-blob');
-      await EncryptedFileCache.instance
-          .delete(MigrationBundleService.healthHistoryKey);
+      final key = ownerScopedKey(
+          MigrationBundleService.healthHistoryKey, 'a@example.com');
+      expect(await EncryptedFileCache.instance.read(key), 'imported-blob');
+      await EncryptedFileCache.instance.delete(key);
     });
   });
 }

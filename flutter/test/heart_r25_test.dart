@@ -293,8 +293,9 @@ void main() {
           ownerEmail: 'a@b.c');
       expect(data.samples, hasLength(1));
       await HeartDataCache.instance.persist();
-      expect(store[HeartDataCache.storageKey], isNotNull);
-      expect(store[HeartDataCache.storageKey], isNot(contains('"bpm":0')));
+      final blob = store[HeartDataCache.storageKeyFor('a@b.c')];
+      expect(blob, isNotNull);
+      expect(blob, isNot(contains('"bpm":0')));
     });
 
     test('snapshot renders instantly for a loaded date only', () {

@@ -5,9 +5,11 @@
 //     unbound warm returned with A's rows resident and the
 //     store bound to A (Vera VP-H4).
 //     R1a  unbound warm in flight, bound B joins (no claim,
-//          no bind) → A rejected, still exactly one read.
+//          no bind) → A rejected, A's blob kept.
 //     R1b  a warm that decides for A in flight, bound B joins
-//          → B re-decides after the join and wipes A.
+//          → B re-decides after the join; A's blob is kept.
+// Each account's blob has its own key, so a claim drops A from
+// memory only; "wipe" below means that memory drop.
 //  A2 a wiping claim erased the requirement it had just set
 //     (clear() nulls it; the claim restored only the owner).
 //     R2a  Heart cache: B claim wipes resident A, the disk
@@ -89,9 +91,11 @@ List<HrSample> _aSeries() => [
 void main() {
   group('A1 bound joiner keeps its owner', () {
     test('R1a: bound B joins an in-flight unbound warm — A rejected, '
-        'one shared read', () async {
+        'and A\'s blob kept', () async {
       final disk = _Disk();
       await _seedHistoryBlob(disk, _a, 420);
+      final aBlob = disk.values[HealthHistoryStore.storageKeyFor(_a)];
+      expect(aBlob, isNotNull);
       final s = _cold(disk);
       disk.gateReadNo = 1;
       final unbound = s.warmFromDisk();
@@ -103,13 +107,15 @@ void main() {
       expect(s.peekDay(_d), isNull,
           reason: 'bound B warm returned with A rows resident');
       expect(s.ownerEmail, _b);
-      expect(disk.reads, 1, reason: 'the joiner shares the one read');
+      expect(disk.values[HealthHistoryStore.storageKeyFor(_a)], aBlob);
     });
 
     test('R1b: bound B joins a warm that decides for A — B re-decides '
         'after the join', () async {
       final disk = _Disk();
       await _seedHistoryBlob(disk, _a, 420);
+      final aBlob = disk.values[HealthHistoryStore.storageKeyFor(_a)];
+      expect(aBlob, isNotNull);
       final s = _cold(disk);
       disk.gateReadNo = 1;
       // A warm bound to A (its own argument governs its decision).
@@ -122,7 +128,7 @@ void main() {
       expect(s.peekDay(_d), isNull,
           reason: 'bound B warm returned with A rows resident');
       expect(s.ownerEmail, _b);
-      expect(disk.reads, 1);
+      expect(disk.values[HealthHistoryStore.storageKeyFor(_a)], aBlob);
     });
 
     test('R1c: control — bound B joining an in-flight warm over B\'s own '
@@ -139,7 +145,6 @@ void main() {
       await Future.wait([unbound, bound]);
       expect(s.peekDay(_d)?.sleepMinutes, 500);
       expect(s.ownerEmail, _b);
-      expect(disk.reads, 1);
     });
   });
 

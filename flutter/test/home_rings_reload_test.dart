@@ -374,7 +374,7 @@ void main() {
     expect(find.text('1,432'), findsOneWidget);
     expect(find.text('18'), findsOneWidget);
     expect(find.text('444'), findsNothing);
-    expect(disk[HomeDataCache.storageKey], isNotNull);
+    expect(disk[HomeDataCache.storageKeyFor(owner)], isNotNull);
 
     // MainShell disposes Home when switching tabs.
     await tester.pumpWidget(const SizedBox.shrink());

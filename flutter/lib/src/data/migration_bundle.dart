@@ -6,6 +6,7 @@ import 'package:tabs_lab/src/data/coach_memory_store.dart';
 import 'package:tabs_lab/src/data/encrypted_file_cache.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/knowledge_documents.dart';
+import 'package:tabs_lab/src/data/owner_scoped_storage.dart';
 
 /// TAKEOVER Phase 4 — the Lab → production migration bridge (Ivy's
 /// Phase 0 inventory: `team/hidden_files/takeover/P0-local-state.md`).
@@ -162,6 +163,12 @@ class MigrationBundleService {
   // store) or whose keys live in a feature file (food / tile order).
   static const String coachMemoryKey = 'coach_memory_v1';
   static const String healthHistoryKey = 'health_history_store_v1';
+
+  /// Where [owner]'s history lives on this device. The bundle itself
+  /// keeps [healthHistoryKey], so files move between builds from before
+  /// and after history was stored per account.
+  static String _historyKeyFor(String owner) =>
+      ownerScopedKey(healthHistoryKey, owner);
   static const String foodHistoryKey = 'food_checker_history';
   static const String foodHistoryOwnerKey = 'food_checker_history_owner';
   static const String settingsIdentityOwnerKey =
@@ -291,8 +298,9 @@ class MigrationBundleService {
     final today = dateStrOf(now);
     final stores = <String, String>{};
     for (final key in importOrder) {
-      final raw =
-          await (key == healthHistoryKey ? _largeStore : _store).read(key);
+      final raw = key == healthHistoryKey
+          ? await _readHistoryFor(owner)
+          : await _store.read(key);
       if (raw == null) continue;
       if (key == todayPlanKey && !_isSameDayPlan(raw, today)) continue;
       stores[key] = raw;
@@ -314,6 +322,19 @@ class MigrationBundleService {
     });
   }
 
+  /// [owner]'s history, or the blob an earlier build left under the
+  /// shared key when it is not known to be another account's.
+  Future<String?> _readHistoryFor(String owner) async {
+    final own = await _largeStore.read(_historyKeyFor(owner));
+    if (own != null) return own;
+    final shared = await _largeStore.read(healthHistoryKey);
+    final blob = OwnerScopedStorage.decode(shared);
+    final recorded = OwnerScopedStorage.ownerOf(blob);
+    if (recorded != null && recorded != owner) return null;
+    if (recorded == null && blob?[unverifiedOwnerField] == true) return null;
+    return shared;
+  }
+
   bool _isSameDayPlan(String raw, String today) {
     try {
       final decoded = jsonDecode(raw);
@@ -326,8 +347,9 @@ class MigrationBundleService {
   }
 
   /// Validates [jsonText] end-to-end, then writes each present
-  /// store's RAW string verbatim under its original key, in
-  /// canonical import order.
+  /// store's RAW string verbatim under its original key (the
+  /// history blob under the account's own key), in canonical
+  /// import order.
   ///
   /// Validation is ALL-OR-NOTHING and completes before the first
   /// write: a malformed file, an unsupported version, a missing
@@ -465,10 +487,11 @@ class MigrationBundleService {
     // keys that did land invalidated as usual. An indeterminate
     // snapshot fails the import before anything is written.
     final largeStore = _largeStore;
+    final historyKey = _historyKeyFor(current);
     CacheFence? historyFence;
     if (largeStore is _EncryptedFileCacheStore &&
         toWrite.containsKey(healthHistoryKey)) {
-      final snap = await largeStore.snapshot(healthHistoryKey);
+      final snap = await largeStore.snapshot(historyKey);
       if (snap == null) {
         throw const MigrationException(
           'WRITE_FAILED',
@@ -484,13 +507,14 @@ class MigrationBundleService {
       for (final entry in toWrite.entries) {
         if (entry.key == healthHistoryKey && historyFence != null) {
           final committed = await (largeStore as _EncryptedFileCacheStore)
-              .writeFenced(entry.key, entry.value, historyFence);
+              .writeFenced(historyKey, entry.value, historyFence);
           if (committed == null) {
             throw StateError('history import fenced out');
           }
+        } else if (entry.key == healthHistoryKey) {
+          await _largeStore.write(historyKey, entry.value);
         } else {
-          await (entry.key == healthHistoryKey ? _largeStore : _store)
-              .write(entry.key, entry.value);
+          await _store.write(entry.key, entry.value);
         }
         written.add(entry.key);
       }

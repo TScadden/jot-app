@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:tabs_lab/src/data/owner_scoped_storage.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 
 /// Round 19c — stale-while-revalidate cache for the Quick Log screen,
@@ -48,20 +49,23 @@ import 'package:tabs_lab/src/data/quick_log_models.dart';
 /// new transmission path.
 ///
 /// Account binding (Round 19c fix, Vera BLOCKING 1): the snapshot is
-/// owned by exactly one account. The owner's session email is stored
-/// in the disk blob (`ownerEmail`) and in memory; [warmFromDisk] and
-/// the login-success hook ([clearIfOwnerMismatch], called from
-/// `main.dart`) drop the whole snapshot — memory AND disk — whenever
-/// the cached owner differs from the current session account. A
-/// blob with no owner (written before this binding existed) is
-/// treated as untrusted and dropped the same way as soon as a
-/// current account is known. After a drop, the first frame can only
-/// show skeletons — never another account's rows. The new account is
-/// bound in place of the old one, so the next completed load stamps
-/// its loads with the new owner.
+/// owned by exactly one account and each account's blob has its own
+/// key ([storageKeyFor]). When the session account changes,
+/// [warmFromDisk] and the login-success hook ([clearIfOwnerMismatch],
+/// called from `main.dart`) drop the whole snapshot from memory and
+/// load the current account's own; the previous account's blob stays
+/// on disk, unread, for its return. The first frame can only show the
+/// current account's rows or skeletons — never another account's.
 class QuickLogCache {
-  /// Disk key for the JSON blob.
+  /// The key every account shared before blobs were stored per account.
+  /// A blob found here moves to its account's key on the first load
+  /// that knows the account. Snapshots with no known account still land
+  /// here, marked with [unverifiedOwnerField] and never adopted.
   static const String storageKey = 'quick_log_cache_v1';
+
+  /// Where [owner]'s blob lives.
+  static String storageKeyFor(String owner) =>
+      ownerScopedKey(storageKey, owner);
 
   static final QuickLogCache instance = QuickLogCache._internal();
   QuickLogCache._internal();
@@ -75,6 +79,13 @@ class QuickLogCache {
           const FlutterSecureStorage().write(key: key, value: value);
   Future<void> Function(String key) _delete =
       (key) => const FlutterSecureStorage().delete(key: key);
+
+  OwnerScopedStorage get _scoped => OwnerScopedStorage(
+        sharedKey: storageKey,
+        read: _read,
+        write: _write,
+        delete: _delete,
+      );
 
   @visibleForTesting
   void debugSetStore({
@@ -90,7 +101,16 @@ class QuickLogCache {
   @visibleForTesting
   void debugReset() => _resetMemory();
 
+  /// Bumped whenever the snapshot is dropped, so a disk read that
+  /// started before is discarded.
+  int _generation = 0;
+
+  /// The account the active-owner record names, once written here.
+  String? _recordedActiveOwner;
+
   void _resetMemory() {
+    _generation++;
+    _recordedActiveOwner = null;
     _categories = const [];
     _categoriesLoaded = false;
     _recentSuggestions = const [];
@@ -115,35 +135,33 @@ class QuickLogCache {
     return (e == null || e.isEmpty) ? null : e;
   }
 
-  /// Binds the (possibly empty) cache to [email] without dropping
-  /// data. Used after [clearIfOwnerMismatch] has already enforced
-  /// ownership, and by loads that carry the session email.
+  /// Binds the cache to [email]. Sections loaded while no account was
+  /// known become this account's; another account's never do: they are
+  /// dropped from memory first.
   void bindToAccount(String? email) {
     final normalized = _normalizeEmail(email);
-    if (normalized != null) _ownerEmail = normalized;
+    if (normalized == null || normalized == _ownerEmail) return;
+    if (_ownerEmail != null) _resetMemory();
+    _ownerEmail = normalized;
   }
 
   /// Login-success / warm-time ownership enforcement (Vera BLOCKING
-  /// 1). If the cached snapshot belongs to a different account than
-  /// [email] — or carries data with no recorded owner at all — the
-  /// whole snapshot is wiped (memory synchronously, disk
-  /// asynchronously) and true is returned. The new account is bound
-  /// either way, so the next [applyLoad] stamps its data with the
-  /// new owner. A matching owner (or an empty, unowned cache) keeps
-  /// everything and returns false. Never throws.
+  /// 1). If the snapshot in memory belongs to a different account than
+  /// [email] — or to no recorded account — it is dropped synchronously,
+  /// [email]'s own blob is loaded, and true is returned. The previous
+  /// account's blob is not touched. A matching owner keeps everything
+  /// and returns false. Never throws.
   Future<bool> clearIfOwnerMismatch(String? email) async {
     final expected = _normalizeEmail(email);
-    if (expected == null) return false;
-    final hasData =
-        _categoriesLoaded || _recentsLoaded || _membershipKnown;
-    if (_ownerEmail == expected) return false;
-    if (_ownerEmail == null && !hasData) {
-      _ownerEmail = expected;
-      return false;
-    }
-    await clear();
+    if (expected == null || _ownerEmail == expected) return false;
+    final dropped = _ownerEmail != null ||
+        _categoriesLoaded ||
+        _recentsLoaded ||
+        _membershipKnown;
+    if (dropped) _resetMemory();
     _ownerEmail = expected;
-    return true;
+    await warmFromDisk(currentEmail: expected);
+    return dropped;
   }
 
   List<QuickLogCategory> _categories = const [];
@@ -200,14 +218,13 @@ class QuickLogCache {
     );
   }
 
-  /// Wipes memory + disk. Called by [clearIfOwnerMismatch] on an
-  /// account change, and the hook for a future
-  /// logout/account-deletion flow. Never throws.
+  /// Wipes memory and the departing account's blob (logout / session
+  /// expiry / account deletion). Other accounts' blobs are not touched.
+  /// Never throws.
   Future<void> clear() async {
+    final departing = _ownerEmail;
     _resetMemory();
-    try {
-      await _delete(storageKey);
-    } catch (_) {}
+    await _scoped.deleteForSignOut(departing);
   }
 
   /// Stores one completed Quick Log load. Returns true when the
@@ -235,7 +252,7 @@ class QuickLogCache {
         _isUnlimited != isUnlimited ||
         _isAdmin != isAdmin ||
         (newOwner != null && newOwner != _ownerEmail);
-    if (newOwner != null) _ownerEmail = newOwner;
+    bindToAccount(newOwner);
     _categories = categories;
     _categoriesLoaded = true;
     _recentSuggestions = recentSuggestions;
@@ -275,8 +292,23 @@ class QuickLogCache {
     if (!_categoriesLoaded && !_recentsLoaded && !_membershipKnown) {
       return;
     }
+    final owner = _ownerEmail;
+    final generation = _generation;
     try {
-      await _write(storageKey, jsonEncode(_toJson()));
+      final payload = jsonEncode(_toJson());
+      if (owner == null) {
+        if (await _scoped.canWriteUnverified()) {
+          await _write(storageKey, payload);
+        }
+        return;
+      }
+      await _write(storageKeyFor(owner), payload);
+      if (generation == _generation &&
+          _recordedActiveOwner != owner &&
+          await _scoped.recordActiveOwner(owner) &&
+          generation == _generation) {
+        _recordedActiveOwner = owner;
+      }
     } catch (_) {
       // Memory cache stays; disk just won't have this refresh.
     }
@@ -290,29 +322,33 @@ class QuickLogCache {
   /// meant to fill an empty cache).
   ///
   /// Account binding (Vera BLOCKING 1): when [currentEmail] (the
-  /// stored session account) is known, a blob owned by a different
-  /// account — or by no recorded account — is dropped entirely
-  /// (memory + disk) instead of loaded, and the current account is
-  /// bound in its place. Without a known current account the blob
-  /// loads as before; the login-success hook enforces ownership
-  /// again before any screen can mount.
+  /// stored session account) is known, only that account's own blob is
+  /// loaded. With no account known, the last active account's is; the
+  /// login-success hook enforces ownership again before any screen can
+  /// mount.
   Future<void> warmFromDisk({DateTime? now, String? currentEmail}) async {
     final at = now ?? DateTime.now();
-    final map = await _readCacheMap();
-    if (map == null) return;
     final expected = _normalizeEmail(currentEmail);
-    if (expected != null) {
-      final rawOwner = map['ownerEmail'];
-      final blobOwner = rawOwner is String ? _normalizeEmail(rawOwner) : null;
-      if (blobOwner != expected) {
-        _resetMemory();
-        _ownerEmail = expected;
-        try {
-          await _delete(storageKey);
-        } catch (_) {}
-        return;
-      }
+    if (expected != null && _ownerEmail != null && _ownerEmail != expected) {
+      _resetMemory();
+      _ownerEmail = expected;
     }
+    final generation = _generation;
+    final LoadedOwnerBlob loaded;
+    try {
+      loaded = await _scoped.loadActive(expected ?? _ownerEmail);
+    } catch (_) {
+      return;
+    }
+    // The account changed while this read ran; its own warm decides.
+    final owner = loaded.owner;
+    if (generation != _generation ||
+        (_ownerEmail != null && _ownerEmail != owner)) {
+      return;
+    }
+    final map = OwnerScopedStorage.decode(loaded.value);
+    if (map == null || OwnerScopedStorage.ownerOf(map) != owner) return;
+    if (owner != null) _ownerEmail = owner;
     try {
       _applyDiskMap(map, at);
     } catch (_) {
@@ -323,8 +359,6 @@ class QuickLogCache {
   void _applyDiskMap(Map<String, dynamic> map, DateTime at) {
     final fetchedAt = DateTime.tryParse(map['fetchedAt'] as String? ?? '');
     if (fetchedAt == null) return;
-    final rawOwner = map['ownerEmail'];
-    if (rawOwner is String) _ownerEmail = _normalizeEmail(rawOwner);
 
     if (!_categoriesLoaded && map['categoriesLoaded'] == true) {
       _categories = _parseList(
@@ -371,18 +405,9 @@ class QuickLogCache {
     return out;
   }
 
-  Future<Map<String, dynamic>?> _readCacheMap() async {
-    try {
-      final raw = await _read(storageKey);
-      if (raw == null || raw.isEmpty) return null;
-      return jsonDecode(raw) as Map<String, dynamic>;
-    } catch (_) {
-      return null;
-    }
-  }
-
   Map<String, dynamic> _toJson() => {
         'ownerEmail': _ownerEmail,
+        if (_ownerEmail == null) unverifiedOwnerField: true,
         'fetchedAt': _fetchedAt?.toIso8601String(),
         'categoriesLoaded': _categoriesLoaded,
         'categories': _categories.map((c) => c.toSyncJson()).toList(),

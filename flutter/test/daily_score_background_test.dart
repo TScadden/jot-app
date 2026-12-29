@@ -497,8 +497,10 @@ void main() {
       ]);
       if (owner != null) seed.bindToAccount(owner);
       await seed.persist();
-      final blob = jsonDecode(fake.values[HealthHistoryStore.storageKey]!)
-          as Map<String, dynamic>;
+      final key = owner == null
+          ? HealthHistoryStore.storageKey
+          : HealthHistoryStore.storageKeyFor(owner);
+      final blob = jsonDecode(fake.values[key]!) as Map<String, dynamic>;
       expect(blob['ownerEmail'], owner);
       expect((blob['days'] as Map).length, 29);
     }
@@ -525,7 +527,8 @@ void main() {
 
       // The run's persist kept the owner stamp — no null
       // re-stamp over the populated blob.
-      final blob = jsonDecode(fake.values[HealthHistoryStore.storageKey]!)
+      final blob = jsonDecode(fake.values[
+              HealthHistoryStore.storageKeyFor('bg@example.com')]!)
           as Map<String, dynamic>;
       expect(blob['ownerEmail'], 'bg@example.com');
       expect((blob['days'] as Map).length, 29);
@@ -585,7 +588,8 @@ void main() {
       expect(outcome.skippedReason, isNull);
       expect(outcome.newlyScoredDates, contains('2026-10-19'));
       expect((await bgStore.readAll())['2026-10-19']!.dailyScore, 74);
-      final blob = jsonDecode(fake.values[HealthHistoryStore.storageKey]!)
+      final blob = jsonDecode(fake.values[
+              HealthHistoryStore.storageKeyFor('bg@example.com')]!)
           as Map<String, dynamic>;
       expect(blob['ownerEmail'], 'bg@example.com');
     });
