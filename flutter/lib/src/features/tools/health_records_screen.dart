@@ -317,7 +317,7 @@ class _HealthRecordsScreenState extends State<HealthRecordsScreen>
                   ),
                 ),
               ),
-            const SizedBox(height: 22),
+            const SizedBox(height: 24),
             const Text('AI connection settings'),
             const Text(
               'Grant your own AI (MCP) access to annual healthcare and lab aggregate counts. No names, lab values or notes. Turning off takes effect on the next MCP request.',
