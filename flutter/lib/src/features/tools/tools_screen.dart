@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/billing_service.dart';
 import 'package:tabs_lab/src/data/labs_api.dart';
+import 'package:tabs_lab/src/data/health_records_repository.dart';
+import 'package:tabs_lab/src/data/clinical_events_api.dart';
 import 'package:tabs_lab/src/data/migraine_controller.dart';
 import 'package:tabs_lab/src/data/patterns_cache_session.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
@@ -17,6 +19,7 @@ import 'package:tabs_lab/src/features/tools/body_info_screen.dart';
 import 'package:tabs_lab/src/features/tools/food_screen.dart';
 import 'package:tabs_lab/src/features/tools/habits_screen.dart';
 import 'package:tabs_lab/src/features/tools/health_coach_screen.dart';
+import 'package:tabs_lab/src/features/tools/health_records_screen.dart';
 import 'package:tabs_lab/src/features/tools/key_metrics_screen.dart';
 import 'package:tabs_lab/src/features/tools/labs_screen.dart';
 import 'package:tabs_lab/src/features/tools/labs_strings.dart';
@@ -162,6 +165,14 @@ const bool pushUpViewEnabled =
 const ToolTile pushUpToolTile = ToolTile(
   'push_up_view', 'Push-Up View', Icons.fitness_center,
   PushUpViewStrings.tileDescription,
+);
+
+// Hidden until an authenticated, owner-bound adapter is explicitly wired.
+const ToolTile healthRecordsToolTile = ToolTile(
+  'health_records',
+  'Health Records',
+  Icons.medical_services_outlined,
+  'Completed visits, scans and procedures',
 );
 
 /// Labs (DRAFT, Dec 2026) — the Labs tile (ACCEPTANCE C1: same tile
@@ -326,6 +337,13 @@ class ToolsScreen extends StatefulWidget {
 
   final WrappedService? wrappedService;
 
+  /// Optional, session-bound adapter; null keeps the unfinished route hidden.
+  final HealthRecordsRepository? healthRecordsRepository;
+
+  /// Production shell supplies its authenticated owner; no network probe
+  /// for ordinary fixture ToolsScreens and signed-out shells.
+  final String? clinicalRecordsOwner;
+
   /// Injectable membership response for widget tests only.
   final Future<Map<String, dynamic>?> Function()? membershipReader;
 
@@ -346,6 +364,8 @@ class ToolsScreen extends StatefulWidget {
     this.liveLoader,
     this.liveReads,
     this.wrappedService,
+    this.healthRecordsRepository,
+    this.clinicalRecordsOwner,
     this.membershipReader,
     this.reentry,
     this.pushUpEnabledOverride,
@@ -364,6 +384,46 @@ class _ToolsScreenState extends State<ToolsScreen>
   List<ToolTile> get _availableTiles => [
     ...defaultToolTiles, if (_pushUpEnabled) pushUpToolTile,
   ];
+
+  ClinicalEventsApi? _ownedClinicalRecords;
+  int _clinicalProbe = 0;
+  HealthRecordsRepository? get _clinicalRecords =>
+      widget.healthRecordsRepository ?? _ownedClinicalRecords;
+
+  Future<void> _probeClinicalRecords() async {
+    if (widget.healthRecordsRepository != null || _ownedClinicalRecords?.active == true) return;
+    final owner = widget.clinicalRecordsOwner;
+    if (owner == null || owner.trim().isEmpty) return;
+    final request = ++_clinicalProbe;
+    final result = await ClinicalEventsApi.connect(expectedOwner: owner);
+    if (!mounted || _clinicalProbe != request ||
+        widget.clinicalRecordsOwner != owner || widget.healthRecordsRepository != null) {
+      result?.dispose();
+      return;
+    }
+    if (result == null) return;
+    _ownedClinicalRecords = result;
+    result.addListener(_clinicalOwnerChanged);
+    setState(() => _tiles = _ordered(_tiles.map((tile) => tile.id).toList()));
+  }
+
+  void _clinicalOwnerChanged() {
+    if (_ownedClinicalRecords?.active != false) return;
+    final old = _ownedClinicalRecords!;
+    old.removeListener(_clinicalOwnerChanged);
+    _ownedClinicalRecords = null;
+    if (mounted) setState(() => _tiles = _ordered(_tiles.map((tile) => tile.id).toList()));
+    scheduleMicrotask(old.dispose);
+  }
+
+  void _disposeClinicalRecords() {
+    _clinicalProbe++;
+    final old = _ownedClinicalRecords;
+    _ownedClinicalRecords = null;
+    old?.removeListener(_clinicalOwnerChanged);
+    old?.dispose();
+  }
+
   bool _editMode = false;
   bool _showPremiumOutlines = false;
   int _membershipRequest = 0;
@@ -410,6 +470,7 @@ class _ToolsScreenState extends State<ToolsScreen>
       _scroll.addListener(() => browse._offset = _scroll.offset);
     }
     _store = widget.orderStore ?? ToolOrderStore();
+    _tiles = _ordered(const []);
     _enter = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 300),
@@ -427,6 +488,7 @@ class _ToolsScreenState extends State<ToolsScreen>
     }
     _loadOrder();
     _loadLabsGate();
+    unawaited(_probeClinicalRecords());
     unawaited(_loadMembership());
   }
 
@@ -478,12 +540,14 @@ class _ToolsScreenState extends State<ToolsScreen>
     }
     _loadOrder();
     _loadLabsGate();
+    unawaited(_probeClinicalRecords());
     unawaited(_loadMembership());
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      unawaited(_probeClinicalRecords());
       unawaited(_loadMembership(refresh: _showPremiumOutlines));
     }
   }
@@ -551,9 +615,13 @@ class _ToolsScreenState extends State<ToolsScreen>
   /// Labs (DRAFT): the tile list for this session — defaults, the saved
   /// order applied, and the Labs tile placed when the gate passed.
   List<ToolTile> _ordered(List<String> saved) {
-    if (!_labsEnabled) return applyTileOrder(_availableTiles, saved);
+    final defaults = [
+      ..._availableTiles,
+      if (_clinicalRecords?.active == true) healthRecordsToolTile,
+    ];
+    if (!_labsEnabled) return applyTileOrder(defaults, saved);
     return placeLabsTile(
-        applyTileOrder([..._availableTiles, labsToolTile], saved), saved);
+        applyTileOrder([...defaults, labsToolTile], saved), saved);
   }
 
   /// Applies a Labs gate verdict to the tile list (the seed and
@@ -614,6 +682,7 @@ class _ToolsScreenState extends State<ToolsScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _disposeClinicalRecords();
     widget.reentry?.removeListener(_onTabReentered);
     _enter.dispose();
     _scroll.dispose();
@@ -633,6 +702,18 @@ class _ToolsScreenState extends State<ToolsScreen>
     });
   }
 
+  @override
+  void didUpdateWidget(covariant ToolsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.healthRecordsRepository,
+        widget.healthRecordsRepository) ||
+        oldWidget.clinicalRecordsOwner != widget.clinicalRecordsOwner) {
+      _disposeClinicalRecords();
+      _tiles = _ordered(_tiles.map((tile) => tile.id).toList());
+      unawaited(_probeClinicalRecords());
+    }
+  }
+
   Future<void> _saveOrder() =>
       _store.saveOrder(_tiles.map((t) => t.id).toList());
 
@@ -642,6 +723,8 @@ class _ToolsScreenState extends State<ToolsScreen>
     if (_editMode) return;
     final migraine = widget.migraineController;
     if (tile.id == _migraineAttackTile.id && migraine == null) return;
+    final records = _clinicalRecords;
+    if (tile.id == healthRecordsToolTile.id && records?.active != true) return;
     final Widget screen = switch (tile.id) {
       'migraine_attack' => _MigraineAttackToolPage(controller: migraine!),
       'habits' => const HabitsScreen(),
@@ -669,6 +752,7 @@ class _ToolsScreenState extends State<ToolsScreen>
       'runs' => const RunsToolScreen(),
       'push_up_view' when _pushUpEnabled => widget.pushUpScreenBuilder?.call() ?? const PushUpViewScreen(),
       'labs' => const LabsScreen(),
+      'health_records' => HealthRecordsScreen(repository: records!),
       'water' => const WaterScreen(),
       'lean_test' => const LeanTestScreen(),
       _ => ToolPlaceholderScreen(tile: tile),
