@@ -187,6 +187,30 @@ void main() {
     await expectReplays(tester, file);
   });
 
+  testWidgets('before launch, Tools entry shows the live countdown', (tester) async {
+    await pumpEntry(tester, now: DateTime.utc(2026, 12, 30, 6));
+    expect(find.byKey(_notReady), findsOneWidget);
+    expect(find.text('COMING SOON'), findsOneWidget);
+    expect(
+      tester.widget<Text>(find.byKey(const ValueKey('wrappedCountdown_DAYS'))).data,
+      '01',
+    );
+    expect(
+      tester.widget<Text>(find.byKey(const ValueKey('wrappedCountdown_HRS'))).data,
+      '01',
+    );
+    expect(backend.calls, ['fetch:2026']);
+    expect(viewed, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('before launch, existing saved video takes precedence', (tester) async {
+    final file = save('id-a');
+    await pumpEntry(tester, now: DateTime.utc(2026, 12, 30, 6));
+    expect(find.text('COMING SOON'), findsNothing);
+    await expectReplays(tester, file);
+  });
+
   testWidgets('no payload + no saved video: not-ready', (tester) async {
     await pumpEntry(tester);
     expectNotReady();
