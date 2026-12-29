@@ -1050,12 +1050,18 @@ class HealthHistoryStore {
     _clearSnapshot();
   }
 
-  // Invalidate queued payloads built from the previous memory image.
-  int _snapshotEpoch = 0;
+  // Readings applied to memory but not yet confirmed durable; a
+  // failed persist replays them after reloading the disk truth.
   final _pendingReadings = <({DailyBiometrics row, int? obtainedAtMs})>[];
 
+  // Bumped when a failed persist reloads the disk truth into memory
+  // (_reloadAfterFailure). A snapshot queued before that recovery was
+  // built from the pre-recovery image and must not write afterwards:
+  // the fence the recovery adopted belongs to the reconciled state,
+  // never to a stale queued payload.
+  int _recoveryEpoch = 0;
+
   void _clearSnapshot() {
-    _snapshotEpoch++;
     _pendingReadings.clear();
     _days.clear();
     _scoreMeta.clear();
@@ -2272,6 +2278,7 @@ class HealthHistoryStore {
     if (!stampIsCurrent(owner)) return;
     final pending = _pendingReadings.toList();
     _clearSnapshot();
+    _recoveryEpoch++;
     _ownerEmail = owner.email;
     if (!readable) return;
     _warmed = true;
@@ -2314,7 +2321,7 @@ class HealthHistoryStore {
     // The slot may still hold another account's only copy.
     if (_slot.unsettled || _claimOwed) return false;
     final owner = ownerStamp;
-    final epoch = _snapshotEpoch;
+    final recoveryEpoch = _recoveryEpoch;
     final submitted = _pendingReadings.toSet();
     try {
       // Capture exactly the submission-time rows and scalar metadata.
@@ -2355,14 +2362,20 @@ class HealthHistoryStore {
       );
       var written = false;
       await _chainDisk(() async {
-        if (epoch != _snapshotEpoch || !stampIsCurrent(owner)) return;
+        // A snapshot queued before a recovery must not write: its
+        // image predates the disk truth the recovery adopted. An
+        // account switch is NOT a recovery — a save queued before a
+        // switch must still land so the switch can park it under its
+        // own owner (see _dropForSwitch, which keeps the fence for
+        // exactly this), and the ordered chain gives a later
+        // logout/delete the final say.
+        if (recoveryEpoch != _recoveryEpoch) return;
         var refused = false;
         try {
           final payload = snapshot.days.length < 90
               ? _encodeHistorySnapshot(snapshot)
               : await compute(_encodeHistorySnapshot, snapshot,
                   debugLabel: 'encode-health-history');
-          if (!stampIsCurrent(owner)) return;
           final wf = _writeFenced;
           if (wf != null) {
             final committed = await wf(storageKey, payload, _diskFence);
@@ -2370,12 +2383,11 @@ class HealthHistoryStore {
               refused = true;
               return;
             }
-            if (!stampIsCurrent(owner)) return;
             _diskFence = committed;
           } else {
             await _slot.writeActive(payload);
           }
-          written = stampIsCurrent(owner);
+          written = true;
           if (written) {
             _pendingReadings.removeWhere(
                 (reading) => submitted.contains(reading));
