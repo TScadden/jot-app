@@ -75,6 +75,15 @@ class WrappedService {
     return years;
   }
 
+  /// Years whose locally saved video the entry screen may replay
+  /// when [fetchAvailable] answers null, newest first. Unlike
+  /// [candidateYears], the previous year stays listed after
+  /// January: the file is the user's own and has no server window.
+  List<int> localReplayYears() {
+    final year = _now().year;
+    return [year, year - 1];
+  }
+
   /// The newest candidate year's payload with a non-empty deck,
   /// or null when the user has no Wrapped yet. Never throws.
   Future<WrappedPayload?> fetchAvailable() async {

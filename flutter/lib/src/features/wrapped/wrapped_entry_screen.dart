@@ -8,6 +8,8 @@ import 'package:tabs_lab/src/theme/slide_page_route.dart';
 
 import 'wrapped_models.dart';
 import 'wrapped_service.dart';
+import 'wrapped_video_player.dart';
+import 'wrapped_video_store.dart';
 import 'wrapped_viewer.dart';
 
 /// The quiet permanent entry point for Wrapped (DESIGN §2): the
@@ -16,9 +18,15 @@ import 'wrapped_viewer.dart';
 /// NYE (or for an account with no Wrapped) it shows a plain
 /// not-ready state. Opening the deck from here also stamps it
 /// viewed, exactly like the presented moment does.
+///
+/// When no payload is available (offline, or the server's viewing
+/// window has closed) but the signed-in account saved its Wrapped
+/// video on this device, the screen offers to replay that file. The
+/// replay is local only: no deck, no viewed stamp, no server call.
 class WrappedEntryScreen extends StatefulWidget {
   final WrappedService? wrappedService;
   final SessionStore? sessionStore;
+  final WrappedVideoStore? videoStore; // [WrappedVideoStore.instance]
 
   /// Set only on the push-tap route: the presentation service this
   /// screen claimed in [routeForPushTap]. The screen releases the
@@ -29,6 +37,7 @@ class WrappedEntryScreen extends StatefulWidget {
     super.key,
     this.wrappedService,
     this.sessionStore,
+    this.videoStore,
     this.pushTapClaim,
   });
 
@@ -48,6 +57,7 @@ class WrappedEntryScreen extends StatefulWidget {
     WrappedPresentationService? presentation,
     WrappedService? wrappedService,
     SessionStore? sessionStore,
+    WrappedVideoStore? videoStore,
     bool reducedMotion = false,
   }) {
     final held = presentation ?? WrappedPresentationService.instance;
@@ -58,6 +68,7 @@ class WrappedEntryScreen extends StatefulWidget {
       builder: (_) => WrappedEntryScreen(
         wrappedService: wrappedService,
         sessionStore: sessionStore,
+        videoStore: videoStore,
         pushTapClaim: held,
       ),
     );
@@ -67,10 +78,16 @@ class WrappedEntryScreen extends StatefulWidget {
   State<WrappedEntryScreen> createState() => _WrappedEntryScreenState();
 }
 
+typedef _Owner = ({int generation, String id, String email});
+typedef _Replay = ({_Owner owner, int year, WrappedVideoPlaybackSource source});
+
 class _WrappedEntryScreenState extends State<WrappedEntryScreen> {
   bool _loading = true;
   bool _opened = false;
   bool _claimReleased = false;
+  bool _openingReplay = false;
+
+  _Replay? _replay;
 
   WrappedService get _wrapped => widget.wrappedService ?? WrappedService();
 
@@ -93,12 +110,123 @@ class _WrappedEntryScreenState extends State<WrappedEntryScreen> {
     widget.pushTapClaim?.releasePushTapClaim(shown: shown, email: email);
   }
 
+  // Read one consistent snapshot under the session lock. Never hold the
+  // lock across file I/O, which could otherwise delay logout.
+  Future<_Owner?> _currentOwner() async {
+    final session = widget.sessionStore ?? SessionStore();
+    try {
+      return await session.withCredentials<_Owner?>((generation) async {
+        if (generation == null || (await session.readToken() ?? '').isEmpty) {
+          return null;
+        }
+        final id = (await session.readUserId() ?? '').trim();
+        final email = (await session.readEmail() ?? '').trim();
+        if (id.isEmpty && email.isEmpty) return null;
+        return (generation: generation, id: id, email: email);
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<_Replay?> _findSavedVideo({_Replay? offered}) async {
+    final owner = await _currentOwner();
+    if (!mounted ||
+        owner == null ||
+        (offered != null && offered.owner != owner)) {
+      return null;
+    }
+    final store = widget.videoStore ?? WrappedVideoStore.instance;
+    final years = offered == null
+        ? _wrapped.localReplayYears()
+        : [offered.year];
+    for (final year in years) {
+      final file = await store.localFile(
+        year: year,
+        owner: owner.id.isEmpty ? owner.email : owner.id,
+      );
+      if (!mounted) return null;
+      if (file != null) {
+        return (
+          owner: owner,
+          year: year,
+          source: WrappedVideoPlaybackSource.local(file),
+        );
+      }
+      // A hit is checked by the caller immediately before display or playback.
+      if (await _currentOwner() != owner || !mounted) return null;
+    }
+    return null;
+  }
+
+  Future<void> _playSavedVideo() async {
+    final offered = _replay;
+    if (_openingReplay || offered == null) return;
+    _openingReplay = true;
+    try {
+      final saved = await _findSavedVideo(offered: offered);
+      if (!mounted) return;
+      if (saved == null || await _currentOwner() != saved.owner) {
+        if (mounted) setState(() => _replay = null);
+        return;
+      }
+      if (!mounted) return;
+      await Navigator.of(context).push(
+        InPlacePageRoute<void>(
+          builder: (_) =>
+              WrappedVideoPlayerScreen(source: saved.source, year: saved.year),
+        ),
+      );
+      if (!mounted) return;
+      if (await _currentOwner() != saved.owner && mounted) {
+        setState(() => _replay = null);
+      }
+    } finally {
+      _openingReplay = false;
+    }
+  }
+
+  Widget _buildReplay(int year) {
+    return Column(
+      key: const ValueKey('wrappedLocalReplay'),
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          'Your $year Wrapped video is saved on this device.',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: NotelColors.textSecondary,
+            fontSize: 15,
+            height: 1.5,
+          ),
+        ),
+        const SizedBox(height: 20),
+        FilledButton.icon(
+          key: const ValueKey('wrappedLocalReplayButton'),
+          style: FilledButton.styleFrom(
+            backgroundColor: NotelColors.primary,
+            foregroundColor: Colors.white,
+          ),
+          onPressed: () => unawaited(_playSavedVideo()),
+          icon: const Icon(Icons.play_circle_outline),
+          label: const Text('Watch video'),
+        ),
+      ],
+    );
+  }
+
   Future<void> _load() async {
     final payload = await _wrapped.fetchAvailable();
     if (!mounted) return;
     if (payload == null) {
       _releaseClaim();
-      setState(() => _loading = false);
+      final saved = await _findSavedVideo();
+      final valid = saved != null && await _currentOwner() == saved.owner;
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _replay = valid ? saved : null;
+      });
       return;
     }
     String? email;
@@ -144,17 +272,19 @@ class _WrappedEntryScreenState extends State<WrappedEntryScreen> {
             ? const CircularProgressIndicator(color: NotelColors.primary)
             : Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 32),
-                child: Text(
-                  "Your Wrapped isn't ready yet. "
-                  'It arrives at the end of the year.',
-                  key: const ValueKey('wrappedNotReady'),
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: NotelColors.textSecondary,
-                    fontSize: 15,
-                    height: 1.5,
-                  ),
-                ),
+                child: _replay != null
+                    ? _buildReplay(_replay!.year)
+                    : Text(
+                        "Your Wrapped isn't ready yet. "
+                        'It arrives at the end of the year.',
+                        key: const ValueKey('wrappedNotReady'),
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: NotelColors.textSecondary,
+                          fontSize: 15,
+                          height: 1.5,
+                        ),
+                      ),
               ),
       ),
     );
