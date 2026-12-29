@@ -87,6 +87,7 @@ class StreakStore {
     _claimedOwner = null;
     _loaded = false;
     _dirty = false;
+    _installWrite = null;
   }
 
   StreakState? _state;
@@ -97,6 +98,9 @@ class StreakStore {
   String? _claimedOwner;
   bool _loaded = false;
   bool _dirty = false;
+
+  /// The latest write started by [_installAndPush].
+  Future<bool>? _installWrite;
 
   /// The in-memory state, once loaded. Null until [ensureLoaded].
   StreakState? get state => _state;
@@ -441,7 +445,7 @@ class StreakStore {
     if (next != effective) _dirty = true;
     if (_dirty) {
       _dirty = false;
-      unawaited(_persist());
+      _installWrite = _persist();
     }
     if (pullSucceeded && push != null) {
       final settledJson = jsonEncode(next.toJson());
@@ -856,22 +860,35 @@ class StreakStore {
     }
   }
 
-  Future<void> _persist() async {
+  /// Whether the installed record is on disk. Waits for the write
+  /// the last evaluation started, and retries it once if it failed.
+  Future<bool> confirmPersisted() async {
+    final running = _installWrite;
+    if (running != null && await running) return true;
+    if (!await _persist()) return false;
+    _dirty = false;
+    return true;
+  }
+
+  /// True when the record was written. Never throws.
+  Future<bool> _persist() async {
     // C-04 — gated on a successful load, mirroring
     // HealthHistoryStore's `if (!_warmed) return;`: after a failed
     // read the in-memory image is not the disk record, and writing
     // it would overwrite the true blob (stamped ownerEmail: null).
-    if (!_loaded) return;
+    if (!_loaded) return false;
     final s = _state;
-    if (s == null) return;
+    if (s == null) return false;
     try {
       await _write(
         storageKey,
         jsonEncode({'ownerEmail': _ownerEmail, 'state': s.toJson()}),
       );
+      return true;
     } catch (_) {
       // In-memory state survives; the next evaluation retries.
       _dirty = true;
+      return false;
     }
   }
 

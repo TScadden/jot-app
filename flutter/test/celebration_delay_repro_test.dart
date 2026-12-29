@@ -46,6 +46,7 @@ import 'package:tabs_lab/src/data/streak_engine.dart';
 import 'package:tabs_lab/src/data/streak_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/tabs_day.dart';
+import 'package:tabs_lab/src/data/today_summary.dart' show dateStrOf;
 import 'package:tabs_lab/src/data/weather_api.dart';
 import 'package:tabs_lab/src/features/home/home_screen.dart';
 import 'package:tabs_lab/src/features/home/streak_celebration_presenter.dart';
@@ -113,6 +114,27 @@ class _DelayServer {
   Completer<void>? pullAfterHabitGate;
   bool refuseHabit = false;
 
+  /// Adds a second outstanding habit ("Walk").
+  bool twoHabits = false;
+  final Set<String> walkLogDates = {};
+
+  /// The optimization baseline's long account: one log entry per day
+  /// for the three years before today.
+  void seedThreeYears() {
+    final now = DateTime.now();
+    for (var i = 1; i <= 1095; i++) {
+      serverEntries.add({
+        'id': 1000 + i,
+        'categoryId': 1,
+        'body': 'sample',
+        'chips': '[]',
+        'manualText': 'sample',
+        'timestamp': DateTime(now.year, now.month, now.day - i, 12)
+            .millisecondsSinceEpoch,
+      });
+    }
+  }
+
   _DelayServer() {
     final now = DateTime.now();
     final checkInTs =
@@ -160,7 +182,10 @@ class _DelayServer {
   Future<http.Response> _handle(http.Request request) async {
     if (request.url.path == '/api/sync/pull') {
       final gate = pullAfterHabitGate;
-      if (habitLogDates.isNotEmpty && gate != null) await gate.future;
+      if ((habitLogDates.isNotEmpty || walkLogDates.isNotEmpty) &&
+          gate != null) {
+        await gate.future;
+      }
       return http.Response(jsonEncode(_pullBody()), 200);
     }
     if (request.url.path == '/api/habits/log') {
@@ -171,10 +196,11 @@ class _DelayServer {
       // habit reconciliation change (1f23919, Dec 15, 2026).
       final log = jsonDecode(request.body) as Map<String, dynamic>;
       final date = log['completed_date'] as String;
+      final dates = log['habit_id'] == 'h2' ? walkLogDates : habitLogDates;
       if (log['is_completed'] == true) {
-        habitLogDates.add(date);
+        dates.add(date);
       } else {
-        habitLogDates.remove(date);
+        dates.remove(date);
       }
       return http.Response('{"success":true}', 200);
     }
@@ -188,6 +214,13 @@ class _DelayServer {
               'target_time': 'Anytime',
               'logs': habitLogDates.toList(),
             },
+            if (twoHabits)
+              {
+                'id': 'h2',
+                'title': 'Walk',
+                'target_time': 'Anytime',
+                'logs': walkLogDates.toList(),
+              },
           ],
         }),
         200,
@@ -374,7 +407,11 @@ void main() {
       );
     });
 
-    Future<void> pumpHome(WidgetTester tester) async {
+    // Whole-store history writes made by the injected history store.
+    var historyWrites = 0;
+
+    Future<void> pumpHome(WidgetTester tester,
+        {List<DailyBiometrics> history = const []}) async {
       final backend = TabsBackend(
         client: server.client,
         sessionStore: FakeSessionStore()
@@ -388,6 +425,7 @@ void main() {
       scoreStore.debugSetStore(
         read: (k) async => disk[k],
         write: (k, v) async {
+          if (k == HealthHistoryStore.storageKey) historyWrites++;
           disk[k] = v;
         },
         delete: (k) async {
@@ -395,6 +433,14 @@ void main() {
         },
       );
       scoreStore.debugReset();
+      if (history.isNotEmpty) {
+        await tester.runAsync(() async {
+          await scoreStore.clearIfOwnerMismatch('tysonscadden@gmail.com');
+          await scoreStore.mergeRefresh(history);
+        });
+        expect(disk[HealthHistoryStore.storageKey]!.length,
+            greaterThan(100000));
+      }
       tester.view.physicalSize = const Size(1170, 2532);
       tester.view.devicePixelRatio = 3.0;
       addTearDown(tester.view.reset);
@@ -520,6 +566,86 @@ void main() {
       await _pumpReal(tester);
     });
     }
+
+    testWidgets(
+        'three-year account: the last task celebrates while an earlier '
+        "task's History mirror and refresh are still pulling, with no "
+        'whole-history write', (tester) async {
+      server
+        ..twoHabits = true
+        ..seedThreeYears();
+      final snapshotDisk = <String, String>{};
+      final snapshotWrites = <int>[];
+      OfflineSyncSnapshot.instance.debugSetStore(
+        read: (k) async => snapshotDisk[k],
+        write: (k, v) async {
+          snapshotWrites.add(v.length);
+          snapshotDisk[k] = v;
+        },
+        delete: (k) async {
+          snapshotDisk.remove(k);
+        },
+      );
+      final now = DateTime.now();
+      await pumpHome(tester, history: [
+        for (var i = 1; i <= 1095; i++)
+          DailyBiometrics(
+            date: dateStrOf(DateTime(now.year, now.month, now.day - i, 12)),
+            restingHrBpm: 55 + (i % 12),
+            sleepMinutes: 380 + (i % 90),
+            deepSleepMinutes: 60 + (i % 40),
+            caloriesKcal: 1700 + (i % 500),
+            hrvRmssdMs: (35 + (i % 25)).toDouble(),
+            spikeCount: 20 + (i % 60),
+          ),
+      ]);
+      await _pumpReal(tester, rounds: 24);
+      await tester.ensureVisible(find.byType(TodaySummaryCard));
+      await tester.pump();
+      await tester.tap(find.text('Today Summary'));
+      await _pumpReal(tester, rounds: 6);
+      expect(find.text('Stretch'), findsOneWidget);
+      expect(find.text('Walk'), findsOneWidget);
+      expect(
+          await OfflineSyncSnapshot.instance
+              .habits(owner: 'tysonscadden@gmail.com'),
+          hasLength(2));
+      expect(snapshotWrites.last, greaterThan(100000),
+          reason: 'the fixture snapshot holds the whole log history');
+
+      server.pullAfterHabitGate = Completer<void>();
+      snapshotWrites.clear();
+      historyWrites = 0;
+
+      await tester.tap(find.byTooltip('Mark complete').first);
+      await _pumpReal(tester, rounds: 4);
+      expect(find.byType(StreakCelebrationScreen), findsNothing,
+          reason: 'one task is still outstanding');
+
+      await tester.tap(find.byTooltip('Mark complete').first);
+      for (var i = 0; i < 200; i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)));
+        await tester.pump();
+        if (find.byType(StreakCelebrationScreen).evaluate().isNotEmpty) break;
+      }
+
+      expect(find.byType(StreakCelebrationScreen), findsOneWidget,
+          reason: 'the last task must not wait for the first one\'s '
+              'full pull');
+      expect(server.pullAfterHabitGate!.isCompleted, isFalse);
+      expect(server.habitLogCalls, 2);
+      expect(streakDisk[StreakStore.storageKey], contains(todayStr),
+          reason: 'durably recorded before it is celebrated');
+      expect(historyWrites, 0,
+          reason: 'the completion never serializes the health history');
+      expect(snapshotWrites, isEmpty,
+          reason: 'the completion never serializes the log history');
+
+      server.pullAfterHabitGate!.complete();
+      repo.openGate();
+      await _pumpReal(tester);
+    });
 
     testWidgets('a refused final habit never produces a celebration', (tester) async {
       await pumpHome(tester);

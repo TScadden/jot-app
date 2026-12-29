@@ -621,6 +621,11 @@ class _HomeScreenState extends State<HomeScreen>
   bool _completionRefreshPending = false;
   bool _completionLocalFirstPending = false;
 
+  /// The local-evidence evaluation that runs beside a chain already
+  /// busy with a network one (see [_runLocalCompletionEvaluation]).
+  bool _localCompletionRunning = false;
+  bool _localCompletionPending = false;
+
   /// Celebration-delay fix (Nov 23, 2026) — the Today Summary
   /// surface's direct completion trigger. The card reports every
   /// landed plan write (habit toggle, reminder toggle, med

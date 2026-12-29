@@ -268,7 +268,13 @@ extension _HomeCompletion on _HomeScreenState {
     _completionPending = true;
     _completionRefreshPending |= refreshEntries;
     _completionLocalFirstPending |= localFirst;
-    if (_completionDrainRunning) return;
+    if (_completionDrainRunning) {
+      // The running evaluation may be waiting on a full sync pull (an
+      // earlier task's refresh, a resume). The last task must not queue
+      // behind it when the local evidence already completes the day.
+      if (localFirst) _runLocalCompletionEvaluation();
+      return;
+    }
     _completionDrainRunning = true;
     _completionEvalChain = _completionEvalChain.then((_) async {
       try {
@@ -290,6 +296,26 @@ extension _HomeCompletion on _HomeScreenState {
         _completionDrainRunning = false;
       }
     });
+  }
+
+  /// Evaluates from local evidence at once, beside the serialized
+  /// chain. The watcher lets only one evaluation fire a day, and the
+  /// chain still runs the authoritative evaluation afterwards. A task
+  /// that lands during a pass earns one more pass.
+  void _runLocalCompletionEvaluation() {
+    _localCompletionPending = true;
+    if (_localCompletionRunning) return;
+    _localCompletionRunning = true;
+    unawaited(() async {
+      try {
+        while (mounted && _localCompletionPending) {
+          _localCompletionPending = false;
+          await _evaluateSummaryCompletion(localOnly: true);
+        }
+      } finally {
+        _localCompletionRunning = false;
+      }
+    }());
   }
 
   /// Re-reads the pulled entries and re-derives Home's merged
@@ -484,6 +510,8 @@ extension _HomeCompletion on _HomeScreenState {
         localOnly: localOnly,
       );
       if (!mounted) return false;
+      // A window that opened meanwhile belongs to the chain's evaluation.
+      if (localOnly && _grace?.activeWindow != null) return false;
       // Vera C2 (binding): the resolution above is awaited, and
       // the grace window can END while it is in flight — expiry at
       // the deadline, a backgrounding, any end reason — after
@@ -520,7 +548,7 @@ extension _HomeCompletion on _HomeScreenState {
           fireableDayStartOverride: graceWindow?.closingDayStart,
           evidenceWindowEnd: graceWindow?.deadline,
           graceStillActive: graceWindow == null
-              ? null
+              ? (localOnly ? () => _grace?.activeWindow == null : null)
               : () => identical(_grace?.activeWindow, graceWindow),
           journalOwner: SummaryCompletionJournal.instance.isEnabled
               ? await _backend.readEmail()
@@ -531,7 +559,9 @@ extension _HomeCompletion on _HomeScreenState {
         }
         return fired;
       } finally {
-        _pendingCompletionDayStart = null;
+        // A local pass can overlap the chain's evaluation, whose closing
+        // day it must not clear.
+        if (!localOnly) _pendingCompletionDayStart = null;
       }
     } catch (_) {
       // A failed evaluation fires nothing; the next trigger

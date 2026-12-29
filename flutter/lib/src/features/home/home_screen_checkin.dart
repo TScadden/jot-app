@@ -175,11 +175,15 @@ extension _HomeCheckIn on _HomeScreenState {
   /// check-in's re-check precedent, mirrored from _commitFlare).
   /// A failed pull falls back to the local merged view — the
   /// outbox allocation + stage still guard the write, exactly as
-  /// the shipped flare commit behaved on a null pull.
+  /// the shipped flare commit behaved on a null pull. A pull slower
+  /// than [maxWait] counts as failed.
   Future<({List<QuickLogEntry> fresh, List<QuickLogEntry> merged, bool pullOk})>
-      _freshCommitContext() async {
+      _freshCommitContext({Duration? maxWait}) async {
     _backend.invalidateSyncPull();
-    final pull = await _backend.fetchSyncPull();
+    final fetch = _backend.fetchSyncPull();
+    final pull = maxWait == null
+        ? await fetch
+        : await fetch.timeout(maxWait, onTimeout: () => null);
     if (pull == null) {
       return (fresh: _mergedEntries, merged: _mergedEntries, pullOk: false);
     }
@@ -312,7 +316,11 @@ extension _HomeCheckIn on _HomeScreenState {
       int level) async {
     final categoryId = _feelingCategoryId;
     if (categoryId == null) return null;
-    final ctx = await _freshCommitContext();
+    // The check-in can be the day's last task, and the pull carries the
+    // whole log history. Once today's entries are known, wait for the
+    // duplicate check only briefly before staging from the local view.
+    final ctx = await _freshCommitContext(
+        maxWait: _knownEntryBase ? const Duration(seconds: 2) : null);
     final resolvedId = _feelingCategoryId ?? categoryId;
     if (hasFeelingCheckIn(ctx.merged, moodCategoryId: resolvedId)) {
       _deriveCheckInState(ctx.fresh);

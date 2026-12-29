@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -365,7 +364,12 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
 
   /// Records the parts of a successful sync pull the offline views
   /// read. Never throws.
-  Future<void> savePull(Map<String, dynamic> body, {String? owner}) async {
+  ///
+  /// The blob holds every log entry, so its write grows with the
+  /// account. A caller holding the session lock passes [persist]
+  /// false and calls [persistNow] after releasing it.
+  Future<void> savePull(Map<String, dynamic> body,
+      {String? owner, bool persist = true}) async {
     if (!_isCurrentLease(await _ensureFor(owner))) return;
     final entries = body['entries'];
     final categories = body['categories'];
@@ -390,8 +394,13 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
       }
     }
     _savedAtMs = DateTime.now().millisecondsSinceEpoch;
-    await _persist();
+    if (persist) await _persist();
   }
+
+  /// Writes the whole snapshot as memory holds it now. The owner and
+  /// the rows are read together, so a call that lands after an account
+  /// change can only write the new account's own data (or nothing).
+  Future<void> persistNow() => _persist();
 
   /// Display-only tool fields. Do not copy the whole private profile,
   /// arbitrary metadata, or the notes pseudo-list into the Lists view.
@@ -453,6 +462,11 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
 
   /// Apply a server-acknowledged check-in to a previously confirmed roster.
   /// Never creates a missing habit or treats an absent roster as empty.
+  ///
+  /// Memory only: this runs between the last check-in and the streak
+  /// screen, and the blob holds the account's whole log history. The
+  /// server already holds the check-in; the caller writes the display
+  /// copy with [persistNow] after its History mirror.
   Future<void> applyConfirmedHabitLog({required String habitId,
     required String date, required bool completed, String? owner}) async {
     if (!_isCurrentLease(await _ensureFor(owner))) return;
@@ -473,18 +487,17 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
     _habits = [for (final raw in rows)
       if (identical(raw, row)) {...row, 'logs': logs} else raw];
     _cachedHabits = null;
-    // The server already durably confirmed this action; refresh the local
-    // memory immediately and persist the display snapshot without waiting.
-    unawaited(_persist());
   }
 
   /// Records a habits list the server actually answered with (the
   /// raw `habits` rows of `GET /api/habits`). Never throws.
-  Future<void> saveHabits(List<dynamic> rawHabits, {String? owner}) async {
+  /// [persist] as in [savePull].
+  Future<void> saveHabits(List<dynamic> rawHabits,
+      {String? owner, bool persist = true}) async {
     if (!_isCurrentLease(await _ensureFor(owner))) return;
     _habits = rawHabits;
     _cachedHabits = null;
-    await _persist();
+    if (persist) await _persist();
   }
 
   /// Read the already hydrated History snapshot without opening storage or
@@ -939,16 +952,18 @@ class SummaryCompletionJournal extends _OwnedBlobStore {
       };
 
   /// Records that [day]'s Daily Summary completed at [at]. The
-  /// earliest moment for a day is kept. Never throws.
-  Future<void> record(String day, DateTime at, {String? owner}) async {
-    if (!_isCurrentLease(await _ensureFor(owner))) return;
+  /// earliest moment for a day is kept. Never throws. True only when
+  /// the completion is on disk: this small blob (at most [retention]
+  /// days) is the durable receipt the celebration waits for.
+  Future<bool> record(String day, DateTime at, {String? owner}) async {
+    if (!_isCurrentLease(await _ensureFor(owner))) return false;
     final ms = at.millisecondsSinceEpoch;
     final prior = _completions[day];
-    if (prior != null && prior <= ms) return;
+    if (prior != null && prior <= ms) return _persistConfirmed();
     _completions[day] = ms;
     _reconciled.remove(day);
     _prune(at);
-    await _persist();
+    return _persistConfirmed();
   }
 
   /// Completions not yet confirmed against a server-answered record.

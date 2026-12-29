@@ -1088,33 +1088,54 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
   /// reload runs once, when the last queued link's write has
   /// landed (chain drain — see [_queuedActions]), not after
   /// every link.
-  void _enqueueAction(Future<void> Function() write) {
+  ///
+  /// The next link starts when this one calls `release` (its check-in
+  /// landed), not when its History mirror, reminder projection or
+  /// reload ends. Those each cost network round trips, and the last
+  /// task of the day used to wait for all of them for every task
+  /// before it. The loader still orders the History writes.
+  void _enqueueAction(Future<void> Function(VoidCallback release) write) {
     _queuedActions++;
-    _actionChain = _actionChain.then((_) async {
-      try {
-        await write();
-      } catch (_) {
-        // A background write failure must never wedge the chain
-        // or surface as a crash; the drain reload below (or the
-        // next mount's load) re-reads the truth.
+    _actionChain = _actionChain.then((_) {
+      final landed = Completer<void>();
+      void release() {
+        if (!landed.isCompleted) landed.complete();
       }
-      // Celebration-delay fix: the write has landed (or failed —
-      // a failed write simply evaluates against unchanged
-      // evidence and fires nothing). Notify the host NOW, before
-      // the drain reload, so a completing write queues its Home
-      // completion evaluation at the earliest honest moment.
-      widget.onPlanActionLanded?.call();
-      _queuedActions--;
-      if (_queuedActions == 0) {
-        try {
-          await _load(includeTrends: false);
-        } catch (_) {
-          // Same contract as the write above: a failed reload
-          // leaves the last honest state on screen; the next
-          // mount's load re-reads the truth.
-        }
-      }
+
+      unawaited(_runAction(write, release));
+      return landed.future;
     });
+  }
+
+  Future<void> _runAction(
+    Future<void> Function(VoidCallback release) write,
+    VoidCallback release,
+  ) async {
+    try {
+      await write(release);
+    } catch (_) {
+      // A background write failure must never wedge the chain
+      // or surface as a crash; the drain reload below (or the
+      // next mount's load) re-reads the truth.
+    } finally {
+      release();
+    }
+    // Celebration-delay fix: the write has landed (or failed —
+    // a failed write simply evaluates against unchanged
+    // evidence and fires nothing). Notify the host NOW, before
+    // the drain reload, so a completing write queues its Home
+    // completion evaluation at the earliest honest moment.
+    widget.onPlanActionLanded?.call();
+    _queuedActions--;
+    if (_queuedActions == 0) {
+      try {
+        await _load(includeTrends: false);
+      } catch (_) {
+        // Same contract as the write above: a failed reload
+        // leaves the last honest state on screen; the next
+        // mount's load re-reads the truth.
+      }
+    }
   }
 
   /// If local persistence fails, restore the row rather than leaving
@@ -1148,7 +1169,7 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
     // the row — no slide-and-stay, no phantom completion.
     _habitWriteRefused = false;
     _slideOrVanish(item, _renderedIndexOf(item));
-    _enqueueAction(() async {
+    _enqueueAction((release) async {
       var habitNotFound = false;
       final ok = switch (item.kind) {
         // Reminders train (Dec 1, 2026): reminder rows are never
@@ -1158,7 +1179,10 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
         PlanItemKind.reminder => true,
         PlanItemKind.habit => await _loader.setHabitCompleted(
             item, true, onHabitNotFound: () => habitNotFound = true,
-            onPrimaryLanded: widget.onPlanActionLanded),
+            onPrimaryLanded: () {
+              release();
+              widget.onPlanActionLanded?.call();
+            }),
         PlanItemKind.medication => true, // unreachable (guard above)
       };
       if (!ok) {
