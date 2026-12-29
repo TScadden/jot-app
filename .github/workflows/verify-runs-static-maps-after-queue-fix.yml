@@ -32,7 +32,7 @@ jobs:
           export MONACO_CAPTURE_OUT="$PWD/build/static-route-proof"
           export MATERIAL_ICONS_OTF="$(dirname "$(command -v flutter)")/cache/artifacts/material_fonts/MaterialIcons-Regular.otf"
           flutter test --reporter expanded test/run_static_offline_route_test.dart test/run_vector_basemap_test.dart test/run_heat_map_screen_test.dart test/run_file_parser_test.dart test/run_import_service_test.dart test/run_store_test.dart test/runs_auto_merge_test.dart test/runs_auto_widget_test.dart test/runs_tool_screen_test.dart test/runs_dashboard_test.dart test/run_workout_sync_tombstone_test.dart test/runs_auto_sync_summary_test.dart test/workout_sync_service_test.dart test/workout_sync_store_test.dart test/workout_sync_history_test.dart test/workout_sync_diagnostics_test.dart test/health_connect_r12b_test.dart test/health_connect_test.dart test/settings_r29_test.dart test/workout_deletion_barrier_test.dart test/r19c_instant_render_test.dart
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: integrated-static-route-proof
           path: flutter/build/static-route-proof/

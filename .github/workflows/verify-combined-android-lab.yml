@@ -28,7 +28,7 @@ jobs:
           ONBOARDING_CAPTURE_OUT="$PWD/build/onboarding-preview" flutter test --dart-define=TABS_UNIVERSAL_ONBOARDING=true --reporter expanded test/universal_onboarding_actual_capture_test.dart
       - name: Archive actual Flutter captures (synthetic account)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tabs-combined-android-lab-real-ui-preview
           path: flutter/build/onboarding-preview/*.png
@@ -42,7 +42,7 @@ jobs:
           flutter test --reporter expanded
           flutter build apk --debug --flavor lab --dart-define=TABS_UNIVERSAL_ONBOARDING=true
       - name: Archive isolated Tabs Lab Android APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tabs-combined-android-lab
           path: flutter/build/app/outputs/flutter-apk/app-lab-debug.apk

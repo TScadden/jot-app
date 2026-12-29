@@ -23,7 +23,7 @@ jobs:
         env:
           TIPS_CAPTURE_OUT: ${{ runner.temp }}/tips-real-screens
         run: flutter test test/tips_premium_capture_test.dart --reporter expanded
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: tips-tools-real-screens
           path: ${{ runner.temp }}/tips-real-screens/*.png
