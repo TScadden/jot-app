@@ -298,9 +298,8 @@ class DailyBiometricsSync {
 
   /// One full sync run: POST the store's series, then GET-merge
   /// the server's rows fill-only. Concurrent calls join the
-  /// in-flight run. Returns true when the POST landed in full;
-  /// the GET merge's outcome never fails the run (nothing to
-  /// merge is an honest result). Never throws.
+  /// in-flight run. Returns false if a fetched fill cannot be saved.
+  /// An empty GET is fine. All POST batches must land. Never throws.
   Future<bool> syncAfterCapture({HealthCaptureCompletion? repair}) {
     // A receipt for a repair must come from the verified series. An
     // ordinary in-flight sync can be posting a different snapshot.
@@ -649,11 +648,17 @@ class DailyBiometricsSync {
       if (sent) {
         final serverRows = await _fetch();
         if (serverRows.isNotEmpty) {
-          await store.mergeFillGaps(serverRows);
+          if (!store.stampIsCurrent(stamp)) return false;
+          try {
+            final fill = await store.mergeFillGaps(serverRows);
+            if (!fill.saved) return false;
+          } catch (_) {
+            return false;
+          }
         }
       }
     } catch (_) {
-      // A read or merge failure cannot undo a settled POST.
+      // A read failure cannot undo a settled POST.
     }
     return sent;
   }
