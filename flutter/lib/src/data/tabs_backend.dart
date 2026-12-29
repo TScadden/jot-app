@@ -2815,6 +2815,7 @@ class TabsBackend {
       return;
     }
     try {
+      var saved = false;
       await _sessionStore.withCredentials((current) async {
         if (current != generation || epoch != _habitsMutationEpoch) return;
         final owner = (await readEmail())?.trim().toLowerCase();
@@ -2827,8 +2828,11 @@ class TabsBackend {
             {'id': h.id, 'title': h.title, 'logs': h.logs,
               'target_time': h.targetTime, 'color': h.color,
               'created_at': h.createdAt?.toIso8601String()},
-        ], owner: owner);
+        ], owner: owner, persist: false);
+        saved = true;
       });
+      // Outside the session lock; see [_saveOfflineSnapshot].
+      if (saved) await OfflineSyncSnapshot.instance.persistNow();
     } catch (_) {}
   }
 
@@ -2983,6 +2987,10 @@ class TabsBackend {
 
   /// Offline-streak package: writes the answered pull's offline
   /// fields to [OfflineSyncSnapshot]. Fire-and-forget; never throws.
+  ///
+  /// Only the owner-checked memory update runs under the session lock.
+  /// Every request and every medication tap takes that lock, so the
+  /// whole-history write must not be done while holding it.
   void _saveOfflineSnapshot(
       Map<String, dynamic> body, int generation, int epoch) {
     if (!persistOfflineSnapshot || !OfflineSyncSnapshot.instance.isEnabled) {
@@ -2990,12 +2998,16 @@ class TabsBackend {
     }
     unawaited(() async {
       try {
+        var saved = false;
         await _sessionStore.withCredentials((current) async {
           if (current != generation || epoch != _pullMutationEpoch) return;
           final owner = await readEmail();
           if (owner == null) return;
-          await OfflineSyncSnapshot.instance.savePull(body, owner: owner);
+          await OfflineSyncSnapshot.instance
+              .savePull(body, owner: owner, persist: false);
+          saved = true;
         });
+        if (saved) await OfflineSyncSnapshot.instance.persistNow();
       } catch (_) {}
     }());
   }

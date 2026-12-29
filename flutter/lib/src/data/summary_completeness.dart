@@ -442,14 +442,20 @@ class SummaryCompletionWatcher {
     // (StreakStore.recordLateCompletions). A grace completion lands
     // after its day's boundary by design and counts through the
     // live path only.
+    var journaled = false;
     if (journalOwner != null && fireableDayStartOverride == null) {
       try {
-        await journal.record(tabsDayStr(at), at, owner: journalOwner);
+        journaled =
+            await journal.record(tabsDayStr(at), at, owner: journalOwner);
       } catch (_) {
-        // Best-effort: the live completion below is unaffected.
+        // The streak record below becomes the receipt instead.
       }
     }
 
+    // Home can run a local evaluation beside a network one. Either may
+    // have fired during the awaits above; nothing between this check
+    // and the flag yields, so exactly one of them proceeds.
+    if (_firing || _firedDayMemory == openDayStr) return false;
     _firing = true;
     try {
       final outcome = await store.recordSummaryComplete(
@@ -476,6 +482,10 @@ class SummaryCompletionWatcher {
         // with a real record must still be able to fire today.
         return false;
       }
+      // Durable BEFORE it is celebrated: either the journal holds the
+      // completion or the streak record itself reached disk. With
+      // neither, no marker is written and the next trigger retries.
+      if (!journaled && !await store.confirmPersisted()) return false;
       // Marker BEFORE the event: a re-entrant call from a
       // celebration listener can never double-fire the day.
       _firedDayMemory = openDayStr;

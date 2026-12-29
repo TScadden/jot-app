@@ -1294,6 +1294,9 @@ class TodaySummaryLoader {
   /// for streak state; this chain guards only the entry writes.
   Future<void> _entryWriteChain = Future<void>.value();
 
+  /// Orders the reminder re-projections of overlapping check-ins.
+  Future<void> _reminderResyncChain = Future<void>.value();
+
   /// Runs [section] after every previously queued entry write has
   /// fully landed, in call order. The section's own result/error
   /// flows back to its caller; the chain itself never wedges on a
@@ -1794,6 +1797,7 @@ class TodaySummaryLoader {
       return staged;
     }
     if (outcome != HabitWriteOutcome.success) return false;
+    var rosterChanged = false;
     // The check-in itself is authoritative. Update the existing confirmed
     // roster before its History mirror or reminder bridge can stall.
     if (await _email() == actionOwner) {
@@ -1802,6 +1806,7 @@ class TodaySummaryLoader {
           habitId: item.habitId, date: dateStrOf(at), completed: completed,
           owner: actionOwner,
         );
+        rosterChanged = true;
       } catch (_) {}
       onPrimaryLanded?.call();
     }
@@ -1815,6 +1820,9 @@ class TodaySummaryLoader {
     } catch (_) {
       // A throwing mirror is a failed mirror: the check-in stands.
     }
+    // The whole-history display snapshot is written here, behind the
+    // completion, never between the check-in and the streak screen.
+    if (rosterChanged) unawaited(offlineSnapshot.persistNow());
     try {
       // The habit-side write landed, so the habit daily aggregate
       // reminder re-projects (this path previously triggered no
@@ -1825,7 +1833,13 @@ class TodaySummaryLoader {
       // bounded, so a stalled bridge can never hold the check-off
       // (or the card's chain behind it) hostage; the projection
       // self-heals at the next sync.
-      await _resyncHabitDailyReminderBounded(at);
+      // In order: the card can start the next check-in before this
+      // one's housekeeping ends, and an older projection must not
+      // land last.
+      final resync = _reminderResyncChain
+          .then((_) => _resyncHabitDailyReminderBounded(at));
+      _reminderResyncChain = resync;
+      await resync;
     } catch (_) {
       // Housekeeping never fails a landed habit write.
     }
