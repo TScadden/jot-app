@@ -6,6 +6,7 @@ import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/slide_page_route.dart';
 
+import 'wrapped_launch_teaser.dart';
 import 'wrapped_models.dart';
 import 'wrapped_service.dart';
 import 'wrapped_video_player.dart';
@@ -89,7 +90,7 @@ class _WrappedEntryScreenState extends State<WrappedEntryScreen> {
 
   _Replay? _replay;
 
-  WrappedService get _wrapped => widget.wrappedService ?? WrappedService();
+  late final WrappedService _wrapped = widget.wrappedService ?? WrappedService();
 
   @override
   void initState() {
@@ -270,22 +271,15 @@ class _WrappedEntryScreenState extends State<WrappedEntryScreen> {
       body: Center(
         child: _loading || _opened
             ? const CircularProgressIndicator(color: NotelColors.primary)
-            : Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 32),
-                child: _replay != null
-                    ? _buildReplay(_replay!.year)
-                    : Text(
-                        "Your Wrapped isn't ready yet. "
-                        'It arrives at the end of the year.',
-                        key: const ValueKey('wrappedNotReady'),
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          color: NotelColors.textSecondary,
-                          fontSize: 15,
-                          height: 1.5,
-                        ),
-                      ),
-              ),
+            : _replay != null
+                ? Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 32),
+                    child: _buildReplay(_replay!.year),
+                  )
+                : WrappedLaunchTeaser(
+                    key: const ValueKey('wrappedNotReady'),
+                    now: () => _wrapped.currentTime,
+                  ),
       ),
     );
   }

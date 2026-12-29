@@ -15,7 +15,7 @@ import 'package:tabs_lab/src/features/wrapped/wrapped_service.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_viewer.dart';
 
 class _FixtureWrapped extends WrappedService {
-  _FixtureWrapped(this.payload);
+  _FixtureWrapped(this.payload) : super(now: () => DateTime.utc(2027, 1, 9));
   final WrappedPayload? payload;
   int reads = 0;
 
