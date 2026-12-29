@@ -47,7 +47,11 @@ class _FakeWrappedService extends WrappedService {
   final WrappedPayload? canned;
 
   _FakeWrappedService(this.canned, WrappedViewedStore store)
-      : super(viewedStore: store, backendFactory: () => TabsBackend());
+      : super(
+          viewedStore: store,
+          backendFactory: () => TabsBackend(),
+          now: () => DateTime.utc(2027, 1, 9),
+        );
 
   @override
   Future<WrappedPayload?> fetchAvailable() async => canned;
@@ -59,7 +63,11 @@ class _GatedWrappedService extends WrappedService {
   final Completer<WrappedPayload?> gate = Completer<WrappedPayload?>();
 
   _GatedWrappedService(WrappedViewedStore store)
-      : super(viewedStore: store, backendFactory: () => TabsBackend());
+      : super(
+          viewedStore: store,
+          backendFactory: () => TabsBackend(),
+          now: () => DateTime.utc(2027, 1, 9),
+        );
 
   @override
   Future<WrappedPayload?> fetchAvailable() => gate.future;
