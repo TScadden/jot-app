@@ -288,7 +288,7 @@ class _Countdown extends StatelessWidget {
                   color: _white, fontWeight: FontWeight.normal,
                 ),
               ),
-              const SizedBox(height: 5),
+              const SizedBox(height: 6),
               Text(
                 labels[i],
                 style: const TextStyle(
