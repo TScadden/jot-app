@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/home_data_cache.dart';
 import 'package:tabs_lab/src/data/health_repository.dart';
+import 'package:tabs_lab/src/data/owner_slot.dart';
 import 'package:tabs_lab/src/features/settings/settings_profile.dart';
 import 'test_helpers.dart';
 
@@ -10,11 +11,11 @@ import 'test_helpers.dart';
 /// platform channels.
 class _FakeStore {
   final Map<String, String> values = {};
-  int writes = 0;
+  int writes = 0; // to the active slot; parking uses other keys
 
   Future<String?> read(String key) async => values[key];
   Future<void> write(String key, String value) async {
-    writes++;
+    if (key == HomeDataCache.storageKey) writes++;
     values[key] = value;
   }
 
@@ -102,14 +103,19 @@ void main() {
               'never overwritten by the foreign blob owner');
 
       // And persist must never write a mixed blob: the foreign blob
-      // takes the reset+delete path, so the disk key is gone and
-      // persist performed no write at all on the healed store.
+      // is parked for its owner, so the active slot is empty and
+      // persist wrote nothing to it on the healed store.
       expect(flaky.writes, 0,
           reason: 'persist must not write after the foreign reset — '
               'certainly not a mixed blob under the foreign owner');
       expect(flaky.values.containsKey(HomeDataCache.storageKey), isFalse,
-          reason: 'the foreign blob is deleted, never rewritten with '
+          reason: 'the foreign blob leaves the slot, never rewritten with '
               "B's data under A's ownerEmail");
+      expect(
+          flaky.values[
+              OwnerSlot.parkedKey(HomeDataCache.storageKey, 'a@example.com')],
+          blobA,
+          reason: "A's blob is kept for A, byte for byte");
     });
 
     test(

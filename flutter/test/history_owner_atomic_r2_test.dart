@@ -33,6 +33,9 @@ class _Disk {
   final Completer<void> gate = Completer<void>();
 
   Future<String?> read(String key) async {
+    // The gate and the count are about the history blob; an account
+    // change also looks at its parked copies and the capture receipt.
+    if (key != HealthHistoryStore.storageKey) return values[key];
     reads++;
     final n = reads;
     final snapshot = values[key];

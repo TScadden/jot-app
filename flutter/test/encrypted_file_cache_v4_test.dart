@@ -309,9 +309,9 @@ void main() {
       );
       // The store now serves owner2's session, but its fence must
       // still be generation 1's — the rejected adoption may not
-      // have armed it with generation 2's fence. Its persist of
-      // the switched session's data is therefore refused, and
-      // owner1's blob stands untouched.
+      // have armed it with generation 2's fence. Its save first
+      // claims the slot for owner2, which parks owner1's generation
+      // 2 blob, so owner1 finds it whole and without owner2's row.
       await worker.mergeRefresh([
         const DailyBiometrics(date: dayC, restingHrBpm: 63),
       ]);
