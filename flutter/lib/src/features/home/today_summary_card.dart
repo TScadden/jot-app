@@ -170,12 +170,13 @@ class TodaySummaryCard extends StatefulWidget {
   /// home_checkin_strip.dart). Null (unscored, or a standalone card
   /// mount) renders no line.
   ///
-  /// Round 5 (founder ruling, Nov 10, 2026): the line is
-  /// DISPLAY-ONLY. Round 4 gave it a tap target opening the
-  /// check-in amend flow; the founder ruled the "why it was good"
-  /// explanation must not reopen after the ranking is logged, so
-  /// the tap is removed entirely — no handler, no ripple, no
-  /// button semantics. The score is just shown.
+  /// Round 5 (founder ruling, Nov 10, 2026): the line has NO
+  /// check-in amend tap target of its own (the "why it was good"
+  /// explanation must not reopen after the ranking is logged, and
+  /// the line carries no button semantics of its own).
+  /// Dec 29, 2026: the entire card surface opens the Daily Summary
+  /// screen, so tapping across this row navigates into Daily
+  /// Summary without reopening the check-in amend flow.
   final String? checkInScoredLine;
 
   /// The scored line's accessibility sentence (the merged flow's
@@ -1235,10 +1236,12 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
         if (_sheetOpen && mounted) _sheetTick.value++;
       });
     }
-    // The card face is header + subtitle + the
-    // finish-line progress bar ONLY. It never expands in place;
-    // tapping it (or the chevron, a second tap target) opens the
-    // summary sheet (see [_openSheet]).
+    // The card face is header + subtitle + optional scored check-in
+    // line + the finish-line progress bar. It never expands in
+    // place; tapping anywhere on the card surface opens the Daily
+    // Summary page (see [_openSheet]), while [headerTrailing] sits
+    // above the card's InkWell in the Stack so its own tap target
+    // keeps its own behavior.
     return Container(
       margin: widget.margin,
       // Home finish (Dec 3, 2026): the card face takes the
@@ -1252,189 +1255,167 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
           border: Border.all(color: NotelColors.legacyDarkDivider, width: 1),
         ),
       ),
-      child: Stack(
-        children: [
-          // Home finish (Dec 3, 2026): the glass rim (lit top
-          // edge) as a paint overlay — first Stack child, so it
-          // paints over the card's glass fill but under the
-          // content (the content's 16dp padding never enters
-          // the rim's top band). Null painter in Light (D-1).
-          Positioned.fill(
-            child: IgnorePointer(
-              child: CustomPaint(
-                painter: NotelGlass.rimPainter(18),
+      child: Material(
+        type: MaterialType.transparency,
+        child: Stack(
+          fit: StackFit.passthrough,
+          children: [
+            // Home finish (Dec 3, 2026): the glass rim (lit top
+            // edge) as a paint overlay — first Stack child, so it
+            // paints over the card's glass fill but under the
+            // content (the content's 16dp padding never enters
+            // the rim's top band). Null painter in Light (D-1).
+            Positioned.fill(
+              child: IgnorePointer(
+                child: CustomPaint(
+                  painter: NotelGlass.rimPainter(18),
+                ),
               ),
             ),
-          ),
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // Header row: the tappable title region (48dp min
-              // height, opens the sheet). The trailing widget
-              // (Home's weather element) is NOT in this row — it is
-              // overlaid in the card's top-right corner below, as a
-              // SIBLING outside the InkWell, so its gesture wins
-              // inside its own bounds. The header chevron is
-              // dropped: the whole card tap opens the sheet, so it
-              // was a duplicate.
-              Padding(
-                padding: EdgeInsets.zero,
-                child: Row(
-                children: [
-                  Expanded(
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(12),
-                      child: InkWell(
-                        onTap: () => unawaited(_openSheet()),
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(minHeight: 48),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisAlignment: MainAxisAlignment.center,
+            // Full-card tap target (Dec 29, 2026): covers the
+            // entire card surface (header, subtitle, scored
+            // check-in line, progress bar, and surrounding
+            // padding) so tapping anywhere on the card body opens
+            // the Daily Summary page. [headerTrailing] remains a
+            // sibling positioned above this InkWell in the Stack
+            // so its gesture wins inside its own bounds.
+            InkWell(
+              key: const ValueKey('todaySummaryCardTapTarget'),
+              borderRadius: BorderRadius.circular(18),
+              onTap: () => unawaited(_openSheet()),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 48),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Row(
                             children: [
-                              Row(
+                              // Home finish (Dec 3, 2026):
+                              // the title icon takes the
+                              // mock's accent treatment —
+                              // lavender tint (D-5: the
+                              // primaryText token, not the
+                              // mock's raw hex) + a soft
+                              // glow of the same hue.
+                              Stack(
                                 children: [
-                                  // Home finish (Dec 3, 2026):
-                                  // the title icon takes the
-                                  // mock's accent treatment —
-                                  // lavender tint (D-5: the
-                                  // primaryText token, not the
-                                  // mock's raw hex) + a soft
-                                  // glow of the same hue.
-                                  Stack(
-                                    children: [
-                                      ImageFiltered(
-                                        imageFilter: ui.ImageFilter.blur(
-                                            sigmaX: 2.2, sigmaY: 2.2),
-                                        child: Icon(
-                                          Icons.today,
-                                          size: 20,
-                                          color: NotelColors.primaryText
-                                              .withValues(alpha: 0.5),
-                                        ),
-                                      ),
-                                      Icon(
-                                        Icons.today,
-                                        size: 20,
-                                        color: NotelColors.primaryText,
-                                      ),
-                                    ],
-                                  ),
-                                  SizedBox(width: 8),
-                                  Flexible(
-                                    child: Text(
-                                      'Today Summary',
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 16,
-                                        fontWeight: FontWeight.bold,
-                                        color: NotelColors.textPrimary,
-                                      ),
+                                  ImageFiltered(
+                                    imageFilter: ui.ImageFilter.blur(
+                                        sigmaX: 2.2, sigmaY: 2.2),
+                                    child: Icon(
+                                      Icons.today,
+                                      size: 20,
+                                      color: NotelColors.primaryText
+                                          .withValues(alpha: 0.5),
                                     ),
+                                  ),
+                                  Icon(
+                                    Icons.today,
+                                    size: 20,
+                                    color: NotelColors.primaryText,
                                   ),
                                 ],
                               ),
-                              const SizedBox(height: 4),
-                              Padding(
-                                padding: EdgeInsets.only(
-                                    right: widget.headerTrailingReserve),
-                                child: _subtitle(TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w500,
-                                  color: NotelColors.textSecondary,
-                                )),
+                              const SizedBox(width: 8),
+                              Flexible(
+                                child: Text(
+                                  'Today Summary',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.bold,
+                                    color: NotelColors.textPrimary,
+                                  ),
+                                ),
                               ),
                             ],
                           ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              ),
-              // Round 4 scored line (Part C): the day's recorded
-              // check-in, flat on the card face under the header row.
-              // Round 5: display-only — no tap target (see the field
-              // doc); the line is a sibling of the header's
-              // sheet-opening region and a tap here lands on nothing.
-              if (widget.checkInScoredLine != null) ...[
-                const SizedBox(height: 2),
-                Semantics(
-                  label: widget.checkInScoredSemantics,
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(minHeight: 40),
-                    child: Padding(
-                    padding:
-                        EdgeInsets.only(right: widget.headerTrailingReserve),
-                    child: Row(
-                      key: const ValueKey('todaySummaryCheckInLine'),
-                      children: [
-                        // Juno reconciliation Q2 (Nov 10, 2026):
-                        // NO icon on the face line — a check glyph
-                        // here would read as a completed plan item
-                        // (Condition 3 presentation). Flat
-                        // secondary text, the subtitle's own
-                        // style; the Item 7.2 semantics sentence
-                        // is descriptive only (round 5).
-                        Flexible(
-                          child: Text(
-                            widget.checkInScoredLine!,
-                            style: TextStyle(
+                          const SizedBox(height: 4),
+                          Padding(
+                            padding: EdgeInsets.only(
+                                right: widget.headerTrailingReserve),
+                            child: _subtitle(TextStyle(
                               fontSize: 13,
                               fontWeight: FontWeight.w500,
                               color: NotelColors.textSecondary,
+                            )),
+                          ),
+                        ],
+                      ),
+                    ),
+                    // Round 4 scored line (Part C): the day's recorded
+                    // check-in, flat on the card face under the header
+                    // row. Round 5: no check-in amend tap handler of
+                    // its own; tapping here activates the enclosing
+                    // card's Daily Summary navigation.
+                    if (widget.checkInScoredLine != null) ...[
+                      const SizedBox(height: 2),
+                      Semantics(
+                        label: widget.checkInScoredSemantics,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(minHeight: 40),
+                          child: Padding(
+                            padding: EdgeInsets.only(
+                                right: widget.headerTrailingReserve),
+                            child: Row(
+                              key: const ValueKey('todaySummaryCheckInLine'),
+                              children: [
+                                // Juno reconciliation Q2 (Nov 10, 2026):
+                                // NO icon on the face line — a check glyph
+                                // here would read as a completed plan item
+                                // (Condition 3 presentation). Flat
+                                // secondary text, the subtitle's own
+                                // style; the Item 7.2 semantics sentence
+                                // is descriptive only (round 5).
+                                Flexible(
+                                  child: Text(
+                                    widget.checkInScoredLine!,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w500,
+                                      color: NotelColors.textSecondary,
+                                    ),
+                                  ),
+                                ),
+                                // Item 11 announcement live region
+                                // (zero-size, never visible), mirroring
+                                // CheckInSummaryCard.
+                                if (widget.checkInAnnouncement != null)
+                                  Semantics(
+                                    liveRegion: true,
+                                    label: widget.checkInAnnouncement,
+                                    child: const SizedBox.shrink(),
+                                  ),
+                              ],
                             ),
                           ),
                         ),
-                        // Item 11 announcement live region
-                        // (zero-size, never visible), mirroring
-                        // CheckInSummaryCard.
-                        if (widget.checkInAnnouncement != null)
-                          Semantics(
-                            liveRegion: true,
-                            label: widget.checkInAnnouncement,
-                            child: const SizedBox.shrink(),
-                          ),
-                      ],
-                    ),
-                    ),
-                  ),
+                      ),
+                    ],
+                    _progressBar(context),
+                  ],
                 ),
-              ],
-              _progressBar(context),
-            ],
-          ),
-        ),
-          // Weather Corner fix (Nov 23, 2026, founder direction):
-          // the trailing widget (Home's weather element) hugs the
-          // card's TOP-RIGHT CORNER instead of sitting centered in
-          // the header row. The Stack's origin is the card's
-          // content box (inside the 1dp border), so top: 1 /
-          // right: 9 puts the trailing's box 2dp below the card's
-          // outer top edge and 10dp in from its outer right edge.
-          // Home's weather element right-aligns its visible
-          // cluster (temp text + icon) inside its 64dp box and
-          // centers it vertically in its 40dp height (10dp
-          // internal top inset), and the icon's own ink sits
-          // ~1.7dp inside its box's right edge — so the VISIBLE
-          // cluster lands ~11dp from the top edge and ~11–12dp
-          // from the right edge at any temp width (pixel-measured
-          // on the package's rendered captures). It stays a
-          // sibling of the header InkWell — painted and
-          // hit-tested above it — so its tap keeps its own
-          // behavior and never opens the summary sheet. Nothing
-          // else in the card moves: the padded column above is
-          // laid out exactly as before.
-          if (widget.headerTrailing != null)
-            Positioned(
-              top: widget.headerTrailingTop,
-              right: 9,
-              child: widget.headerTrailing!,
+              ),
             ),
-        ],
+            // Weather Corner fix (Nov 23, 2026, founder direction):
+            // the trailing widget (Home's Daily Score ring) sits in
+            // the card's corner as a sibling painted and hit-tested
+            // ABOVE the full-card InkWell, so its tap keeps its own
+            // behavior and never opens the Daily Summary page.
+            if (widget.headerTrailing != null)
+              Positioned(
+                top: widget.headerTrailingTop,
+                right: 9,
+                child: widget.headerTrailing!,
+              ),
+          ],
+        ),
       ),
     );
   }

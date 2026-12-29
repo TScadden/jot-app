@@ -730,6 +730,58 @@ void main() {
       await tester.pump();
       expect(find.text("Today's Plan"), findsOneWidget);
     });
+
+    testWidgets(
+        'Home screen: tapping the middle of TodaySummaryCard opens Daily '
+        'Summary while the Daily Score ring corner still opens DailyScoreScreen',
+        (tester) async {
+      await _pumpHome(
+        tester,
+        physicalSize: const Size(1080, 2400),
+        entries: [_entry(id: '41', categoryId: '1', body: 'headache')],
+      );
+      if (find.byType(BadgeUnlockDialog).evaluate().isNotEmpty) {
+        await tester.tap(find.descendant(
+          of: find.byType(BadgeUnlockDialog),
+          matching: find.text('Done'),
+        ));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.pump();
+      }
+
+      final cardRect = tester.getRect(find.byType(TodaySummaryCard));
+      final scoreRing = find.byKey(const ValueKey('home_daily_score_corner'));
+      expect(scoreRing, findsOneWidget);
+      final scoreRingRect = tester.getRect(scoreRing);
+      expect(scoreRingRect.contains(cardRect.center), isFalse,
+          reason: 'card center must be in the card body, not the score ring');
+
+      // Tap the middle of the Today Summary card body on Home.
+      await tester.tapAt(cardRect.center);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump();
+      expect(find.text("Today's Plan"), findsOneWidget);
+      expect(find.byType(DailyScoreScreen), findsNothing);
+
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump();
+      expect(find.text("Today's Plan"), findsNothing);
+
+      // Existing inner control: tapping the Daily Score ring still opens
+      // DailyScoreScreen and does not open Daily Summary.
+      await tester.tap(scoreRing);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump();
+      expect(find.byType(DailyScoreScreen), findsOneWidget);
+      expect(find.text("Today's Plan"), findsNothing);
+
+      await _drainScoreChain(tester);
+    });
   });
 
   group('progress bar (ruling R1)', () {

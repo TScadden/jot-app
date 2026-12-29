@@ -1518,8 +1518,8 @@ void main() {
     // ranking has no in-app correction path via Morning Score /
     // Today Summary.
 
-    testWidgets('round 5: tapping the scored face line opens '
-        'nothing and writes nothing', (tester) async {
+    testWidgets('round 5: tapping the scored face line does not '
+        'reopen the amend sheet and writes nothing', (tester) async {
       final server = _Server([], categories: _catsNameHit);
       await pumpHome(tester, server);
       await tester.tap(find.text('1'));
@@ -1541,28 +1541,33 @@ void main() {
       );
       expect(flareRows(server), hasLength(1));
 
+      // The face line's semantics are Juno's descriptive-only
+      // sentence (Nov 10, 2026) and the node is not a button of its
+      // own.
+      final faceSemantics = tester.widget<Semantics>(
+        _semantics("Today's check-in: 1 of 5, really bad, fog."),
+      );
+      expect(faceSemantics.properties.button, isNot(true));
+
+      // Dec 29, 2026: the whole Today Summary card opens Daily
+      // Summary when tapped, including across the scored face line,
+      // while NEVER reopening the check-in amend sheet or writing
+      // anything.
       await tester.tap(find.text('Morning Score: 1 · Really bad · Fog'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pump();
 
-      // No amend sheet, no explanation surface, and the logged
-      // records are untouched.
+      // Daily Summary opened; no amend sheet, no explanation
+      // surface, and the logged records are untouched.
+      expect(find.text("Today's Plan"), findsOneWidget);
       expect(find.text("Today's check-in"), findsNothing);
       expect(find.text('How bad is it today?'), findsNothing);
-      expect(find.text('Morning Score: 1 · Really bad · Fog'),
-          findsOneWidget);
       expect(flareRows(server), hasLength(1));
       expect(flareRows(server).single['body'],
           'Flare day · Really bad · Fog');
       expect(server.capturedDeletes, isEmpty);
       expect(LogEntryOutbox.instance.records, isEmpty);
-      // The face line's semantics are Juno's descriptive-only
-      // sentence (Nov 10, 2026) and the node is not a button.
-      final faceSemantics = tester.widget<Semantics>(
-        _semantics("Today's check-in: 1 of 5, really bad, fog."),
-      );
-      expect(faceSemantics.properties.button, isNot(true));
     });
 
     testWidgets('round 5: tapping the scored row inside the '
@@ -2064,12 +2069,13 @@ void main() {
       );
       // Pre-round-5 this shape routed through the amend sheet,
       // whose kind tap had to refuse to invent a severity (Vera
-      // F4). The route is gone; the guarantee now reads: the line
-      // opens nothing and nothing writes.
+      // F4). The amend route is gone; tapping the line now opens
+      // Daily Summary via the enclosing card and writes nothing.
       await tester.tap(find.text('Morning Score: 4 · Good'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pump();
+      expect(find.text("Today's Plan"), findsOneWidget);
       expect(find.text("Today's check-in"), findsNothing);
       expect(LogEntryOutbox.instance.records, isEmpty);
       expect(server.capturedPosts, isEmpty);
@@ -2077,7 +2083,6 @@ void main() {
       expect(flareRows(server), hasLength(1));
       expect(flareRows(server).single['chips'], '["Flare Day"]');
       expect(flareRows(server).single['body'], 'Flare day');
-      expect(find.text('Morning Score: 4 · Good'), findsOneWidget);
     });
 
 
