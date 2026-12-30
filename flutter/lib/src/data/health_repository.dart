@@ -7,7 +7,6 @@ import 'package:tabs_lab/src/data/hc_coverage.dart';
 import 'package:tabs_lab/src/data/hc_coverage_store.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
-import 'package:tabs_lab/src/data/heart_data.dart';
 import 'package:tabs_lab/src/data/heart_data_cache.dart';
 import 'package:tabs_lab/src/data/heart_day_detail_store.dart';
 import 'package:tabs_lab/src/data/heart_day_series_store.dart';
@@ -103,8 +102,6 @@ class HealthRepository {
           historySync ?? HealthHistorySync.instance,
           historyQueries,
           coverage ?? HcCoverageStore.instance,
-          heartDetailStore ?? HeartDayDetailStore.instance,
-          heartSeriesStore ?? HeartDaySeriesStore.instance,
           spikeOwner ?? (() => HealthHistoryStore.instance.ownerEmail),
         );
 
@@ -114,65 +111,28 @@ class HealthRepository {
     this.historySync,
     HealthHistoryQueries? queries,
     this.coverage,
-    this._heartDetailStore,
-    this._heartSeriesStore,
     this._spikeOwner,
   ) : historyQueries = queries ?? HealthHistoryQueries(hc: hc);
 
-  /// The Heart screen's own stores, read so a spike count shown on
-  /// Home (rings, Weekly Snapshot) is the count Heart shows.
-  final HeartDayDetailStore _heartDetailStore;
-  final HeartDaySeriesStore _heartSeriesStore;
-
-  /// The session account the spike overlay may read for (the
-  /// history store's owner). Null means no overlay.
+  /// The count published on Home must come from a covered, owner-bound
+  /// aggregate, not a raw trace or a legacy detail snapshot.
   final String? Function() _spikeOwner;
 
-  /// Heart's spike count per date, for the dates Heart has examined
-  /// on this phone, using the same precedence as the watch payload
-  /// (wear_companion_sync): a detail bundle's card, else the count
-  /// derived from the persisted day series with Heart's own rule
-  /// ([HeartDayData.fromSamples]). Both stores are read only while
-  /// bound to the session account. Any failure yields no entry, so
-  /// the capture walk's stored count stands.
   Future<Map<String, int>> _heartSpikeCounts(List<String> dateStrs) async {
-    final out = <String, int>{};
     final owner = _spikeOwner()?.trim().toLowerCase();
-    if (owner == null || owner.isEmpty) return out;
-    try {
-      await _heartDetailStore
-          .warmFromDisk(currentEmail: owner)
-          .timeout(const Duration(seconds: 2));
-    } catch (_) {}
-    try {
-      await _heartSeriesStore
-          .warmFromDisk(currentEmail: owner)
-          .timeout(const Duration(seconds: 2));
-    } catch (_) {}
-    for (final d in dateStrs) {
-      try {
-        final detail = await _heartDetailStore
-            .readDay(d, forOwner: owner)
-            .timeout(const Duration(seconds: 2));
-        if (detail != null && detail.isDetail) {
-          out[d] = detail.spikesCard.spikeCount;
-          continue;
-        }
-        if (_heartSeriesStore.ownerEmail != owner ||
-            !_heartSeriesStore.hasDay(d)) {
-          continue;
-        }
-        final series = await _heartSeriesStore
-            .readDay(d)
-            .timeout(const Duration(seconds: 2));
-        if (series != null && series.samples.isNotEmpty) {
-          out[d] = HeartDayData.fromSamples(series.samples)
-              .spikesCard
-              .spikeCount;
-        }
-      } catch (_) {}
-    }
-    return out;
+    final store = historyQueries.store;
+    if (owner == null || owner.isEmpty || dateStrs.isEmpty) return {};
+    final stamp = store.ownerStamp;
+    final dates = dateStrs.toList()..sort();
+    final rows = await store.readRange(dates.first, dates.last);
+    if (!store.stampIsCurrent(stamp) || store.ownerEmail != owner ||
+        store.warmLoadedUnownedData) return {};
+    final now = DateTime.now();
+    return {
+      for (final date in dateStrs)
+        if (rows[date]?.heartAggregate?.summaryAt(now) != null)
+          date: rows[date]!.heartAggregate!.summaryAt(now)!.spikeCount,
+    };
   }
 
   final _homeDayReads = <
@@ -197,56 +157,29 @@ class HealthRepository {
 
   int? peekTodayHeartSpikes(String date, String? owner) {
     final email = owner?.trim().toLowerCase();
-    final heart = HeartDataCache.instance;
-    if (email == null || email.isEmpty || heart.ownerEmail != email) return null;
-    final day = heart.snapshot(date);
-    return day != null && day.samples.isNotEmpty ? day.spikesCard.spikeCount : null;
+    final store = historyQueries.store;
+    if (email == null || email.isEmpty || store.ownerEmail != email ||
+        !store.isWarmed || store.warmLoadedUnownedData) return null;
+    final aggregate = store.peekDay(date)?.heartAggregate;
+    return aggregate?.summaryAt(DateTime.now())?.spikeCount;
   }
 
-  /// Only the ring's day, using the same series Heart actually paints.
-  /// A confirmed loss of access clears; incomplete reads do not erase a
-  /// displayed canonical value.
+  /// An unknown or stale coverage result is an unavailable total, not
+  /// an invitation to retain a morning count as today's finished value.
   Future<({int? value, bool canonical})> readTodayHomeSpikes(
       String date, String? owner) async {
     final grants = await hc.probeGrantState();
-    if (grants.bridgeErrorCode != null && !grants.grantKnown) {
-      return (value: null, canonical: false);
-    }
-    if (!hcShouldAttemptRead(heartPermissions, _missingForGates(grants))) {
+    if (grants.bridgeErrorCode != null && !grants.grantKnown ||
+        !hcShouldAttemptRead(heartPermissions, _missingForGates(grants))) {
       return (value: null, canonical: true);
     }
-    final email = owner?.trim().toLowerCase();
-    final heartCache = HeartDataCache.instance;
-    if (email != null &&
-        heartCache.ownerEmail == email &&
-        !heartCache.isFresh(date)) {
-      final generation = heartCache.homeReadGeneration;
-      final ticket = _readHomeDay(date, email, generation);
-      final fresh = await ticket.result;
-      if (fresh.failedWithSecurityException) return (value: null, canonical: true);
-      if (fresh.errorCode == null && fresh.partialCode == null) {
-        heartCache.applyHomeRead(date, fresh.value, ticket.started,
-            owner: email, generation: generation);
-      }
+    _triggerHistoryCapture();
+    if (owner?.trim().toLowerCase() != _spikeOwner()?.trim().toLowerCase()) {
+      return (value: null, canonical: true);
     }
-    final heart = peekTodayHeartSpikes(date, owner);
-    if (heart != null) return (value: heart, canonical: true);
-    if (email != null && email == _spikeOwner()?.trim().toLowerCase()) {
-      final fromStore = (await _heartSpikeCounts([date]))[date];
-      final latest = peekTodayHeartSpikes(date, owner) ?? fromStore;
-      if (latest != null) return (value: latest, canonical: true);
-    }
-    final outcome = await hc.readSpikeCountsWithOutcome(1);
-    if (outcome.failedWithSecurityException) return (value: null, canonical: true);
-    final latest = peekTodayHeartSpikes(date, owner);
-    if (latest != null) return (value: latest, canonical: true);
-    if (outcome.errorCode != null || outcome.partialCode != null) {
-      return (value: null, canonical: false);
-    }
-    return (
-      value: outcome.value.where((row) => row.date == date).firstOrNull?.count,
-      canonical: false,
-    );
+    final count = (await _heartSpikeCounts([date]))[date];
+    return (value: peekTodayHeartSpikes(date, owner) ?? count,
+        canonical: true);
   }
 
   /// Fire-and-forget history capture after a successful connected
@@ -755,7 +688,7 @@ class HealthRepository {
       HistoryMetric.restingHr => row.restingHrBpm != null,
       HistoryMetric.sleep => row.sleepMinutes != null,
       HistoryMetric.calories => row.caloriesKcal != null,
-      HistoryMetric.spikes => row.spikeCount != null,
+      HistoryMetric.spikes => row.heartAggregate?.summaryAt(DateTime.now()) != null,
       HistoryMetric.hrv => row.hrvRmssdMs != null,
     };
   }
@@ -883,7 +816,7 @@ class HealthRepository {
       int? valueOf(DailyBiometrics row) => switch (hm) {
             HistoryMetric.sleep => row.sleepMinutes,
             HistoryMetric.restingHr => row.restingHrBpm,
-            HistoryMetric.spikes => row.spikeCount,
+            HistoryMetric.spikes => row.heartAggregate?.summaryAt(DateTime.now())?.spikeCount,
             HistoryMetric.calories => row.caloriesKcal,
             HistoryMetric.hrv => null,
           };
