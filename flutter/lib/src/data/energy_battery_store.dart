@@ -149,6 +149,14 @@ class BatteryDaySummary {
     );
   }
 
+  /// This day with its heart coverage known to stop short of the
+  /// day's end: it closes, but never calibrates the battery.
+  BatteryDaySummary asPartialDay() {
+    final json = toJson().cast<String, dynamic>()
+      ..['calibrationValidFlag'] = false;
+    return BatteryDaySummary.fromJson(json)!;
+  }
+
   BatteryDaySummary _withSamples(List<HrSample> samples, int atMs) {
     final baseline = rhrBaselineUsed;
     final day = DateTime.parse(date);

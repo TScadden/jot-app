@@ -9,6 +9,7 @@ import 'health_capture_claim.dart';
 import 'hc_coverage.dart';
 import 'hc_coverage_store.dart';
 import 'health_history_store.dart';
+import 'heart_aggregate.dart';
 import 'heart_data.dart';
 import 'heart_day_detail_store.dart';
 import 'heart_day_series_store.dart';
@@ -49,6 +50,7 @@ const String wearPushOutcomeCapture = 'capture';
 const String wearPushOutcomeNoneSession = 'none-session';
 const String wearPushOutcomeNoneOwner = 'none-owner';
 const String wearPushOutcomeNoneUnserved = 'none-unserved';
+const String wearPushOutcomeNonePartial = 'none-partial';
 const String wearPushOutcomeNoData = 'none-nodata';
 const String wearPushOutcomeNoneRegression = 'none-regression';
 const String wearPushOutcomePutFailed = 'put-failed';
@@ -368,6 +370,7 @@ WearTodayPayload buildWearTodayPayload({
   Map<String, int>? coverageMarks,
   int? seriesSpikes,
   int? captureSpikes,
+  HeartAggregate? heart,
   required DateTime now,
 }) {
   // Pull-before-score gate (founder data rule, Dec 9, 2026): an
@@ -392,9 +395,14 @@ WearTodayPayload buildWearTodayPayload({
   // numeric placeholder is NOT examined evidence and must never
   // become a real zero on the watch.
   final validDetail = dayDetail != null && dayDetail.dateStr == date && dayDetail.isDetail;
-  final spikes = validDetail
-      ? dayDetail.spikesCard.spikeCount
-      : (seriesSpikes ?? captureSpikes);
+  // Fail closed: when today's coverage trails the clock, no source's
+  // count is today's total.
+  final partial = heart != null && heart.isPartialAt(now);
+  final spikes = partial
+      ? null
+      : validDetail
+          ? dayDetail.spikesCard.spikeCount
+          : (seriesSpikes ?? captureSpikes);
   return WearTodayPayload(
     date: date,
     score: score,
@@ -502,11 +510,15 @@ class WearCompanionSync {
       // from the persisted day series instead (see
       // _todaySeriesSpikes). A detail verdict needs no fallback
       // — its stored card is the examined count.
+      final series = await _todaySeriesSpikes(date, email);
       if (dayDetail == null || !dayDetail.isDetail) {
-        final series = await _todaySeriesSpikes(date, email);
         seriesSpikes = series.count;
         seriesBlockedBy = series.blockedBy;
       }
+      final saved = series.series;
+      final heart = saved == null
+          ? null
+          : HeartAggregate.of(saved, dateStr: date, now: now);
       final row = await _historyStore.readDay(date);
       if (_historyStore.ownerEmail == email) {
         scoreRow = row;
@@ -515,7 +527,11 @@ class WearCompanionSync {
         // for today, under the same owner check as the score —
         // the phone's landed capture evidence for the day when
         // both heart stores yielded nothing.
-        captureSpikes = row?.spikeCount;
+        // The history row carries no coverage, so it counts only
+        // alongside a series that proves today is current.
+        captureSpikes = heart == null || heart.partial
+            ? null
+            : row?.spikeCount;
       }
       // Day-state evidence (schema v2): today's per-type
       // coverage marks, read only when the coverage store is
@@ -539,6 +555,7 @@ class WearCompanionSync {
         coverageMarks: coverageMarks,
         seriesSpikes: seriesSpikes,
         captureSpikes: captureSpikes,
+        heart: heart,
         now: now,
       );
       if (payload.spikes != null) {
@@ -549,7 +566,10 @@ class WearCompanionSync {
                 : wearPushOutcomeCapture);
         outcomeSpikes = payload.spikes;
       } else {
-        outcome = seriesBlockedBy ?? wearPushOutcomeNoData;
+        outcome = seriesBlockedBy ??
+            ((heart?.partial ?? row?.spikeCount != null)
+                ? wearPushOutcomeNonePartial
+                : wearPushOutcomeNoData);
       }
       if (payload.spikes == null) {
         // HOTFIX wear-push-spikes-regression (Dec 11, 2026):
@@ -645,8 +665,8 @@ class WearCompanionSync {
   /// when the store claims the day (index or memory) but does
   /// not serve it (a day file stamped for another account is
   /// deleted on read, per B3).
-  Future<({int? count, String? blockedBy})> _todaySeriesSpikes(
-      String date, String email) async {
+  Future<({int? count, String? blockedBy, HeartDaySeries? series})>
+      _todaySeriesSpikes(String date, String email) async {
     try {
       await _seriesStore.warmFromDisk(currentEmail: email);
       String? blockedBy;
@@ -655,13 +675,14 @@ class WearCompanionSync {
         blockedBy = wearPushOutcomeNoneOwner;
       }
       if (_seriesStore.ownerEmail != email) {
-        return (count: null, blockedBy: blockedBy);
+        return (count: null, blockedBy: blockedBy, series: null);
       }
       final claimed = _seriesStore.hasDay(date);
       final series = await _seriesStore.readDay(date);
       if (series == null) {
         return (
           count: null,
+          series: null,
           blockedBy: blockedBy ??
               (claimed ? wearPushOutcomeNoneUnserved : null),
         );
@@ -669,9 +690,10 @@ class WearCompanionSync {
       return (
         count: HeartDayData.fromSamples(series.samples).spikesCard.spikeCount,
         blockedBy: null,
+        series: series,
       );
     } catch (_) {
-      return (count: null, blockedBy: null);
+      return (count: null, blockedBy: null, series: null);
     }
   }
 

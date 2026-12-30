@@ -7,6 +7,7 @@ import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/health_history_sync.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
+import 'package:tabs_lab/src/data/heart_aggregate.dart';
 import 'package:tabs_lab/src/data/heart_data.dart';
 import 'package:tabs_lab/src/data/heart_data_cache.dart';
 import 'package:tabs_lab/src/data/heart_day_detail_store.dart';
@@ -1039,7 +1040,7 @@ class _HeartScreenState extends State<HeartScreen> {
           int.parse(partsD[1]), int.parse(partsD[2]));
       final dayStartMs = loadDay.millisecondsSinceEpoch;
       var from =
-          series.coveredThroughMs - deltaOverlap.inMilliseconds;
+          heartResumeFromMs(series) - deltaOverlap.inMilliseconds;
       if (from < dayStartMs) from = dayStartMs;
       deltaFromMs = from;
       deltaUntilMs = dateStr == _fmtDate(loadNow)
@@ -2865,8 +2866,23 @@ class _HeartScreenState extends State<HeartScreen> {
   }
 
   // ── 3. Spikes card ──────────────────────────────────────────────────
+  /// Set when the shown day's coverage stops short of what its
+  /// totals would claim.
+  String? _partialCoverageLine() {
+    final series = _seriesStore.peekDay(_dateStr);
+    if (series == null) return null;
+    final heart =
+        HeartAggregate.of(series, dateStr: _dateStr, now: _now());
+    final through = heart.coveredThroughMs;
+    if (!heart.partial || through == null) return null;
+    final at = TimeOfDay.fromDateTime(
+        DateTime.fromMillisecondsSinceEpoch(through));
+    return 'Partial: data through ${at.format(context)}';
+  }
+
   Widget _spikesCard(HeartDayData data) {
     final card = data.spikesCard;
+    final partialLine = _partialCoverageLine();
     // Juno §4 all-clear gate on this card (Vera Conditions 1a/1b):
     // the count and load-level claims render ONLY when examined
     // data backs them — a non-empty valid series, or a non-null
@@ -2949,6 +2965,15 @@ class _HeartScreenState extends State<HeartScreen> {
                           fontWeight: FontWeight.w500,
                         ),
                       ),
+                      if (partialLine != null)
+                        Text(
+                          partialLine,
+                          style: TextStyle(
+                            color: NotelColors.textSecondary,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
                     ] else
                       // Unexamined day (null stored count, or the
                       // pending first paint): the section label

@@ -32,6 +32,7 @@ import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_queries.dart'
     show HistoryMetric;
 import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/heart_aggregate.dart';
 import 'package:tabs_lab/src/data/heart_day_detail_store.dart';
 import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/data/heart_history_backfill.dart';
@@ -2518,9 +2519,32 @@ class HealthHistorySync {
           final day = DateTime(int.parse(parts[0]),
               int.parse(parts[1]), int.parse(parts[2]));
           HcReadOutcome<List<HrSample>> dayOutcome;
+          // TODAY resumes from the saved series instead of midnight.
+          // A dense day re-read from the start spends its budget on
+          // the early hours every pass and never reaches the rest.
+          HeartDaySeries? resumeBase;
+          int? resumeFromMs;
+          if (dateStr == todayStr && historyOwner != null) {
+            final saved = await _seriesStore
+                .readSavedDayForSync(
+                    dateStr, historyOwner.trim().toLowerCase())
+                .timeout(const Duration(seconds: 2), onTimeout: () => null);
+            if (saved != null && saved.isNotEmpty) {
+              final from = heartResumeFromMs(saved) -
+                  const Duration(minutes: 15).inMilliseconds;
+              if (from > day.millisecondsSinceEpoch && from < nowMs) {
+                resumeBase = saved;
+                resumeFromMs = from;
+              }
+            }
+          }
+          // Samples this pass actually read (not carried from disk).
+          var freshSamples = 0;
           try {
             dayOutcome = await _hc.readHrDayChunked(
               day: day,
+              fromMs: resumeFromMs,
+              untilMs: resumeFromMs == null ? null : nowMs,
               budget: spikeSummaryDayBudget,
               clock: _now,
               // The per-window bound is the reader's 30 s in
@@ -2538,6 +2562,28 @@ class HealthHistorySync {
             dayOutcome = HcReadOutcome<List<HrSample>>(
                 value: const [],
                 errorCode: 'HR_SAMPLES_READ_FAILED');
+          }
+          freshSamples = dayOutcome.value.length;
+          final base = resumeBase;
+          if (base != null) {
+            final byTime = <int, HrSample>{
+              for (final s in base.samples) s.timeMs: s,
+              for (final s in dayOutcome.value) s.timeMs: s,
+            };
+            dayOutcome = HcReadOutcome<List<HrSample>>(
+              value: byTime.values.toList()
+                ..sort((a, b) => a.timeMs.compareTo(b.timeMs)),
+              errorCode: dayOutcome.errorCode,
+              partialCode: dayOutcome.partialCode,
+              errorDetails: dayOutcome.errorDetails,
+              windowsTotal: dayOutcome.windowsTotal,
+              windowsLanded: dayOutcome.windowsLanded,
+              windowsMissing: dayOutcome.windowsMissing,
+              elapsedMs: dayOutcome.elapsedMs,
+              coveredThroughMs: dayOutcome.coveredThroughMs,
+              budgetExhausted: dayOutcome.budgetExhausted,
+              windowUnanswered: dayOutcome.windowUnanswered,
+            );
           }
           // Clean gate, per day: every window landed (no error,
           // no partial, ledger shows zero missing).
@@ -2584,14 +2630,14 @@ class HealthHistorySync {
               final salvaged =
                   computeDailyHrSpikeSummary(dayOutcome.value);
               if (salvaged != null) {
-                spikeSummaryDaysSalvaged++;
+                if (freshSamples > 0) spikeSummaryDaysSalvaged++;
                 // The salvaged day IS a filled summary and IS
                 // applied samples: both tallies count it, so the
                 // pass earns the Heart stamp (see earnedStamp
                 // below) instead of leaving "Synced N hr ago"
                 // frozen while real data landed.
-                spikeSummaryDaysFilled++;
-                spikeSummarySamplesApplied += dayOutcome.value.length;
+                if (freshSamples > 0) spikeSummaryDaysFilled++;
+                spikeSummarySamplesApplied += freshSamples;
                 put(
                   dateStr,
                   maxHr: salvaged.maxBpm,
@@ -2626,14 +2672,25 @@ class HealthHistorySync {
                     ownerEmail: historyOwner,
                   );
                 } catch (_) {}
-                final salvagedHighMs = extractSpikeHighMs(dayOutcome.value);
+                // Fail closed: a count whose coverage trails the
+                // clock is not today's total. It stays on this phone
+                // and is neither queued for upload nor sent to the
+                // watch.
                 final salvagedReadAtMs = _now().millisecondsSinceEpoch;
-                _biometricsSync?.spikeInputs.record(
-                  dateStr, salvagedHighMs, atMs: salvagedReadAtMs,
-                  count: salvaged.spikeCount, owner: stamp,
-                );
+                final salvagedThrough = dayOutcome.coveredThroughMs ?? 0;
+                final salvagedCurrent =
+                    salvagedReadAtMs - salvagedThrough <=
+                        heartFreshnessSlack.inMilliseconds;
+                final salvagedHighMs = extractSpikeHighMs(dayOutcome.value);
+                if (salvagedCurrent) {
+                  _biometricsSync?.spikeInputs.record(
+                    dateStr, salvagedHighMs, atMs: salvagedThrough,
+                    count: salvaged.spikeCount, owner: stamp,
+                  );
+                }
                 final salvageSync = _biometricsSync;
-                if (salvageSync?.supportsLiveWatchDelivery == true) {
+                if (salvagedCurrent &&
+                    salvageSync?.supportsLiveWatchDelivery == true) {
                   unawaited(salvageSync!.sendFreshTodaySpikes(
                     dateStr, spikeCount: salvaged.spikeCount,
                     highMs: salvagedHighMs,
@@ -2646,7 +2703,7 @@ class HealthHistorySync {
           }
           spikeSummaryDaysClean++;
           spikeSummaryCleanDates.add(dateStr);
-          spikeSummarySamplesApplied += dayOutcome.value.length;
+          spikeSummarySamplesApplied += freshSamples;
           // S2 (Spikes input send, DESIGN §4.1): the day's
           // `spikeHighMs` — a FILTER over the samples already in
           // hand (no new read), behind the clean gate above, keyed
@@ -3871,7 +3928,14 @@ class HealthHistorySync {
       for (final pastDate in batteryStore.unfinalizedPastDates(todayStr)) {
         final live = batteryStore.peekDay(pastDate);
         if (live != null) {
-          await batteryStore.finalizeDay(live, stamp: batteryStamp);
+          final series = await _seriesStore
+              .readSavedDayForSync(pastDate, owner.trim().toLowerCase())
+              .timeout(const Duration(seconds: 1), onTimeout: () => null);
+          final partial = heartTotalsWithheld(series,
+              dateStr: pastDate, now: _now());
+          await batteryStore.finalizeDay(
+              partial ? live.asPartialDay() : live,
+              stamp: batteryStamp);
         }
       }
 

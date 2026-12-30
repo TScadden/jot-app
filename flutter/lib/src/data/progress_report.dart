@@ -5,6 +5,9 @@ import 'package:tabs_lab/src/data/correlation_engine.dart';
 import 'package:tabs_lab/src/data/correlation_insight_store.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_queries.dart';
+import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/heart_aggregate.dart';
+import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/data/hc_availability.dart';
 import 'package:tabs_lab/src/data/medications.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
@@ -1970,9 +1973,20 @@ class ReportDataCollector {
     meta('calories', await hcStatus(HistoryMetric.calories, calories.isEmpty),
         calories.length);
 
-    spikes = [
-      for (final e in union.spikes.entries) (e.key, e.value),
-    ]..sort((a, b) => a.$1.compareTo(b.$1));
+    // A day whose heart coverage stops short is left out, not
+    // totalled as if complete.
+    final heartOwner =
+        HealthHistoryStore.instance.ownerEmail?.trim().toLowerCase();
+    final completeSpikes = <(String, int)>[];
+    for (final e in union.spikes.entries) {
+      final series = await HeartDaySeriesStore.instance
+          .readSavedDayForSync(e.key, heartOwner)
+          .timeout(const Duration(seconds: 2), onTimeout: () => null);
+      if (!heartTotalsWithheld(series, dateStr: e.key, now: DateTime.now())) {
+        completeSpikes.add((e.key, e.value));
+      }
+    }
+    spikes = completeSpikes..sort((a, b) => a.$1.compareTo(b.$1));
     meta('hrSpikes', await hcStatus(HistoryMetric.spikes, spikes.isEmpty),
         spikes.length);
 

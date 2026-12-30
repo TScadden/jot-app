@@ -169,6 +169,7 @@ class _HeartReadDiagnosticsCardState
         wearPushOutcomeNoneSession => 'none, no session',
         wearPushOutcomeNoneOwner => 'none, series owner mismatch',
         wearPushOutcomeNoneUnserved => 'none, series not served',
+        wearPushOutcomeNonePartial => 'none, today not fully read',
         wearPushOutcomeNoData => 'none, no data',
         wearPushOutcomeNoneRegression => 'none, count already sent',
         wearPushOutcomePutFailed => 'send failed',

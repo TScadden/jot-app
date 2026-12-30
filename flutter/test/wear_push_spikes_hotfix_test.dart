@@ -271,8 +271,8 @@ void main() {
     });
 
     test(
-        'C1 the capture derivation supplies the count when the '
-        'series store holds nothing', () async {
+        'C1 the capture count is withheld when the series store holds '
+        'nothing to prove its coverage', () async {
       historyStore = historyWith();
       await seedHistory(historyStore, todaySpikeCount: 9);
       // No series files at all (the walk's series persist lost,
@@ -289,20 +289,16 @@ void main() {
 
       await sync.pushToday();
 
-      expect(sentPayloads.single['spikes'], 9);
+      expect(sentPayloads.single['spikes'], isNull);
       expect(
         historyStore.lastCaptureDiagnostics['wearPush']?.errorCode,
-        wearPushOutcomeCapture,
-      );
-      expect(
-        historyStore.lastCaptureDiagnostics['wearPush']?.sampleCount,
-        9,
+        wearPushOutcomeNonePartial,
       );
     });
 
     test(
         'C3 a foreign-stamped day file is not served, and the '
-        'capture derivation backstops it', () async {
+        'uncovered capture count does not backstop it', () async {
       historyStore = historyWith();
       await seedHistory(historyStore, todaySpikeCount: 9);
       // The index stands bound to the session account, but
@@ -323,10 +319,10 @@ void main() {
 
       await sync.pushToday();
 
-      expect(sentPayloads.single['spikes'], 9);
+      expect(sentPayloads.single['spikes'], isNull);
       expect(
         historyStore.lastCaptureDiagnostics['wearPush']?.errorCode,
-        wearPushOutcomeCapture,
+        wearPushOutcomeNoneUnserved,
       );
     });
   });
