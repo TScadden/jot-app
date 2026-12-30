@@ -396,6 +396,7 @@ void main() {
         final date = yesterday.toIso8601String().split('T').first;
         final start = yesterday.millisecondsSinceEpoch;
         final highMs = [start + 60000, start + 120000, start + 1200000];
+        const owner = 'spike-fixture@example.test';
         final files = <String, String>{};
         String? index;
         final series = HeartDaySeriesStore.instance
@@ -420,11 +421,12 @@ void main() {
             now.day,
           ).millisecondsSinceEpoch,
           complete: true,
+          ownerEmail: owner,
         );
         await series.pendingWrites;
         expect(files, contains(date));
 
-        final store = _memStore();
+        final store = _memStore()..bindToAccount(owner);
         await store.mergeRefresh([
           DailyBiometrics(date: date, spikeCount: 2, maxHrBpm: 115),
         ]);

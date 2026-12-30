@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_sync.dart';
 
 /// WHOLE-PASS DEADLINE (founder report, Dec 26, 2026: "it's
@@ -90,6 +91,9 @@ class _SlowHc extends HealthConnectService {
 
   /// Set by the calories read — the leg the deadline drops.
   bool caloriesRead = false;
+  bool caloriesTimeout = false;
+  int calorieCalls = 0;
+  int heartCalls = 0;
 
   @override
   Future<List<({String date, int bpm})>> readRestingHrHistory(
@@ -129,8 +133,24 @@ class _SlowHc extends HealthConnectService {
   Future<HcReadOutcome<List<({String date, int kcal})>>>
       readCaloriesHistoryWithOutcome(int days) async {
     caloriesRead = true;
+    calorieCalls++;
     advance(caloriesCost);
-    return HcReadOutcome(value: const []);
+    return HcReadOutcome(
+        value: const [],
+        errorCode: caloriesTimeout ? 'CALORIES_HISTORY_TIMEOUT' : null);
+  }
+
+  @override
+  Future<HcReadOutcome<List<({String date, int kcal})>>>
+      readCaloriesHistoryWindowWithOutcome(int days,
+          {int endOffsetDays = 0}) =>
+      readCaloriesHistoryWithOutcome(days);
+
+  @override
+  Future<HcReadOutcome<List<HrSample>>> readHrSamplesRangeWithOutcome(
+      {required int startMs, required int endMs}) async {
+    heartCalls++;
+    return const HcReadOutcome(value: []);
   }
 }
 
@@ -222,6 +242,33 @@ void main() {
       expect((await store.readAll())[_today]!.dailyScore, isNotNull);
       expect(store.lastCaptureMs, isNotNull);
     });
+  });
+
+  test('calorie timeout and salvage leave time for heart ingestion', () async {
+    final store = await _seededStore();
+    // 4m 30s critical work leaves 90s. A 20s native calorie timeout
+    // can fit, but a second 25s-bounded request would consume the
+    // minute reserved for Heart.
+    hc.restingHrCost = const Duration(minutes: 2);
+    hc.sleepCost = const Duration(minutes: 2);
+    hc.hrvCost = const Duration(seconds: 30);
+    hc.caloriesCost = const Duration(seconds: 20);
+    hc.caloriesTimeout = true;
+    await capture(store);
+    expect(hc.calorieCalls, 1);
+    expect(hc.heartCalls, greaterThan(0));
+    expect(store.lastCaptureMs, isNotNull);
+  });
+
+  test('near deadline, calories defer rather than starving Heart', () async {
+    final store = await _seededStore();
+    hc.restingHrCost = const Duration(minutes: 3);
+    hc.sleepCost = const Duration(minutes: 2);
+    hc.hrvCost = Duration.zero;
+    await capture(store);
+    expect(hc.calorieCalls, 0);
+    expect(hc.heartCalls, greaterThan(0));
+    expect(store.lastCaptureMs, isNotNull);
   });
 
   group('(c) a dropped leg is deferred, not failed', () {

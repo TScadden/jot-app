@@ -1720,15 +1720,24 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         engineScope.launch {
             try {
                 val zone = ZoneId.systemDefault()
-                val agg = aggregateByLocalDay(
-                    client,
-                    setOf(
-                        ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL,
-                        TotalCaloriesBurnedRecord.ENERGY_TOTAL
-                    ),
-                    LocalDate.now(zone).minusDays(offset.toLong()), n, zone,
-                    capTodayAt = if (offset == 0) Instant.now() else null
-                )
+                // A Dart Future timeout does not cancel the native coroutine.
+                // Stop the actual Health Connect request before the Dart
+                // 25s bound; never report a timed-out window as empty/clean.
+                val agg = withTimeoutOrNull(20_000L) {
+                    aggregateByLocalDay(
+                        client,
+                        setOf(
+                            ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL,
+                            TotalCaloriesBurnedRecord.ENERGY_TOTAL
+                        ),
+                        LocalDate.now(zone).minusDays(offset.toLong()), n, zone,
+                        capTodayAt = if (offset == 0) Instant.now() else null
+                    )
+                }
+                if (agg == null) {
+                    result.error("CALORIES_HISTORY_TIMEOUT", "Calorie history read exceeded its deadline.", null)
+                    return@launch
+                }
                 result.success(
                     agg.map { (localDate, aggResult) ->
                         val date = localDate.toString()
