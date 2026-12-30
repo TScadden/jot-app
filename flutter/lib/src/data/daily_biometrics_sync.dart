@@ -410,7 +410,9 @@ class DailyBiometricsSync {
     final aggregate = row.heartAggregate;
     final summary = aggregate?.summaryAt(now);
     if (aggregate == null || aggregate.dateStr != row.date ||
-        summary == null) return json;
+        summary == null) {
+      return json;
+    }
     json.addAll({
       'spikeCount': summary.spikeCount,
       'maxHrBpm': summary.maxBpm,
