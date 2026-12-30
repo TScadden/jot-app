@@ -16,13 +16,12 @@ class CoveredHeartAggregate {
   final int coveredThroughMs;
   final DailyHrSpikeSummary? _summary;
 
-  const CoveredHeartAggregate._({
+  const CoveredHeartAggregate._(this._summary, {
     required this.dateStr,
     required this.dayStartMs,
     required this.dayEndMs,
     required this.coveredThroughMs,
-    required DailyHrSpikeSummary? summary,
-  }) : _summary = summary;
+  });
 
   /// `readFromMs` must be the beginning of the actual contiguous prefix
   /// (or a merged prefix with explicit continuity proof). A delta that
@@ -52,11 +51,11 @@ class CoveredHeartAggregate {
     final prefix = samples.where((sample) =>
         sample.timeMs >= start && sample.timeMs < through).toList();
     return CoveredHeartAggregate._(
+      computeDailyHrSpikeSummary(prefix),
       dateStr: dateStr,
       dayStartMs: start,
       dayEndMs: end,
       coveredThroughMs: through,
-      summary: computeDailyHrSpikeSummary(prefix),
     );
   }
 
