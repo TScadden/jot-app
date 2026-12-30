@@ -1020,6 +1020,8 @@ class HealthHistorySync {
       }
       final outcome = await _hc.readHrDayChunked(
         day: DateTime(now.year, now.month, now.day),
+        fromMs: DateTime(now.year, now.month, now.day).millisecondsSinceEpoch,
+        untilMs: now.millisecondsSinceEpoch,
         budget: spikeSummaryDayBudget,
         clock: _now,
         windowTimeout: _readTimeout < HealthConnectService.chunkedWindowTimeout
@@ -2558,18 +2560,38 @@ class HealthHistorySync {
           final parts = dateStr.split('-');
           final day = DateTime(int.parse(parts[0]),
               int.parse(parts[1]), int.parse(parts[2]));
+          final dayStartMs = day.millisecondsSinceEpoch;
+          final endMs = DateTime(day.year, day.month, day.day + 1)
+              .millisecondsSinceEpoch;
+          final target = dateStr == todayStr ? nowMs : endMs;
+          // Resume only an explicitly verified, owner-bound prefix. An
+          // old chart watermark or an unowned file is not proof.
+          HeartDaySeries? prior;
+          if (historyOwner != null && _seriesStore.ownerEmail == historyOwner) {
+            prior = _seriesStore.peekDay(dateStr);
+            if (prior == null && _seriesStore.hasDay(dateStr)) {
+              prior = await _seriesStore.readSavedDayForSync(dateStr, historyOwner)
+                  .timeout(const Duration(seconds: 2), onTimeout: () => null);
+            }
+          }
+          if (!_store.stampIsCurrent(stamp)) return false;
+          final previousThrough = prior?.hasVerifiedPrefix == true
+              ? prior?.verifiedThroughMs : null;
+          var readFrom = dayStartMs;
+          if (previousThrough != null && previousThrough <= target &&
+              (dateStr == todayStr || previousThrough < endMs)) {
+            // Overlap to ingest readings that the watch synchronized late.
+            readFrom = math.max(dayStartMs, previousThrough -
+                const Duration(minutes: 15).inMilliseconds);
+          }
           HcReadOutcome<List<HrSample>> dayOutcome;
           try {
             dayOutcome = await _hc.readHrDayChunked(
               day: day,
+              fromMs: readFrom,
+              untilMs: target,
               budget: spikeSummaryDayBudget,
               clock: _now,
-              // The per-window bound is the reader's 30 s in
-              // production (aligned past the native deadline,
-              // Dec 8, 2026); a test's injected shorter read
-              // bound wins so a wedged-window test does not
-              // wait the production 30 s per window (the old
-              // leg's boundedRead contract, carried over).
               windowTimeout: _readTimeout <
                       HealthConnectService.chunkedWindowTimeout
                   ? _readTimeout
@@ -2577,27 +2599,44 @@ class HealthHistorySync {
             );
           } catch (_) {
             dayOutcome = HcReadOutcome<List<HrSample>>(
-                value: const [],
-                errorCode: 'HR_SAMPLES_READ_FAILED');
+                value: const [], errorCode: 'HR_SAMPLES_READ_FAILED');
           }
-          // Clean gate, per day: every window landed (no error,
-          // no partial, ledger shows zero missing).
           if (!_store.stampIsCurrent(stamp)) return false;
-          final dayStartMs = day.millisecondsSinceEpoch;
-          final endMs = DateTime(day.year, day.month, day.day + 1)
-              .millisecondsSinceEpoch;
           final reportedThrough = dayOutcome.coveredThroughMs;
           final safeThrough = reportedThrough == null ? null :
-              math.min(reportedThrough, dateStr == todayStr ? nowMs : endMs);
+              math.min(reportedThrough, target);
+          // Persist real chart samples and the checked clean prefix,
+          // including partial past days, so the next bounded pass
+          // resumes instead of rereading from midnight forever.
+          try {
+            await _seriesStore.mergeDay(
+              dateStr: dateStr, samples: dayOutcome.value,
+              coveredThroughMs: safeThrough, verifiedReadFromMs: readFrom,
+              complete: dateStr != todayStr && safeThrough == endMs &&
+                  hrDayReadClean(dayOutcome),
+              ownerEmail: historyOwner,
+            );
+          } catch (_) {}
+          if (!_store.stampIsCurrent(stamp)) return false;
+          final saved = historyOwner != null &&
+                  _seriesStore.ownerEmail == historyOwner
+              ? _seriesStore.peekDay(dateStr) : null;
+          final proofSamples = saved?.hasVerifiedPrefix == true
+              ? saved!.samples : dayOutcome.value;
+          final proofFrom = saved?.hasVerifiedPrefix == true
+              ? saved?.verifiedFromMs : readFrom;
+          final proofThrough = saved?.hasVerifiedPrefix == true
+              ? saved?.verifiedThroughMs : safeThrough;
           final aggregate = CoveredHeartAggregate.fromCleanPrefix(
-              dateStr: dateStr, readFromMs: dayStartMs,
-              coveredThroughMs: safeThrough, samples: dayOutcome.value);
+              dateStr: dateStr, readFromMs: proofFrom,
+              coveredThroughMs: proofThrough, samples: proofSamples);
           final knownSummary = aggregate?.summaryAt(_now());
           final verifiedSamples = aggregate == null ? <HrSample>[] :
-              dayOutcome.value.where((sample) =>
+              proofSamples.where((sample) =>
                   sample.timeMs >= dayStartMs &&
                   sample.timeMs < aggregate.coveredThroughMs).toList();
           final dayClean = hrDayReadClean(dayOutcome) &&
+              safeThrough == target &&
               aggregate?.isCompleteAt(_now()) == true;
           if (!dayClean) {
             spikeSummaryDaysFailed++;
@@ -2607,27 +2646,18 @@ class HealthHistorySync {
                     dayOutcome.partialCode ??
                     'HR_SAMPLES_READ_FAILED';
             spikeSummaryFirstFailureDetails ??= dayOutcome.errorDetails;
-            // Keep real samples for chart/catch-up without presenting
-            // an incomplete prefix as a complete daily count. A proof
-            // is stored only for the exact prefix that was examined,
-            // independently of the legacy row's retained values.
-            if (dateStr == todayStr && dayOutcome.value.isNotEmpty) {
+            // The independently stored prefix can support a partial
+            // chart without publishing an unverified daily total.
+            if (dayOutcome.value.isNotEmpty) {
               spikeSummaryDaysSalvaged++;
               spikeSummarySamplesApplied += dayOutcome.value.length;
-              if (aggregate != null && historyOwner != null) {
-                put(dateStr, heartAggregate: aggregate);
-                await _store.mergeCaptureLeg([byDate[dateStr]!],
-                    stamp: stamp, obtainedAtMs: nowMs);
-                if (!_store.stampIsCurrent(stamp)) return false;
-              }
-              try {
-                await _seriesStore.mergeDay(
-                  dateStr: dateStr,
-                  samples: dayOutcome.value,
-                  coveredThroughMs: safeThrough,
-                  ownerEmail: historyOwner,
-                );
-              } catch (_) {}
+            }
+            if (aggregate != null && historyOwner != null &&
+                _store.peekDay(dateStr)?.heartAggregate != aggregate) {
+              put(dateStr, heartAggregate: aggregate);
+              await _store.mergeCaptureLeg([byDate[dateStr]!],
+                  stamp: stamp, obtainedAtMs: nowMs);
+              if (!_store.stampIsCurrent(stamp)) return false;
             }
             continue; // the day stays due; the pass moves on
           }
@@ -2711,26 +2741,6 @@ class HealthHistorySync {
               stamp: stamp, readAtMs: spikeReadAtMs, aggregate: aggregate,
             ));
           }
-          // Heart Instant Load (Dec 6, 2026): the walk just
-          // paid a full clean read of this day — KEEP the
-          // series. Before this, the samples were discarded
-          // here and every later Heart-screen open re-read the
-          // day from zero (EVIDENCE.md §2). Coverage: a past
-          // day is complete at its day end; today's coverage
-          // caps at the read's own moment (samples cannot
-          // exist in the future; later same-day backfill is
-          // re-read by the next pass, as before). A persist
-          // failure loses only the speed-up, never the day.
-          try {
-            final isToday = dateStr == todayStr;
-            await _seriesStore.writeDay(
-              dateStr: dateStr,
-              samples: dayOutcome.value,
-              coveredThroughMs: aggregate!.coveredThroughMs,
-              complete: !isToday && safeThrough == endMs,
-              ownerEmail: historyOwner,
-            );
-          } catch (_) {}
           // Energy Battery v1 capture seam: stage each clean heart day's
           // samples here so battery start evaluation runs after the
           // score-write phase of this same pass.
@@ -2972,12 +2982,13 @@ class HealthHistorySync {
         final todayStr = _historyDateStr(now);
         for (final walked in batteryWalkDays) {
           if (walked.dateStr == todayStr) continue;
-          final samples = await _walkedDaySamples(walked.dateStr);
-          if (samples == null) continue;
+          final covered = await _walkedDaySamples(walked.dateStr, stamp);
+          if (covered == null) continue;
           await _updateBatteryForDay(
             dateStr: walked.dateStr,
             todayStr: todayStr,
-            samples: samples,
+            samples: covered.samples,
+            coverage: covered.proof,
             nowMs: nowMs,
             historyStamp: stamp,
             admission: batteryAdmission,
@@ -3059,12 +3070,13 @@ class HealthHistorySync {
         );
         for (final walked in batteryWalkDays) {
           if (walked.dateStr != todayStr) continue;
-          final samples = await _walkedDaySamples(walked.dateStr);
-          if (samples == null) continue;
+          final covered = await _walkedDaySamples(walked.dateStr, stamp);
+          if (covered == null) continue;
           await _updateBatteryForDay(
             dateStr: walked.dateStr,
             todayStr: todayStr,
-            samples: samples,
+            samples: covered.samples,
+            coverage: covered.proof,
             nowMs: nowMs,
             historyStamp: stamp,
             admission: batteryAdmission,
@@ -3345,15 +3357,15 @@ class HealthHistorySync {
       // day that is not resident; the store is owner-bound, so the
       // owner check that `readSavedDayForSync` does on the file is
       // done here against the binding.
-      final resident = _seriesStore.ownerEmail == null ||
-              _seriesStore.ownerEmail == owner
+      final resident = _seriesStore.ownerEmail == owner
           ? _seriesStore.peekDay(date)
           : null;
       final saved = resident ??
           await _seriesStore.readSavedDayForSync(date, owner)
               .timeout(const Duration(seconds: 1), onTimeout: () => null);
       if (!current()) return;
-      var through = saved?.coveredThroughMs ?? start;
+      var through = saved?.hasVerifiedPrefix == true
+          ? saved!.verifiedThroughMs! : start;
       if (through < start || through > cutoff) through = start;
       var samples = (saved?.samples ?? const <HrSample>[])
           .where((s) => s.timeMs >= start && s.timeMs < through).toList();
@@ -3387,23 +3399,27 @@ class HealthHistorySync {
             budget: const Duration(seconds: 30),
           );
           if (!current()) return;
-          final cleanThrough = outcome.coveredThroughMs ??
-              (hrDayReadClean(outcome) ? end : through);
+          final cleanThrough = outcome.coveredThroughMs;
+          if (cleanThrough == null) break;
           // No forward progress: the provider is not going to
           // give this window up on this pass. Keep what earlier
           // windows landed and stop paying for the same hour.
           if (cleanThrough <= through || cleanThrough > end) break;
-          samples = [...samples, ...outcome.value.where((s) =>
-              s.timeMs >= through && s.timeMs < cleanThrough)];
+          final readFrom = through;
           through = cleanThrough;
           if (!current() || (_seriesStore.ownerEmail != null &&
               _seriesStore.ownerEmail != owner)) {
             return;
           }
           await _seriesStore.mergeDay(
-            dateStr: date, samples: samples, coveredThroughMs: through,
-            ownerEmail: owner,
+            dateStr: date, samples: outcome.value, coveredThroughMs: through,
+            verifiedReadFromMs: readFrom, ownerEmail: owner,
           );
+          final merged = _seriesStore.peekDay(date);
+          if (merged == null || !merged.hasVerifiedPrefix ||
+              merged.verifiedThroughMs != through) return;
+          samples = merged.samples.where((sample) =>
+              sample.timeMs >= start && sample.timeMs < through).toList();
         }
       }
       // Coverage freshness (founder report, Dec 27, 2026: "why is
@@ -3431,10 +3447,18 @@ class HealthHistorySync {
       // none of it. The catch-up read above still aims at the
       // five-minute mark, so coverage keeps being pushed forward
       // whenever the provider has more to give.
-      if (!current() ||
-          through < cutoff - batteryTodayCoverageLag.inMilliseconds ||
+      final proof = CoveredHeartAggregate.fromCleanPrefix(
+          dateStr: date, readFromMs: start, coveredThroughMs: through,
+          samples: samples);
+      if (!current() || proof?.summaryAt(_now()) == null ||
           samples.isEmpty) {
         return;
+      }
+      if (_store.peekDay(date)?.heartAggregate != proof) {
+        await _store.mergeCaptureLeg([
+          DailyBiometrics(date: date, heartAggregate: proof),
+        ], stamp: historyStamp, obtainedAtMs: through);
+        if (!current()) return;
       }
       final previous = battery.peekDay(date);
       if (previous != null && previous.computedAtMs >= through &&
@@ -3445,7 +3469,7 @@ class HealthHistorySync {
       }
       await _updateBatteryForDay(
         dateStr: date, todayStr: date, samples: samples, nowMs: through,
-        historyStamp: historyStamp, admission: admission,
+        coverage: proof!, historyStamp: historyStamp, admission: admission,
         allowCalibrationUpdates: false,
       );
     } catch (_) {
@@ -3462,10 +3486,23 @@ class HealthHistorySync {
   /// is what happened before this pass ran. The walk writes
   /// every clean day it stages, so a null here means the write
   /// or the read failed, not that the data was never had.
-  Future<List<HrSample>?> _walkedDaySamples(String dateStr) async {
+  Future<({List<HrSample> samples, CoveredHeartAggregate proof})?>
+      _walkedDaySamples(String dateStr, HealthHistoryStoreStamp stamp) async {
     try {
+      if (stamp.email == null || _seriesStore.ownerEmail != stamp.email) {
+        return null;
+      }
       final day = await _seriesStore.readDay(dateStr);
-      return day?.samples;
+      if (!_store.stampIsCurrent(stamp) || day?.hasVerifiedPrefix != true) {
+        return null;
+      }
+      final proof = CoveredHeartAggregate.fromCleanPrefix(
+          dateStr: dateStr, readFromMs: day?.verifiedFromMs,
+          coveredThroughMs: day?.verifiedThroughMs, samples: day!.samples);
+      if (proof == null || proof.summaryAt(_now()) == null) return null;
+      return (proof: proof, samples: day.samples.where((sample) =>
+          sample.timeMs >= proof.dayStartMs &&
+          sample.timeMs < proof.coveredThroughMs).toList());
     } catch (_) {
       return null;
     }
@@ -3475,6 +3512,7 @@ class HealthHistorySync {
     required String dateStr,
     required String todayStr,
     required List<HrSample> samples,
+    required CoveredHeartAggregate coverage,
     required int nowMs,
     required HealthHistoryStoreStamp historyStamp,
     required BatterySessionFence admission,
@@ -3482,7 +3520,8 @@ class HealthHistorySync {
     bool allowCalibrationUpdates = true,
   }) async {
     final batteryStore = _batteryStore;
-    if (batteryStore == null) return;
+    if (batteryStore == null || coverage.dateStr != dateStr ||
+        coverage.summaryAt(_now()) == null) return;
     final owner = _store.ownerEmail;
     if (owner == null || !_store.stampIsCurrent(historyStamp)) return;
     try {
@@ -3529,6 +3568,8 @@ class HealthHistorySync {
       final existing = batteryStore.peekDay(dateStr);
       final closedSummary = await batteryStore.readSummary(dateStr);
       final isToday = dateStr == todayStr;
+      if (coverage.summaryAt(_now()) == null) return;
+      if (isToday) nowMs = coverage.coveredThroughMs;
       final startTimestampMs = morning.startPercent == null
           ? null
           : (existing?.startTimestampMs ?? nowMs);
@@ -3553,13 +3594,17 @@ class HealthHistorySync {
         crashFlag: false,
         calibrationValidFlag: false,
         computedAtMs: nowMs,
+        heartCoverageStartMs: coverage.dayStartMs,
+        heartCoverageThroughMs: coverage.coveredThroughMs,
       );
 
       // Convert app HrSample values to the engine's own sample type at this
       // wiring layer (the engine imports nothing from the data layer).
       final engineSamples = <BatteryHrSample>[
         for (final s in samples)
-          if (s.bpm > 0) BatteryHrSample(timeMs: s.timeMs, bpm: s.bpm),
+          if (s.bpm > 0 && s.timeMs >= coverage.dayStartMs &&
+              s.timeMs < coverage.coveredThroughMs)
+            BatteryHrSample(timeMs: s.timeMs, bpm: s.bpm),
       ];
 
       await batteryStore.writeBatterySamples(
@@ -3567,7 +3612,9 @@ class HealthHistorySync {
         samples: engineSamples,
         computedAtMs: nowMs,
         stamp: batteryStamp,
-        samplesAreComplete: !isToday,
+        // The prefix is the authoritative observed series, not a delta.
+        // Replace retained samples so an old point outside it cannot accrue.
+        samplesAreComplete: true,
         spikeCount: spikeCount,
       );
 
@@ -3659,9 +3706,8 @@ class HealthHistorySync {
           final localDay = DateTime(day.year, day.month, day.day);
           final nextMidnight =
               DateTime(day.year, day.month, day.day + 1).millisecondsSinceEpoch;
-          if (saved == null ||
-              !saved.complete ||
-              saved.coveredThroughMs < nextMidnight) {
+          if (saved == null || !saved.hasVerifiedFullDay ||
+              saved.verifiedThroughMs != nextMidnight) {
             continue;
           }
           final from = localDay.millisecondsSinceEpoch;
@@ -3670,14 +3716,18 @@ class HealthHistorySync {
                   sample.timeMs >= from && sample.timeMs < nextMidnight)
               .toList();
           if (samples.isEmpty) continue;
+          final proof = CoveredHeartAggregate.fromCleanPrefix(
+              dateStr: date, readFromMs: saved.verifiedFromMs,
+              coveredThroughMs: saved.verifiedThroughMs, samples: samples);
+          if (proof == null || proof.summaryAt(_now()) == null) continue;
           await _updateBatteryForDay(
             dateStr: date,
             todayStr: todayStr,
-            samples: samples,
+            samples: samples, coverage: proof,
             nowMs: nowMs,
             historyStamp: historyStamp,
             admission: admission,
-            spikeCount: rows[date]?.spikeCount,
+            spikeCount: proof.summaryAt(_now())?.spikeCount,
           );
           if (!_store.stampIsCurrent(historyStamp) ||
               !batteryStore.stampIsCurrent(batteryStamp)) {
@@ -3715,9 +3765,10 @@ class HealthHistorySync {
         }
         final row = rows[dateStr];
         if (row == null) continue;
-        final m100 = row.minutesOver100;
-        final m120 = row.minutesOver120;
-        final spikes = row.spikeCount;
+        final proof = row.heartAggregate?.summaryAt(_now());
+        final m100 = proof?.minutesOver100;
+        final m120 = proof?.minutesOver120;
+        final spikes = proof?.spikeCount;
         if (m100 == null || m120 == null || spikes == null) continue;
         if (m100 < 0 || m120 < 0 || spikes < 0 || m120 > m100) continue;
 
@@ -3815,6 +3866,8 @@ class HealthHistorySync {
             ),
             computedAtMs: nowMs,
             aggregateDerived: true,
+            heartCoverageStartMs: row.heartAggregate?.dayStartMs,
+            heartCoverageThroughMs: row.heartAggregate?.coveredThroughMs,
           ),
         );
       }
@@ -3853,7 +3906,13 @@ class HealthHistorySync {
 
       for (final pastDate in batteryStore.unfinalizedPastDates(todayStr)) {
         final live = batteryStore.peekDay(pastDate);
-        if (live != null) {
+        final proof = _store.peekDay(pastDate)?.heartAggregate;
+        // A live summary computed before midnight cannot become a
+        // complete historical day merely because the calendar changed.
+        if (live != null && proof != null &&
+            proof.summaryAt(_now()) != null &&
+            proof.coveredThroughMs == proof.dayEndMs &&
+            live.computedAtMs >= proof.dayEndMs) {
           await batteryStore.finalizeDay(live, stamp: batteryStamp);
         }
       }
