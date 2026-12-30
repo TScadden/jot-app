@@ -2001,7 +2001,9 @@ class _HeartScreenState extends State<HeartScreen> {
   HeartDayData? _verifiedSpikeData(HeartDayData? rendered) {
     final row = _store.peekDay(_dateStr);
     if (_store.ownerEmail != widget.email?.trim().toLowerCase() ||
-        _store.ownerEmail == null || _store.warmLoadedUnownedData) return null;
+        _store.ownerEmail == null || _store.warmLoadedUnownedData) {
+      return null;
+    }
     final proof = row?.heartAggregate;
     final summary = proof?.summaryAt(_now());
     if (proof == null || summary == null) return null;
