@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 29b42c47b22b12fb237a53ae4bc717fbe77e5a90
+          ref: 08bb16fcee44a7b8d175607a6b2f16776a7d1e3b
           persist-credentials: false
       - uses: actions/setup-java@v6
         with:
@@ -27,5 +27,5 @@ jobs:
       - name: Actual capture and owner-fenced prefix proof
         working-directory: flutter
         run: |
-          test "$(git rev-parse HEAD)" = 29b42c47b22b12fb237a53ae4bc717fbe77e5a90
+          test "$(git rev-parse HEAD)" = 08bb16fcee44a7b8d175607a6b2f16776a7d1e3b
           flutter test --reporter expanded test/heart_today_salvage_test.dart test/heart_day_series_store_test.dart test/intraday_chunked_read_test.dart test/heart_aggregate_test.dart
