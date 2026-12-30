@@ -344,7 +344,9 @@ class HealthHistoryQueries {
     int? verifiedSpikes(DailyBiometrics? row, DateTime basis) {
       if (row == null || store.ownerEmail == null ||
           store.warmLoadedUnownedData ||
-          row.heartAggregate?.dateStr != row.date) return null;
+          row.heartAggregate?.dateStr != row.date) {
+        return null;
+      }
       return row.heartAggregate?.summaryAt(basis)?.spikeCount;
     }
     final basis = _clock();
@@ -648,9 +650,7 @@ class HealthHistoryQueries {
       // contiguous prefix used by its totals. The capture's bounded
       // raw-sample walk supplies the verified values instead.
       final due = dueFor(HistoryMetric.spikes);
-      final needsProof = due == null
-          ? _datesInRange(startDate, endDate)
-          : due;
+      final needsProof = due ?? _datesInRange(startDate, endDate);
       return _UnionLoaderResult(partial: needsProof.any(
           (date) => verifiedSpikes(stored[date], _clock()) == null));
     }
