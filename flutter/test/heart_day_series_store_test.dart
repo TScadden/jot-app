@@ -191,6 +191,42 @@ void main() {
       expect(await store.readSavedDayForSync(date, null), isNull);
     });
 
+    test('verified overlap preserves the exact multiset, including simultaneous samples', () async {
+      final fs = _MemFs();
+      final store = fs.newStore();
+      const owner = 'a@b.c';
+      await store.warmFromDisk(currentEmail: owner);
+      final now = DateTime.now();
+      final date = _ds(now);
+      final start = DateTime(now.year, now.month, now.day).millisecondsSinceEpoch;
+      int minute(int m) => start + Duration(minutes: m).inMilliseconds;
+      await store.writeDay(dateStr: date, samples: [
+        _s(minute(1), 115), _s(minute(1), 72),
+        _s(minute(59), 140), _s(minute(59), 145),
+      ], coveredThroughMs: minute(60), complete: false,
+          ownerEmail: owner, verifiedFromMs: start);
+      await store.mergeDay(dateStr: date, samples: [
+        _s(minute(59), 120), _s(minute(59), 125),
+        _s(minute(61), 72), _s(minute(61), 130),
+        _s(minute(90), 100),
+      ], verifiedReadFromMs: minute(45), coveredThroughMs: minute(75),
+          ownerEmail: owner);
+      // A later unverified chart refresh cannot collapse or rewrite
+      // the samples already examined in the prefix.
+      await store.mergeDay(dateStr: date, samples: [
+        _s(minute(1), 999), _s(minute(90), 80),
+      ], coveredThroughMs: minute(95), ownerEmail: owner);
+      await _flush(store);
+      final fresh = fs.newStore();
+      await fresh.warmFromDisk(currentEmail: owner);
+      final result = await fresh.readDay(date);
+      expect(result?.verifiedThroughMs, minute(75));
+      final bpm = result!.samples.where((s) => s.timeMs < minute(75))
+          .map((s) => s.bpm);
+      expect(bpm, unorderedEquals([115, 72, 120, 125, 72, 130]));
+      expect(result.samples.where((s) => s.timeMs == minute(90)).single.bpm, 80);
+    });
+
     test('concurrent clean merges consult the latest resident prefix', () async {
       final fs = _MemFs();
       final store = fs.newStore();

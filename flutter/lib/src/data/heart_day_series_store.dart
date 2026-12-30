@@ -720,19 +720,41 @@ class HeartDaySeriesStore {
         through > from && through <= end &&
         through >= (previousThrough ?? start);
     final nextThrough = extendsProof ? through : previousThrough;
+    final incoming = validHrSamples(samples.toList());
+    bool inVerifiedPrefix(HrSample sample) =>
+        start != null && nextThrough != null &&
+        sample.timeMs >= start && sample.timeMs < nextThrough;
+    // A verified series is the exact sample multiset. A timestamp map
+    // silently loses simultaneous tracker records, including high BPM
+    // readings; retain every examined sample and replace the reread
+    // interval in its entirety. Only the unverified chart tail keeps
+    // the existing timestamp-deduplication behavior.
+    final exactPrefix = <HrSample>[
+      if (existing != null)
+        for (final sample in existing.samples)
+          if (inVerifiedPrefix(sample) &&
+              (!extendsProof || sample.timeMs < from))
+            sample,
+      if (extendsProof)
+        for (final sample in incoming)
+          if (inVerifiedPrefix(sample) && sample.timeMs >= from)
+            sample,
+    ];
     final byTime = <int, HrSample>{
       if (existing != null)
         for (final sample in existing.samples)
-          if (!extendsProof ||
-              sample.timeMs < from || sample.timeMs >= through)
+          if (!inVerifiedPrefix(sample) &&
+              (!extendsProof ||
+                  sample.timeMs < from || sample.timeMs >= through))
             sample.timeMs: sample,
-      for (final sample in validHrSamples(samples.toList()))
-        if ((extendsProof && sample.timeMs >= from) ||
-            (!extendsProof && (previousThrough == null ||
-                sample.timeMs >= previousThrough)))
+      for (final sample in incoming)
+        if (!inVerifiedPrefix(sample) &&
+            ((extendsProof && sample.timeMs >= from) ||
+             (!extendsProof && (previousThrough == null ||
+                 sample.timeMs >= previousThrough))))
           sample.timeMs: sample,
     };
-    final merged = byTime.values.toList()
+    final merged = [...exactPrefix, ...byTime.values]
       ..sort((a, b) => a.timeMs.compareTo(b.timeMs));
     final existingWatermark = existing?.coveredThroughMs ?? 0;
     final watermark = coveredThroughMs == null
