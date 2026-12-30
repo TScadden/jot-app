@@ -1026,14 +1026,24 @@ class HealthHistorySync {
             ? _readTimeout
             : HealthConnectService.chunkedWindowTimeout,
       );
-      if (!hrDayReadClean(outcome)) return false;
-      final highMs = extractSpikeHighMs(outcome.value);
+      if (!hrDayReadClean(outcome) || outcome.coveredThroughMs == null) {
+        return false;
+      }
+      final start = DateTime(now.year, now.month, now.day)
+          .millisecondsSinceEpoch;
+      final through = math.min(outcome.coveredThroughMs!, now.millisecondsSinceEpoch);
+      final proof = CoveredHeartAggregate.fromCleanPrefix(
+        dateStr: todayStr, readFromMs: start, coveredThroughMs: through,
+        samples: outcome.value,
+      );
+      final summary = proof?.summaryAt(_now());
+      if (summary == null) return false;
+      final highMs = extractSpikeHighMs(outcome.value.where((sample) =>
+          sample.timeMs >= start && sample.timeMs < through).toList());
       if (highMs == null) return false;
       return await biometrics.sendSpikeInputFor(
-        todayStr,
-        highMs: highMs,
-        spikeCount: computeDailyHrSpikeSummary(outcome.value)!.spikeCount,
-        stamp: stamp,
+        todayStr, highMs: highMs, spikeCount: summary.spikeCount,
+        stamp: stamp, aggregate: proof,
       );
     } catch (_) {
       return false;
@@ -2689,7 +2699,7 @@ class HealthHistorySync {
           final spikeReadAtMs = _now().millisecondsSinceEpoch;
           _biometricsSync?.spikeInputs.record(
             dateStr, spikeHighMs, atMs: spikeReadAtMs,
-            count: summary?.spikeCount, owner: stamp,
+            count: summary?.spikeCount, owner: stamp, aggregate: aggregate,
           );
           // Today's clean count is ready now; don't wait for the remaining
           // historical-day walk before the signed-in watch can fetch it.
@@ -2698,7 +2708,7 @@ class HealthHistorySync {
               todaySync?.supportsLiveWatchDelivery == true) {
             unawaited(todaySync!.sendFreshTodaySpikes(
               dateStr, spikeCount: summary.spikeCount, highMs: spikeHighMs,
-              stamp: stamp, readAtMs: spikeReadAtMs,
+              stamp: stamp, readAtMs: spikeReadAtMs, aggregate: aggregate,
             ));
           }
           // Heart Instant Load (Dec 6, 2026): the walk just
