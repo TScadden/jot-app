@@ -108,6 +108,10 @@ class ClinicalTiming {
 
   static DateTime local(DateTime instant, String zone) =>
       tz.TZDateTime.from(instant, location(zone));
+
+  /// Date-only completed events follow the server's Denver fallback.
+  static DateTime completedDay(DateTime instant, String? timezone) =>
+      local(instant, timezone ?? 'America/Denver');
 }
 
 /// Explicitly completed event. No scheduled/reminder state. All timing fields
@@ -180,7 +184,7 @@ class HealthRecordDraft {
       throw const FormatException('Choose a valid completed date.');
     }
     final today = dateKey(
-      ClinicalTiming.local(now ?? DateTime.now(), timezone ?? 'America/Denver'),
+      ClinicalTiming.completedDay(now ?? DateTime.now(), timezone),
     );
     if (localDate.compareTo(today) > 0) {
       throw const FormatException('Choose a date that has already occurred.');
