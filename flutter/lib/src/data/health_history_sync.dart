@@ -456,8 +456,7 @@ class HealthHistorySync {
           seriesStore ?? HeartDaySeriesStore.instance,
           // A synthetic history-only rig has no raw-series persistence
           // backend. All production wiring and explicit series rigs do.
-          seriesStore != null || store == null ||
-              identical(store, HealthHistoryStore.instance),
+          seriesStore != null || hc == null,
           detailStore,
           batteryStore,
           timingStore ?? (store == null || identical(store, HealthHistoryStore.instance)
@@ -2586,7 +2585,7 @@ class HealthHistorySync {
             }
           }
           try {
-            if (durable && isToday && !force) {
+            if (durable && isToday && !force && _seriesStore.captureStorageReady) {
               // Only a persisted, owner-stamped prefix can skip old reads.
               // Re-examine the last 15 minutes for late-arriving samples.
               final saved = await _seriesStore.readSavedDayForSync(dateStr, historyOwner)
@@ -2602,7 +2601,8 @@ class HealthHistorySync {
               day: day,
               fromMs: resumeFrom,
               untilMs: durable && isToday ? targetMs : null,
-              onCaptureWindow: durable && isToday ? checkpoint : null,
+              onCaptureWindow: durable && isToday && _seriesStore.captureStorageReady
+                  ? checkpoint : null,
               budget: spikeSummaryDayBudget,
               clock: _now,
               // The per-window bound is the reader's 30 s in
@@ -2677,10 +2677,20 @@ class HealthHistorySync {
                 value: dayOutcome.value, partialCode: 'HR_SAMPLES_PARTIAL');
           }
           final dayClean = hrDayReadClean(dayOutcome);
+          // An unavailable raw directory is not a usable checkpoint.
+          // A true empty provider response may still settle coverage, but
+          // real samples must not be silently discarded or certified.
+          final storageUnavailable = durable && !_seriesStore.captureStorageReady;
+          if (storageUnavailable && dayOutcome.value.isNotEmpty) {
+            spikeSummaryDaysFailed++;
+            spikeWalkFailedDates.add(dateStr);
+            spikeSummaryFirstFailureCode ??= 'HR_SERIES_STORAGE_UNAVAILABLE';
+            break;
+          }
           // Backpressure on raw storage comes before publishing the
           // aggregate or marking coverage. No unbounded queue of dense
           // day lists, and a failed checkpoint leaves the day due.
-          if ((!checkpointed || (force && dayClean)) &&
+          if (!storageUnavailable && (!checkpointed || (force && dayClean)) &&
               (dayClean || (isToday && dayOutcome.value.isNotEmpty))) {
             try {
               final reported = dayOutcome.coveredThroughMs;
@@ -2692,19 +2702,29 @@ class HealthHistorySync {
                   (isToday || reported == endMs) &&
                   dayOutcome.errorCode == null ? startMs : null;
               if (dayClean) {
-                await _seriesStore.writeDay(
+                final write = _seriesStore.writeDay(
                   dateStr: dateStr, samples: dayOutcome.value,
                   coveredThroughMs: through ?? targetMs, complete: !isToday,
                   ownerEmail: historyOwner, verifiedFromMs: verifiedFrom,
                   durable: durable,
-                ).timeout(const Duration(seconds: 12));
+                );
+                if (durable) {
+                  await write.timeout(const Duration(seconds: 12));
+                } else {
+                  await write;
+                }
               } else {
-                await _seriesStore.mergeDay(
+                final write = _seriesStore.mergeDay(
                   dateStr: dateStr, samples: dayOutcome.value,
                   coveredThroughMs: through, complete: false,
                   ownerEmail: historyOwner, verifiedReadFromMs: verifiedFrom,
                   durable: durable,
-                ).timeout(const Duration(seconds: 12));
+                );
+                if (durable) {
+                  await write.timeout(const Duration(seconds: 12));
+                } else {
+                  await write;
+                }
               }
             } catch (error) {
               if (durable) {

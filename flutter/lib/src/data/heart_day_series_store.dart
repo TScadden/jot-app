@@ -128,7 +128,8 @@ class HeartDaySeriesStore {
   };
   Future<String?> Function() _readIndexFile = () async {
     final f = await _indexFile();
-    if (f == null || !await f.exists()) return null;
+    if (f == null) throw FileSystemException('Heart series storage unavailable');
+    if (!await f.exists()) return null;
     return f.readAsString();
   };
   Future<void> Function(String json) _writeIndexFile = (json) async {
@@ -186,10 +187,10 @@ class HeartDaySeriesStore {
     _persistedSignatures.clear();
     _ownerEmail = null;
     _warmed = false;
+    _indexReadSucceeded = false;
     _pendingWarm = null;
     _writeChain = Future.value();
-    _mutationTail = null;
-    _captureCommitInFlight = false;
+    _captureMutation = null;
   }
 
   /// The RESIDENT days — insertion-ordered, most recently
@@ -245,29 +246,34 @@ class HeartDaySeriesStore {
   final Set<String> _knownDates = {};
   String? _ownerEmail;
   bool _warmed = false;
+  bool _indexReadSucceeded = false;
   Future<void>? _pendingWarm;
-  Future<void> _writeChain = Future.value();
-  Future<void>? _mutationTail;
-  bool _captureCommitInFlight = false;
 
-  // Only mutations wait here; readDay's residency touch is not a write.
-  // A durable capture publishes nothing until the disk checkpoint lands.
+  /// The raw filesystem has actually answered an index read. A pending
+  /// or unavailable directory must not introduce another startup wait.
+  bool get captureStorageReady => _indexReadSucceeded && _pendingWarm == null;
+  Future<void> _writeChain = Future.value();
+  Future<void>? _captureMutation;
+
+  // Keep the legacy cache's immediate, best-effort writes unchanged when
+  // there is no durable checkpoint. Only a pending durable mutation is an
+  // exclusion boundary. A plain read never waits on this gate.
   Future<void> _mutate(Future<void> Function() operation,
       {required bool durable}) async {
-    if (durable && _captureCommitInFlight) {
+    if (!durable) {
+      while (_captureMutation != null) { await _captureMutation; }
+      return operation();
+    }
+    if (_captureMutation != null) {
       throw StateError('Another Heart checkpoint is still settling');
     }
-    if (durable) _captureCommitInFlight = true;
-    final previous = _mutationTail;
     final done = Completer<void>();
-    _mutationTail = done.future;
+    _captureMutation = done.future;
     try {
-      if (previous != null) await previous;
       await operation();
     } finally {
-      if (identical(_mutationTail, done.future)) _mutationTail = null;
+      if (identical(_captureMutation, done.future)) _captureMutation = null;
       done.complete();
-      if (durable) _captureCommitInFlight = false;
     }
   }
 
@@ -528,6 +534,7 @@ class HeartDaySeriesStore {
     final email = _normEmail(currentEmail);
     try {
       final raw = await _readIndexFile();
+      _indexReadSucceeded = true;
       if (raw == null) {
         if (email != null) _ownerEmail = email;
         return;
@@ -773,6 +780,9 @@ class HeartDaySeriesStore {
       return;
     }
     final loaded = await readDay(dateStr);
+    // A legacy merge may have started its disk read before the strict
+    // checkpoint acquired its gate. Re-read the latest resident after it.
+    while (!durable && _captureMutation != null) { await _captureMutation; }
     if (generation != _readGeneration || owner != _ownerEmail) {
       if (durable) throw StateError('Heart capture owner changed');
       return;

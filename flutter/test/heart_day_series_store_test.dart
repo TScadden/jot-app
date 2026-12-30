@@ -469,6 +469,35 @@ void main() {
       }
     });
 
+    test('capture storage readiness requires a completed successful index read',
+        () async {
+      final fs = _MemFs();
+      final store = fs.newStore();
+      final indexGate = Completer<String?>();
+      store.debugSetIO(
+        readDay: (d) async => fs.dayFiles[d],
+        writeDay: (d, j) async => fs.dayFiles[d] = j,
+        deleteDay: (d) async => fs.dayFiles.remove(d),
+        readIndex: () => indexGate.future,
+        writeIndex: (j) async => fs.indexJson = j,
+      );
+      final warming = store.warmFromDisk(currentEmail: 'a@b.c');
+      expect(store.captureStorageReady, isFalse);
+      indexGate.complete(null);
+      await warming;
+      expect(store.captureStorageReady, isTrue);
+      final unavailable = fs.newStore();
+      unavailable.debugSetIO(
+        readDay: (d) async => null,
+        writeDay: (d, j) async {},
+        deleteDay: (d) async {},
+        readIndex: () async => throw const FileSystemException('unavailable'),
+        writeIndex: (j) async {},
+      );
+      await unavailable.warmFromDisk(currentEmail: 'a@b.c');
+      expect(unavailable.captureStorageReady, isFalse);
+    });
+
     test('dense durable salvage survives a read touch and concurrent merge',
         () async {
       final fs = _MemFs();
