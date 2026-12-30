@@ -32,6 +32,7 @@ import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_queries.dart'
     show HistoryMetric;
 import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/heart_aggregate.dart';
 import 'package:tabs_lab/src/data/heart_day_detail_store.dart';
 import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/data/heart_history_backfill.dart';
@@ -1666,7 +1667,8 @@ class HealthHistorySync {
           int? maxHrAt,
           int? over100,
           int? over120,
-          List<HrSpikeEvent>? spikeEvents}) {
+          List<HrSpikeEvent>? spikeEvents,
+          CoveredHeartAggregate? heartAggregate}) {
         final prev = byDate[date];
         byDate[date] = DailyBiometrics(
           date: date,
@@ -1682,6 +1684,7 @@ class HealthHistorySync {
           minutesOver100: over100 ?? prev?.minutesOver100,
           minutesOver120: over120 ?? prev?.minutesOver120,
           spikeEvents: spikeEvents ?? prev?.spikeEvents,
+          heartAggregate: heartAggregate ?? prev?.heartAggregate,
         );
       }
 
@@ -2570,7 +2573,22 @@ class HealthHistorySync {
           // Clean gate, per day: every window landed (no error,
           // no partial, ledger shows zero missing).
           if (!_store.stampIsCurrent(stamp)) return false;
-          final dayClean = hrDayReadClean(dayOutcome);
+          final dayStartMs = day.millisecondsSinceEpoch;
+          final endMs = DateTime(day.year, day.month, day.day + 1)
+              .millisecondsSinceEpoch;
+          final reportedThrough = dayOutcome.coveredThroughMs;
+          final safeThrough = reportedThrough == null ? null :
+              math.min(reportedThrough, dateStr == todayStr ? nowMs : endMs);
+          final aggregate = CoveredHeartAggregate.fromCleanPrefix(
+              dateStr: dateStr, readFromMs: dayStartMs,
+              coveredThroughMs: safeThrough, samples: dayOutcome.value);
+          final knownSummary = aggregate?.summaryAt(_now());
+          final verifiedSamples = aggregate == null ? <HrSample>[] :
+              dayOutcome.value.where((sample) =>
+                  sample.timeMs >= dayStartMs &&
+                  sample.timeMs < aggregate.coveredThroughMs).toList();
+          final dayClean = hrDayReadClean(dayOutcome) &&
+              aggregate?.isCompleteAt(_now()) == true;
           if (!dayClean) {
             spikeSummaryDaysFailed++;
             spikeWalkFailedDates.add(dateStr);
@@ -2579,96 +2597,27 @@ class HealthHistorySync {
                     dayOutcome.partialCode ??
                     'HR_SAMPLES_READ_FAILED';
             spikeSummaryFirstFailureDetails ??= dayOutcome.errorDetails;
-            // TODAY SALVAGE (Dec 23, 2026): a partial read of
-            // TODAY still publishes what it read. Before this,
-            // the clean gate discarded every sample a partial
-            // day returned, so on a device whose day holds tens
-            // of thousands of readings — where today's read is
-            // partial on EVERY pass — the walk never once wrote
-            // today's spike count. The watch tile then read
-            // "Spikes ––" while the phone's own screens, which
-            // compute from samples in hand, showed the day's
-            // count, and the server's freshness stamp froze at
-            // the last pass that happened to read clean
-            // (founder report, Dec 23: tile "--", phone 40,
-            // "Data as of 1:26 PM" six hours stale).
-            //
-            // A partial read can only UNDERCOUNT — it is a
-            // subset of the day's samples, never a superset —
-            // so publishing it is strictly better than
-            // publishing nothing, and the watch's own
-            // no-regression floor keeps a smaller count from
-            // erasing a larger one already sent. The day is
-            // NOT marked covered and still counts as failed
-            // above: it stays due, and the next pass replaces
-            // this provisional count with a cleaner one.
-            //
-            // Past days are not salvaged: their count is
-            // durable evidence that later legs and the score
-            // read back, and a partial past day would freeze an
-            // undercount that nothing re-reads once coverage
-            // settles. Today is re-read every pass by design.
+            // Keep real samples for chart/catch-up without presenting
+            // an incomplete prefix as a complete daily count. A proof
+            // is stored only for the exact prefix that was examined,
+            // independently of the legacy row's retained values.
             if (dateStr == todayStr && dayOutcome.value.isNotEmpty) {
-              final salvaged =
-                  computeDailyHrSpikeSummary(dayOutcome.value);
-              if (salvaged != null) {
-                spikeSummaryDaysSalvaged++;
-                // The salvaged day IS a filled summary and IS
-                // applied samples: both tallies count it, so the
-                // pass earns the Heart stamp (see earnedStamp
-                // below) instead of leaving "Synced N hr ago"
-                // frozen while real data landed.
-                spikeSummaryDaysFilled++;
-                spikeSummarySamplesApplied += dayOutcome.value.length;
-                put(
-                  dateStr,
-                  maxHr: salvaged.maxBpm,
-                  maxHrAt: salvaged.maxAtMs,
-                  over100: salvaged.minutesOver100,
-                  over120: salvaged.minutesOver120,
-                  spikeEvents: salvaged.spikeEvents,
-                  spikes: salvaged.spikeCount,
-                );
-                final salvagedRow = byDate[dateStr];
-                await _store.mergeCaptureLeg(
-                  salvagedRow == null ? const [] : [salvagedRow],
-                  stamp: stamp,
-                  obtainedAtMs: nowMs,
-                );
+              spikeSummaryDaysSalvaged++;
+              spikeSummarySamplesApplied += dayOutcome.value.length;
+              if (aggregate != null && historyOwner != null) {
+                put(dateStr, heartAggregate: aggregate);
+                await _store.mergeCaptureLeg([byDate[dateStr]!],
+                    stamp: stamp, obtainedAtMs: nowMs);
                 if (!_store.stampIsCurrent(stamp)) return false;
-                // Keep the samples the partial read paid for, so
-                // the Heart screen and the watch push's series
-                // fallback can both read today without paying
-                // the read again. Coverage is the honest read
-                // bound, and `complete: false` keeps the next
-                // pass re-reading the day.
-                try {
-                  final readCoverage = dayOutcome.coveredThroughMs;
-                  await _seriesStore.mergeDay(
-                    dateStr: dateStr,
-                    samples: dayOutcome.value,
-                    coveredThroughMs:
-                        readCoverage == null ? null :
-                        (readCoverage < nowMs ? readCoverage : nowMs),
-                    complete: false,
-                    ownerEmail: historyOwner,
-                  );
-                } catch (_) {}
-                final salvagedHighMs = extractSpikeHighMs(dayOutcome.value);
-                final salvagedReadAtMs = _now().millisecondsSinceEpoch;
-                _biometricsSync?.spikeInputs.record(
-                  dateStr, salvagedHighMs, atMs: salvagedReadAtMs,
-                  count: salvaged.spikeCount, owner: stamp,
-                );
-                final salvageSync = _biometricsSync;
-                if (salvageSync?.supportsLiveWatchDelivery == true) {
-                  unawaited(salvageSync!.sendFreshTodaySpikes(
-                    dateStr, spikeCount: salvaged.spikeCount,
-                    highMs: salvagedHighMs,
-                    stamp: stamp, readAtMs: salvagedReadAtMs,
-                  ));
-                }
               }
+              try {
+                await _seriesStore.mergeDay(
+                  dateStr: dateStr,
+                  samples: dayOutcome.value,
+                  coveredThroughMs: safeThrough,
+                  ownerEmail: historyOwner,
+                );
+              } catch (_) {}
             }
             continue; // the day stays due; the pass moves on
           }
@@ -2682,8 +2631,10 @@ class HealthHistorySync {
           // post-capture biometrics POST; a day with no valid ≥100
           // reading records absence. The count and summary below
           // are computed exactly as before.
-          final summary =
-              computeDailyHrSpikeSummary(dayOutcome.value);
+          final summary = knownSummary;
+          if (aggregate != null && historyOwner != null) {
+            put(dateStr, heartAggregate: aggregate);
+          }
           if (summary != null) {
             spikeSummaryDaysFilled++;
             put(
@@ -2734,7 +2685,7 @@ class HealthHistorySync {
             }
           }
           if (!_store.stampIsCurrent(stamp)) return false;
-          final spikeHighMs = extractSpikeHighMs(dayOutcome.value);
+          final spikeHighMs = extractSpikeHighMs(verifiedSamples);
           final spikeReadAtMs = _now().millisecondsSinceEpoch;
           _biometricsSync?.spikeInputs.record(
             dateStr, spikeHighMs, atMs: spikeReadAtMs,
@@ -2761,18 +2712,12 @@ class HealthHistorySync {
           // re-read by the next pass, as before). A persist
           // failure loses only the speed-up, never the day.
           try {
-            final dayEndMs = DateTime(day.year, day.month, day.day + 1)
-                .millisecondsSinceEpoch;
             final isToday = dateStr == todayStr;
-            final readCoverage =
-                dayOutcome.coveredThroughMs ?? dayEndMs;
             await _seriesStore.writeDay(
               dateStr: dateStr,
               samples: dayOutcome.value,
-              coveredThroughMs: isToday
-                  ? (readCoverage < nowMs ? readCoverage : nowMs)
-                  : dayEndMs,
-              complete: !isToday,
+              coveredThroughMs: aggregate!.coveredThroughMs,
+              complete: !isToday && safeThrough == endMs,
               ownerEmail: historyOwner,
             );
           } catch (_) {}
