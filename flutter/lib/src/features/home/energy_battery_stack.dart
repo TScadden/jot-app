@@ -167,6 +167,27 @@ BatteryResolvedToday resolveTodayBattery({
     );
   }
 
+  // An old morning accrual or a pre-proof legacy summary cannot
+  // represent today's remaining energy. Retain score/morning start,
+  // but don't render an apparently full battery or four fake zeros.
+  if (summary == null || !summary.hasCompleteHeartCoverageAt(clock) ||
+      summary.aggregateDerived || summary.rhrBaselineUsed == null) {
+    return BatteryResolvedToday(
+      stackState: const BatteryStackState.noData(
+          historyStatus: 'Waiting for heart data'),
+      breakdownData: BatteryBreakdownData(
+        mode: BatteryStackMode.noData,
+        startPercent: startPercent,
+        zoneMinutesRest: 0,
+        zoneMinutesSteady: 0,
+        zoneMinutesHigh: 0,
+        zoneMinutesPeak: 0,
+        sentence: 'Waiting for current heart-rate coverage to calculate battery use.',
+        canRetryHistory: true,
+      ),
+    );
+  }
+
   // Pace window follows the existing Heart waking window: device-local 07:00
   // through 22:59 ([07:00, 23:00)).
   final day = DateTime.parse(today);
