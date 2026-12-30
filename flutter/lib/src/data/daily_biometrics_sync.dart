@@ -495,7 +495,7 @@ class DailyBiometricsSync {
           if (json.containsKey(spikeHighMsKey) && highMs != null) {
             inputs[row.date] = highMs;
           }
-          payload.add(json);
+          if (json.length > 1) payload.add(json);
         }
         Future<bool> stillCurrent() async {
           if (await _resolveOwner() != owner || !store.stampIsCurrent(stamp)) {
@@ -518,6 +518,8 @@ class DailyBiometricsSync {
               inputs.remove(date);
             }
           }
+          chunk = chunk.where((row) => row.length > 1).toList();
+          if (chunk.isEmpty) return repair == null;
           final outcome = payloadBytes(chunk) <= maxPostBytes
               ? await _postRowsOutcome(chunk)
               : (ok: false, code: 'local_oversize', reason: null);
