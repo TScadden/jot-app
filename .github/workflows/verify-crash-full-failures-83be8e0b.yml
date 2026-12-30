@@ -1,0 +1,42 @@
+name: Isolate full crash gate failures
+on:
+  push:
+    branches: [rusty/verify-crash-full-failures-83be8e0b]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: ['83be8e0b56cb73c6b024718cad2b15862b4da84e', '4416af97db4b42232f2f5e69fd9a09111d954e6d']
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.ref }}
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - working-directory: flutter
+        run: flutter pub get
+      - name: Run four failing test files independently
+        working-directory: flutter
+        run: |
+          set +e
+          result=0
+          for file in counter_mutation_durability_test health_history_r70_test advocate_documents_signout_test vitals_owner_fallback_test; do
+            echo "=== $file ==="
+            flutter test --reporter expanded "test/$file.dart"
+            rc=$?
+            echo "FILE_RESULT $file=$rc"
+            if [ "$rc" != 0 ]; then result=1; fi
+          done
+          exit "$result"
