@@ -292,6 +292,14 @@ class HealthHistorySync {
   /// chunk's worth in a single call.
   @visibleForTesting
   static const int caloriesChunkDays = 31;
+
+  /// Native calorie requests cancel at 20s; allow five seconds for
+  /// bridge delivery, cap the calorie leg at one minute, and reserve
+  /// time for today's Heart walk and its persistence. Score-critical
+  /// scalar reads retain their own timeout.
+  static const Duration calorieRequestLimit = Duration(seconds: 25);
+  static const Duration calorieLegLimit = Duration(minutes: 1);
+  static const Duration calorieHeartReserve = Duration(minutes: 1);
   static const Duration spikeSummaryPassBudget = Duration(minutes: 4);
 
   /// Largest daily HRV the server accepts; a larger one is out of
@@ -1818,9 +1826,9 @@ class HealthHistorySync {
       // read stalled the snapshot-first loads (Home face, score
       // history) indefinitely.
       Future<HcReadOutcome<List<T>>> boundedRead<T>(
-          Future<HcReadOutcome<List<T>>> read) async {
+          Future<HcReadOutcome<List<T>>> read, {Duration? limit}) async {
         try {
-          return await read.timeout(_readTimeout);
+          return await read.timeout(limit ?? _readTimeout);
         } on TimeoutException {
           return HcReadOutcome<List<T>>(
               value: <T>[], errorCode: 'READ_TIMEOUT');
@@ -2141,11 +2149,24 @@ class HealthHistorySync {
       // on every pass — three minutes spent to learn nothing, in
       // front of the walk and the tail that the pass then never
       // reaches.
-      if (passOverdue()) {
+      final calorieStartedAt = _now();
+      final calorieRequestBudget = _readTimeout < calorieRequestLimit
+          ? _readTimeout
+          : calorieRequestLimit;
+      // Check before starting each native request, reserving time
+      // for today's bounded Heart walk rather than spending the
+      // entire pass on a sibling metric.
+      bool canStartCalorieRequest() =>
+          _now().difference(calorieStartedAt) + calorieRequestBudget <=
+              calorieLegLimit &&
+          passElapsed() + calorieRequestBudget + calorieHeartReserve <=
+              deadline;
+      if (!canStartCalorieRequest()) {
         deferLeg('calories');
       } else {
         var calOutcome = await boundedRead(
-            _hc.readCaloriesHistoryWithOutcome(caloriesWindowDays));
+            _hc.readCaloriesHistoryWithOutcome(caloriesWindowDays),
+            limit: calorieRequestBudget);
         var calClean = _outcomeClean(calOutcome);
         // CALORIE SALVAGE (Dec 28, 2026) — the whole-window read is
         // one aggregate call over up to 180 days, and on a large
@@ -2181,9 +2202,20 @@ class HealthHistorySync {
           for (var offset = 0;
               offset < caloriesWindowDays;
               offset += caloriesChunkDays) {
-            if (passOverdue()) break;
             final chunkDays =
                 math.min(caloriesChunkDays, caloriesWindowDays - offset);
+            final chunkDates =
+                hcWindowDates(windowDays: offset + chunkDays, now: now).toSet();
+            if (offset > 0) {
+              chunkDates.removeAll(hcWindowDates(windowDays: offset, now: now));
+            }
+            // On routine retries, don't spend the finite chunk budget
+            // revisiting final days while older due chunks starve.
+            if (!force &&
+                !(dueByType['calories'] ?? const []).any(chunkDates.contains)) {
+              continue;
+            }
+            if (!canStartCalorieRequest()) break;
             attempted++;
             // A chunk read is best-effort in every sense: the
             // service fails closed, but a bridge that throws
@@ -2194,7 +2226,8 @@ class HealthHistorySync {
             try {
               chunk = await boundedRead(
                   _hc.readCaloriesHistoryWindowWithOutcome(chunkDays,
-                      endOffsetDays: offset));
+                      endOffsetDays: offset),
+                  limit: calorieRequestBudget);
             } catch (_) {
               chunk = const HcReadOutcome(
                   value: [], errorCode: 'CALORIES_CHUNK_THREW');
@@ -2206,16 +2239,11 @@ class HealthHistorySync {
             }
             landed++;
             salvaged.addAll(chunk.value);
-            final older =
-                hcWindowDates(windowDays: offset + chunkDays, now: now).toSet();
-            if (offset > 0) {
-              older.removeAll(hcWindowDates(windowDays: offset, now: now));
-            }
-            landedDates.addAll(older);
+            landedDates.addAll(chunkDates);
           }
           if (landed > 0) {
             final wholeWindowSalvaged =
-                landed == attempted && attempted * caloriesChunkDays >= caloriesWindowDays;
+                landed == attempted && landedDates.length == caloriesWindowDays;
             calOutcome = HcReadOutcome<List<({String date, int kcal})>>(
               value: salvaged,
               partialCode: wholeWindowSalvaged
