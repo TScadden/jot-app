@@ -126,7 +126,9 @@ class HealthRepository {
     final dates = dateStrs.toList()..sort();
     final rows = await store.readRange(dates.first, dates.last);
     if (!store.stampIsCurrent(stamp) || store.ownerEmail != owner ||
-        store.warmLoadedUnownedData) return {};
+        store.warmLoadedUnownedData) {
+      return {};
+    }
     final now = DateTime.now();
     return {
       for (final date in dateStrs)
@@ -159,7 +161,9 @@ class HealthRepository {
     final email = owner?.trim().toLowerCase();
     final store = historyQueries.store;
     if (email == null || email.isEmpty || store.ownerEmail != email ||
-        !store.isWarmed || store.warmLoadedUnownedData) return null;
+        !store.isWarmed || store.warmLoadedUnownedData) {
+      return null;
+    }
     final aggregate = store.peekDay(date)?.heartAggregate;
     return aggregate?.summaryAt(DateTime.now())?.spikeCount;
   }
