@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/hc_availability.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/heart_aggregate.dart';
 import 'package:tabs_lab/src/data/health_history_sync.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/heart_data.dart';
@@ -389,17 +390,16 @@ class _HeartScreenState extends State<HeartScreen> {
   /// when the row holds no heart summary fields. Pure: callers
   /// own the state assignment.
   HeartDayData? _storeSeedFor(String dateStr, DailyBiometrics? row) {
-    if (row == null) return null;
-    if (row.spikeCount == null && row.maxHrBpm == null) return null;
+    if (row == null || row.date != dateStr) return null;
+    final summary = row.heartAggregate?.summaryAt(_now());
+    if (summary == null) return null;
     return HeartDayData.fromStoredSummary(
-      spikeCount: row.spikeCount,
-      maxHrBpm: row.maxHrBpm,
-      minutesOver100: row.minutesOver100,
-      minutesOver120: row.minutesOver120,
+      spikeCount: summary.spikeCount,
+      maxHrBpm: summary.maxBpm,
+      minutesOver100: summary.minutesOver100,
+      minutesOver120: summary.minutesOver120,
       restingHrBpm: row.restingHrBpm,
-      // Heart fix F5: the row's saved spike events ride through
-      // so Spike Review can list them for a summary-only day.
-      storedSpikeEvents: row.spikeEvents,
+      storedSpikeEvents: summary.spikeEvents,
     );
   }
 
@@ -1572,36 +1572,49 @@ class _HeartScreenState extends State<HeartScreen> {
         }
       }
     });
-    // HOTFIX wear-push-spikes (Dec 10, 2026): a landed load of
-    // TODAY is a wear push trigger. This load just persisted
-    // today's series from the freshest read the phone has (the
-    // persist above), and until this trigger existed a Heart
-    // view sent nothing — the watch waited for the next start,
-    // resume, or background run to see the count this load
-    // already knows. Landed only: a failed load changed nothing
-    // the watch does not already have.
+    // Only an actual full-day prefix can create new evidence here.
+    // A delta without verified base provenance is deliberately not
+    // certified; the background capture will fill that gap.
+    final startMs = loadDayStart?.millisecondsSinceEpoch;
+    final owner = widget.email?.trim().toLowerCase();
+    final through = readCoveredThroughMs;
+    if (countsAsSync && !hardFailed && startMs != null &&
+        through != null && (deltaFromMs == null || deltaFromMs == startMs) &&
+        owner != null && owner == loadOwner.email &&
+        _store.stampIsCurrent(loadOwner)) {
+      final proof = CoveredHeartAggregate.fromCleanPrefix(
+        dateStr: dateStr, readFromMs: startMs,
+        coveredThroughMs: startedAsToday ? math.min(through, loadNowMs) : through,
+        samples: readRaw,
+      );
+      if (proof != null) {
+        final summary = proof.summaryAt(_now());
+        final applied = _store.applyRefreshMergeNow([
+          DailyBiometrics(date: dateStr, heartAggregate: proof,
+              spikeCount: summary?.spikeCount, maxHrBpm: summary?.maxBpm,
+              maxHrAtMs: summary?.maxAtMs, minutesOver100: summary?.minutesOver100,
+              minutesOver120: summary?.minutesOver120,
+              spikeEvents: summary?.spikeEvents),
+        ], stamp: loadOwner, obtainedAtMs: loadNowMs);
+        if (applied && mounted && dateStr == _dateStr) {
+          setState(() => _storeRow = _store.peekDay(dateStr));
+        }
+        if (applied && startedAsToday && summary != null &&
+            identical(_store, HealthHistoryStore.instance)) {
+          final covered = readRaw.where((sample) =>
+              sample.timeMs >= startMs &&
+              sample.timeMs < proof.coveredThroughMs).toList();
+          unawaited(DailyBiometricsSync.instance.sendFreshTodaySpikes(
+            dateStr, spikeCount: summary.spikeCount,
+            highMs: extractSpikeHighMs(covered),
+            stamp: loadOwner, readAtMs: loadNowMs, aggregate: proof,
+          ));
+        }
+      }
+    }
     if (startedAsToday && countsAsSync) {
-      // The saved series write is asynchronous. Do not reread yesterday's
-      // cache before this exact load has settled on disk.
       unawaited((seriesPersist ?? Future<void>.value()).then(
           (_) => WearCompanionSync.instance.pushToday()));
-      // The signed-in watch reads the SERVER summary, not the DataItem.
-      // Send the very same examined count that the Heart card just painted,
-      // without reading Health Connect again or waiting for history capture.
-      // Partial/empty/foreign-owner reads must never publish a number.
-      final owner = widget.email?.trim().toLowerCase();
-      if (identical(_store, HealthHistoryStore.instance) &&
-          owner != null && owner == loadOwner.email &&
-          _store.stampIsCurrent(loadOwner) &&
-          dateStr == _fmtDate(_now()) &&
-          readComplete && errCode == null && partialCode == null &&
-          (windowsMissing ?? 0) == 0 && data.samples.isNotEmpty) {
-        unawaited(DailyBiometricsSync.instance.sendFreshTodaySpikes(
-          dateStr, spikeCount: data.spikesCard.spikeCount,
-          highMs: extractSpikeHighMs(data.samples),
-          stamp: loadOwner, readAtMs: loadNowMs,
-        ));
-      }
     }
   }
 
@@ -1985,23 +1998,39 @@ class _HeartScreenState extends State<HeartScreen> {
     );
   }
 
+  HeartDayData? _verifiedSpikeData(HeartDayData? rendered) {
+    final row = _store.peekDay(_dateStr);
+    if (_store.ownerEmail != widget.email?.trim().toLowerCase() ||
+        _store.ownerEmail == null || _store.warmLoadedUnownedData) return null;
+    final proof = row?.heartAggregate;
+    final summary = proof?.summaryAt(_now());
+    if (proof == null || summary == null) return null;
+    // Preserve the detailed chart/review only when its exact prefix
+    // independently produces this stored covered value.
+    final samples = rendered?.samples ?? const <HrSample>[];
+    final rebuilt = CoveredHeartAggregate.fromCleanPrefix(
+        dateStr: _dateStr, readFromMs: proof.dayStartMs,
+        coveredThroughMs: proof.coveredThroughMs, samples: samples);
+    if (samples.isNotEmpty && rebuilt == proof) {
+      return HeartDayData.fromSamples(samples.where((sample) =>
+          sample.timeMs >= proof.dayStartMs &&
+          sample.timeMs < proof.coveredThroughMs).toList(),
+          sleepIntervals: _sleepFor(_dateStr));
+    }
+    return _storeSeedFor(_dateStr, row);
+  }
+
   Future<void> _openSpikeReview() async {
-    final data = _data;
-    // Heart store-first fix: the review receives the RENDERED day
-    // (plus the store row's count), not only the raw series — a
-    // summary-only day hands the review an empty series AND the
-    // stored count, and the review renders Juno §4's
-    // detail-unavailable state instead of wording the empty list
-    // as an all-clear.
-    final storedCount = data?.storedSpikeCount ?? _storeRow?.spikeCount;
+    final data = _verifiedSpikeData(_data);
+    if (data == null) return;
     await Navigator.of(context).push(
       SlidePageRoute(
         reducedMotion: animationsDisabled(context),
         builder: (_) => HeartSpikeReviewScreen(
-          samples: data?.samples ?? const [],
+          samples: data.samples,
           dateStr: _dateStr,
           heartData: data,
-          storedSpikeCount: storedCount,
+          storedSpikeCount: data.spikesCard.spikeCount,
         ),
       ),
     );
@@ -2943,7 +2972,9 @@ class _HeartScreenState extends State<HeartScreen> {
   }
 
   // ── 3. Spikes card ──────────────────────────────────────────────────
-  Widget _spikesCard(HeartDayData data) {
+  Widget _spikesCard(HeartDayData rendered) {
+    final verified = _verifiedSpikeData(rendered);
+    final data = verified ?? HeartDayData.empty;
     final card = data.spikesCard;
     // Juno §4 all-clear gate on this card (Vera Conditions 1a/1b):
     // the count and load-level claims render ONLY when examined
@@ -2961,7 +2992,7 @@ class _HeartScreenState extends State<HeartScreen> {
     // - the first load still in flight with no seed painted (Juno
     //   §1b.3): no spike claims at all — the header shows only the
     //   loading spinner until the load resolves.
-    final examined = data.hasExaminedSpikeData;
+    final examined = verified != null && data.hasExaminedSpikeData;
     final noReadings =
         !examined &&
         !data.storedSummaryOnly &&
@@ -3091,6 +3122,11 @@ class _HeartScreenState extends State<HeartScreen> {
                 ),
             ],
           ),
+          if (!examined && rendered.samples.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text('Coverage incomplete · total unavailable',
+                style: TextStyle(color: NotelColors.textSecondary)),
+          ],
           if (examined) ...[
             const SizedBox(height: 16),
             // Heart polish (Dec 2026): hairlines above and below
@@ -3173,7 +3209,7 @@ class _HeartScreenState extends State<HeartScreen> {
             ),
           ],
           const SizedBox(height: 16),
-          _GlassyButton(
+          if (examined) _GlassyButton(
             color: NotelColors.background,
             borderColor: NotelColors.cardBorder,
             onTap: _openSpikeReview,
