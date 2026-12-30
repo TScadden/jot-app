@@ -113,8 +113,83 @@ void main() {
       // 2:00 asleep, 6:00 asleep, 7:00 awake, 22:30 awake (the
       // Round 26 alignment hour), 23:30 asleep.
       final samples = [_s(2, 50), _s(6, 40), _s(7, 70), _s(22, 90, 30), _s(23, 60, 30)];
-      expect(heartAwakeAverage(samples), 80); // (70+90)/2
-      expect(heartAsleepAverage(samples), 50); // (50+40+60)/3
+      // Time-weighted (Dec 30, 2026): every gap here is longer than
+      // the 5-minute cap, so each reading stands for 5 minutes (2.5
+      // for the first and last, which have a neighbour on one side
+      // only). Awake: 70 and 90 weigh the same -> 80. Asleep:
+      // (50*2.5 + 40*5 + 60*2.5) / 10 = 47.5 -> 47.
+      expect(heartAwakeAverage(samples), 80);
+      expect(heartAsleepAverage(samples), 47);
+    });
+
+    test('a dense workout burst cannot outvote the calm hours', () {
+      // One minute of second-by-second workout samples against four
+      // calm hourly readings. The plain mean is the workout's; the
+      // time-weighted mean is the day's.
+      final samples = <HrSample>[
+        for (var h = 8; h < 12; h++) _s(h, 60),
+        for (var sec = 0; sec < 60; sec++)
+          HrSample(
+              timeMs: _ms(12) + sec * 1000, bpm: 160),
+      ];
+      final plain = samples.fold<int>(0, (a, s) => a + s.bpm) /
+          samples.length;
+      expect(plain, greaterThan(140));
+      // The burst stands for about the minute it covers, so it moves
+      // the number without owning it.
+      expect(heartAwakeAverage(samples), lessThan(100));
+      expect(heartAwakeAverage(samples), greaterThan(60));
+    });
+
+    test('a reading either side of a long gap stands for 5 minutes at most',
+        () {
+      // 8:00 at 60, then nothing until 20:00 at 100 (the watch was
+      // off the wrist). Neither reading may claim the hours it did
+      // not measure: they weigh the same, so the average is 80.
+      expect(heartAwakeAverage([_s(8, 60), _s(20, 100)]), 80);
+    });
+
+    test('real sleep sessions are excluded from the awake average', () {
+      // A lie-in until 10 AM: the 8:00 and 9:00 readings fall inside
+      // the sleep session, so only the waking ones count.
+      final samples = [_s(8, 55), _s(9, 56), _s(11, 88), _s(12, 92)];
+      expect(heartAwakeAverage(samples), 72); // clock window alone
+      final sleep = <HrInterval>[
+        (startMs: _ms(0), endMs: _ms(10)),
+      ];
+      // 11:00 stands for 5 minutes, the day's last reading for 2.5:
+      // (88*5 + 92*2.5) / 7.5 = 89.3.
+      expect(heartAwakeAverage(samples, sleepIntervals: sleep), 89);
+      // ...and they count as asleep instead.
+      expect(heartAsleepAverage(samples, sleepIntervals: sleep), 55);
+    });
+
+    test('an afternoon nap counts as asleep, not awake', () {
+      final samples = [_s(9, 90), _s(14, 52), _s(18, 86)];
+      final sleep = <HrInterval>[
+        (startMs: _ms(13, 30), endMs: _ms(15)),
+      ];
+      expect(heartAwakeAverage(samples, sleepIntervals: sleep), 88);
+      expect(heartAsleepAverage(samples, sleepIntervals: sleep), 52);
+    });
+
+    test('withSleepIntervals recomputes only the two averages', () {
+      final samples = [_s(8, 55), _s(9, 56), _s(11, 88), _s(12, 92)];
+      final base = HeartDayData.fromSamples(samples);
+      final withSleep = base.withSleepIntervals(
+          <HrInterval>[(startMs: _ms(0), endMs: _ms(10))]);
+      expect(withSleep.awakeAvg, 89);
+      expect(withSleep.peakBpm, base.peakBpm);
+      expect(withSleep.latest, base.latest);
+      expect(withSleep.samples, base.samples);
+      expect(withSleep.spikesCard.maxBpm, base.spikesCard.maxBpm);
+      // A day with no series of its own has nothing to recompute.
+      expect(
+          HeartDayData.fromStoredSummary(spikeCount: 2, maxHrBpm: 130)
+              .withSleepIntervals(
+                  <HrInterval>[(startMs: _ms(0), endMs: _ms(10))])
+              .awakeAvg,
+          isNull);
     });
 
     test('awake average has NO fallback when the window is empty', () {
@@ -374,9 +449,14 @@ void main() {
       );
       expect(find.text('Heart'), findsOneWidget);
       expect(find.text('Today'), findsOneWidget);
-      // Awake avg over 7..22 samples: (70+80+120+125+130)/5 = 105.
+      // Awake avg over the 7..22 samples, time-weighted (Dec 30,
+      // 2026): the 10:00 and 10:02 readings are two minutes apart,
+      // so they stand for two minutes between them instead of
+      // outvoting the hours around them —
+      // (70*5 + 80*5 + 120*3.5 + 125*3.5 + 130*2.5) / 19.5 = 99.1.
+      // The plain mean of the same samples was 105.
       expect(find.text('Awake average'), findsOneWidget);
-      expect(find.text('105 bpm'), findsOneWidget);
+      expect(find.text('99 bpm'), findsOneWidget);
       expect(find.text('Asleep 50 bpm'), findsOneWidget);
       expect(find.text('Last 130 bpm · 11:00 AM'), findsOneWidget);
       expect(find.text('Today’s pattern'), findsOneWidget);
