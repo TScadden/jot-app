@@ -23,7 +23,7 @@ import 'package:tabs_lab/src/data/energy_battery.dart'
 import 'package:tabs_lab/src/data/energy_battery_store.dart'
     show BatteryDaySummary, BatterySessionFence, EnergyBatteryStore;
 import 'package:tabs_lab/src/data/health_data.dart'
-    show HrSample, HrSpikeEvent, computeDailyHrSpikeSummary;
+    show HrSample, HrSpikeEvent;
 import 'package:tabs_lab/src/data/hc_availability.dart';
 import 'package:tabs_lab/src/data/hc_coverage.dart';
 import 'package:tabs_lab/src/data/hc_coverage_store.dart';
