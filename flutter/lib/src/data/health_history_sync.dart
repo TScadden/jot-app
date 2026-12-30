@@ -3417,7 +3417,9 @@ class HealthHistorySync {
           );
           final merged = _seriesStore.peekDay(date);
           if (merged == null || !merged.hasVerifiedPrefix ||
-              merged.verifiedThroughMs != through) return;
+              merged.verifiedThroughMs != through) {
+            return;
+          }
           samples = merged.samples.where((sample) =>
               sample.timeMs >= start && sample.timeMs < through).toList();
         }
@@ -3521,7 +3523,9 @@ class HealthHistorySync {
   }) async {
     final batteryStore = _batteryStore;
     if (batteryStore == null || coverage.dateStr != dateStr ||
-        coverage.summaryAt(_now()) == null) return;
+        coverage.summaryAt(_now()) == null) {
+      return;
+    }
     final owner = _store.ownerEmail;
     if (owner == null || !_store.stampIsCurrent(historyStamp)) return;
     try {
