@@ -128,31 +128,113 @@ List<HrSample> validHrSamples(List<HrSample> samples) {
 
 int _hourOf(int timeMs) => DateTime.fromMillisecondsSinceEpoch(timeMs).hour;
 
-int? _avgOrNull(List<HrSample> samples) {
-  if (samples.isEmpty) return null;
-  final sum = samples.fold<int>(0, (a, s) => a + s.bpm);
-  // Native: Double.average().toInt() — truncates toward zero.
-  return (sum / samples.length).toInt();
+/// A half-open time span, used for the day's real sleep sessions.
+typedef HrInterval = ({int startMs, int endMs});
+
+/// The most time a single reading is allowed to stand for when the
+/// awake/asleep averages are time-weighted (Dec 30, 2026).
+///
+/// WHY WEIGHTING (founder ask, Dec 30, 2026 — "make the average more
+/// accurate"): Health Connect does not sample evenly. A watch writes
+/// a reading every few seconds during a workout and one every few
+/// minutes at rest, so a plain mean of the samples is really a mean
+/// of *sampling density* — one hard hour can outvote eight calm ones.
+/// Each reading is therefore weighted by the time it represents (half
+/// the gap to the reading before plus half the gap to the one after),
+/// which is the same number a reading-per-minute series would give.
+/// The cap keeps a lone reading either side of a long gap (the watch
+/// off the wrist) from standing for hours it did not measure.
+const int hrSampleWeightCapMs = 5 * 60 * 1000;
+
+bool _inAnyInterval(int timeMs, List<HrInterval> intervals) {
+  for (final i in intervals) {
+    if (timeMs >= i.startMs && timeMs < i.endMs) return true;
+  }
+  return false;
 }
 
-/// "Awake average" — native FitbitViewModel: mean of samples whose
-/// device-local hour is in 7..22, truncated to int. NO fallback when
-/// the window is empty (native yields 0 → the UI shows "-- bpm").
-int? heartAwakeAverage(List<HrSample> samples) {
-  final valid = validHrSamples(samples);
-  return _avgOrNull(valid.where((s) => _hourOf(s.timeMs) >= 7 && _hourOf(s.timeMs) <= 22).toList());
+/// Per-sample weights over the WHOLE valid series: the span of time
+/// each reading stands for, capped at [hrSampleWeightCapMs] on either
+/// side. Computed over the whole series (not the selected window) so
+/// that filtering out the asleep samples cannot stretch an awake
+/// reading's weight across the gap they left.
+List<double> hrSampleWeights(List<HrSample> valid) {
+  final n = valid.length;
+  if (n == 0) return const <double>[];
+  if (n == 1) return const <double>[1];
+  double gap(int a, int b) {
+    final g = (valid[b].timeMs - valid[a].timeMs).toDouble();
+    if (g <= 0) return 0;
+    return g > hrSampleWeightCapMs ? hrSampleWeightCapMs.toDouble() : g;
+  }
+
+  final out = List<double>.filled(n, 0);
+  for (var i = 0; i < n; i++) {
+    final prev = i == 0 ? 0.0 : gap(i - 1, i);
+    final next = i == n - 1 ? 0.0 : gap(i, i + 1);
+    out[i] = (prev + next) / 2;
+  }
+  return out;
 }
 
-/// "Asleep" average — native FitbitViewModel: mean of samples whose
-/// device-local hour is >= 23 or < 7. This is a time-of-day split of
-/// the intraday samples, NOT an average over recorded sleep sessions.
-/// Null when the window is empty (native yields 0 → "Asleep -- bpm").
-int? heartAsleepAverage(List<HrSample> samples) {
+/// Time-weighted mean of the samples [keep] selects, truncated to int
+/// like the native average it replaces. Falls back to the plain mean
+/// when every selected weight is zero (e.g. one reading, or several
+/// sharing a timestamp). Null when nothing is selected.
+int? _weightedAvgOrNull(
+    List<HrSample> valid, bool Function(HrSample) keep) {
+  final weights = hrSampleWeights(valid);
+  var wSum = 0.0;
+  var wTotal = 0.0;
+  var plainSum = 0;
+  var count = 0;
+  for (var i = 0; i < valid.length; i++) {
+    final s = valid[i];
+    if (!keep(s)) continue;
+    count++;
+    plainSum += s.bpm;
+    wSum += s.bpm * weights[i];
+    wTotal += weights[i];
+  }
+  if (count == 0) return null;
+  if (wTotal <= 0) return (plainSum / count).toInt();
+  return (wSum / wTotal).toInt();
+}
+
+/// "Awake average" — the mean heart rate of the day's waking hours.
+///
+/// Two corrections over the older native behavior (Dec 30, 2026):
+/// - time-weighted, see [hrSampleWeightCapMs];
+/// - [sleepIntervals] (the day's real Health Connect sleep sessions,
+///   when they could be read) are excluded, so a lie-in past 7 AM or
+///   an afternoon nap no longer counts as awake. With no sleep
+///   sessions to hand, the clock window alone decides, exactly as
+///   before.
+///
+/// The window is still device-local hour 7..22. NO fallback when the
+/// window is empty (the UI shows "-- bpm").
+int? heartAwakeAverage(List<HrSample> samples,
+    {List<HrInterval> sleepIntervals = const []}) {
   final valid = validHrSamples(samples);
-  return _avgOrNull(valid.where((s) {
+  return _weightedAvgOrNull(valid, (s) {
     final h = _hourOf(s.timeMs);
-    return h >= 23 || h < 7;
-  }).toList());
+    if (h < 7 || h > 22) return false;
+    return !_inAnyInterval(s.timeMs, sleepIntervals);
+  });
+}
+
+/// "Asleep" average — the hours the awake average leaves out: the
+/// 23..6 clock window, plus any sample inside a real sleep session
+/// from [sleepIntervals]. Time-weighted like the awake average.
+/// Null when the window is empty ("Asleep -- bpm").
+int? heartAsleepAverage(List<HrSample> samples,
+    {List<HrInterval> sleepIntervals = const []}) {
+  final valid = validHrSamples(samples);
+  return _weightedAvgOrNull(valid, (s) {
+    final h = _hourOf(s.timeMs);
+    if (h >= 23 || h < 7) return true;
+    return _inAnyInterval(s.timeMs, sleepIntervals);
+  });
 }
 
 /// Peak bpm of the day (native: `maxOfOrNull { it.second }`), or null.
@@ -573,16 +655,42 @@ class HeartDayData {
     this.finalizedDetail = false,
   });
 
-  factory HeartDayData.fromSamples(List<HrSample> raw) {
+  factory HeartDayData.fromSamples(List<HrSample> raw,
+      {List<HrInterval> sleepIntervals = const []}) {
     final valid = validHrSamples(raw);
     return HeartDayData(
       samples: valid,
-      awakeAvg: heartAwakeAverage(valid),
-      asleepAvg: heartAsleepAverage(valid),
+      awakeAvg: heartAwakeAverage(valid, sleepIntervals: sleepIntervals),
+      asleepAvg: heartAsleepAverage(valid, sleepIntervals: sleepIntervals),
       latest: valid.isEmpty ? null : valid.last,
       peakBpm: heartPeakBpm(valid),
       spikesCard: computeHeartSpikesCard(valid),
       spikeEvents: detectSpikeEvents(valid),
+    );
+  }
+
+  /// The same day with its two averages recomputed against the
+  /// day's real sleep sessions (Dec 30, 2026). Used when the sleep
+  /// read lands after the series has already painted; a day with no
+  /// series of its own (a stored summary or a finalized bundle) has
+  /// nothing to recompute and is returned unchanged.
+  HeartDayData withSleepIntervals(List<HrInterval> sleepIntervals) {
+    if (samples.isEmpty) return this;
+    return HeartDayData(
+      samples: samples,
+      awakeAvg: heartAwakeAverage(samples, sleepIntervals: sleepIntervals),
+      asleepAvg: heartAsleepAverage(samples, sleepIntervals: sleepIntervals),
+      latest: latest,
+      peakBpm: peakBpm,
+      spikesCard: spikesCard,
+      spikeEvents: spikeEvents,
+      storedSummaryOnly: storedSummaryOnly,
+      storedSpikeCount: storedSpikeCount,
+      storedMaxHrBpm: storedMaxHrBpm,
+      storedMinutesOver100: storedMinutesOver100,
+      storedMinutesOver120: storedMinutesOver120,
+      storedRestingHrBpm: storedRestingHrBpm,
+      finalizedDetail: finalizedDetail,
     );
   }
 

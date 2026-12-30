@@ -318,6 +318,70 @@ class _HeartScreenState extends State<HeartScreen> {
 
   String get _todayStr => _fmtDate(_now());
 
+  /// The day's real sleep sessions, clipped to that date, keyed by
+  /// "YYYY-MM-DD" (awake-average accuracy, Dec 30, 2026). Read from
+  /// Health Connect behind the paint; a date with no entry simply
+  /// has no sleep read yet and the averages fall back to the clock
+  /// window alone. Nothing is invented: an unreadable sleep source
+  /// leaves the entry absent.
+  final Map<String, List<HrInterval>> _sleepByDate = {};
+  final Set<String> _sleepFetchedDates = {};
+
+  List<HrInterval> _sleepFor(String dateStr) =>
+      _sleepByDate[dateStr] ?? const <HrInterval>[];
+
+  /// Reads the sleep sessions that touch [dateStr] once per date and
+  /// re-applies the day's averages when they land. Best-effort: any
+  /// failure leaves the clock-window averages exactly as they are.
+  /// [now] is the caller's own clock snapshot — this never reads the
+  /// clock itself, so it cannot sit between a load's two reads.
+  Future<void> _ensureSleepFor(String dateStr, DateTime now) async {
+    if (!_sleepFetchedDates.add(dateStr)) return;
+    final day = _parseDateStr(dateStr);
+    if (day == null) return;
+    final ageDays = now.difference(day).inDays;
+    final days = (ageDays < 0 ? 0 : ageDays) + 2;
+    List<({int startMs, int endMs, int asleepMinutes})> sessions;
+    try {
+      sessions = await _service.readSleepSessions(days > 90 ? 90 : days);
+    } catch (_) {
+      _sleepFetchedDates.remove(dateStr);
+      return;
+    }
+    final dayStartMs = day.millisecondsSinceEpoch;
+    final dayEndMs =
+        DateTime(day.year, day.month, day.day + 1).millisecondsSinceEpoch;
+    final intervals = <HrInterval>[];
+    for (final s in sessions) {
+      final start = s.startMs < dayStartMs ? dayStartMs : s.startMs;
+      final end = s.endMs > dayEndMs ? dayEndMs : s.endMs;
+      if (end > start) intervals.add((startMs: start, endMs: end));
+    }
+    if (intervals.isEmpty) {
+      _sleepByDate[dateStr] = const <HrInterval>[];
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _sleepByDate[dateStr] = intervals;
+      final d = _data;
+      if (dateStr == _dateStr && d != null) {
+        _data = d.withSleepIntervals(intervals);
+      }
+    });
+  }
+
+  /// "YYYY-MM-DD" at device-local midnight, or null when unparseable.
+  static DateTime? _parseDateStr(String dateStr) {
+    final parts = dateStr.split('-');
+    if (parts.length != 3) return null;
+    final y = int.tryParse(parts[0]);
+    final m = int.tryParse(parts[1]);
+    final d = int.tryParse(parts[2]);
+    if (y == null || m == null || d == null) return null;
+    return DateTime(y, m, d);
+  }
+
   static String _fmtDate(DateTime d) =>
       '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
@@ -349,7 +413,7 @@ class _HeartScreenState extends State<HeartScreen> {
     _storeRow = _store.peekDay(_dateStr);
     final cached = _cache.snapshot(_dateStr);
     if (cached != null && cached.samples.isNotEmpty) {
-      _data = cached;
+      _data = cached.withSleepIntervals(_sleepFor(_dateStr));
       return;
     }
     // Heart Instant Load (Dec 6, 2026) — the day-series store's
@@ -360,7 +424,8 @@ class _HeartScreenState extends State<HeartScreen> {
     // (B4) — the summary seed below still stands.
     final series = _seriesStore.peekDay(_dateStr);
     if (series != null && series.samples.isNotEmpty) {
-      _data = HeartDayData.fromSamples(series.samples);
+      _data = HeartDayData.fromSamples(series.samples,
+                sleepIntervals: _sleepFor(_dateStr));
       return;
     }
     // Heart History Cache (Dec 6, 2026) — a finalized day's
@@ -783,6 +848,11 @@ class _HeartScreenState extends State<HeartScreen> {
     // pre-midnight clock, finalized by the post-midnight one).
     final loadNow = _now();
     final loadNowMs = DateTime.now().millisecondsSinceEpoch;
+    // Awake-average accuracy (Dec 30, 2026): the day's sleep
+    // sessions are read alongside the series, never ahead of it —
+    // the paint never waits on this, and it uses the load's own
+    // clock snapshot rather than reading the clock again.
+    unawaited(_ensureSleepFor(dateStr, loadNow));
     final loadOwner = _store.ownerStamp;
     // Per-date in-flight tracking: a load already running for THIS
     // date joins (returns); a load running for ANOTHER date no
@@ -971,7 +1041,8 @@ class _HeartScreenState extends State<HeartScreen> {
       if (mounted && dateStr == _dateStr) {
         setState(() {
           if (series.samples.isNotEmpty) {
-            _data = HeartDayData.fromSamples(series.samples);
+            _data = HeartDayData.fromSamples(series.samples,
+                sleepIntervals: _sleepFor(dateStr));
             if (_noReadingsDateStr == dateStr) {
               _noReadingsDateStr = null;
             }
@@ -997,7 +1068,8 @@ class _HeartScreenState extends State<HeartScreen> {
     if (seriesFresh && !force) {
       if (mounted && dateStr == _dateStr) {
         setState(() {
-          _data = HeartDayData.fromSamples(series.samples);
+          _data = HeartDayData.fromSamples(series.samples,
+              sleepIntervals: _sleepFor(dateStr));
           if (_failedDateStr == dateStr) _failedDateStr = null;
           if (_noReadingsDateStr == dateStr) _noReadingsDateStr = null;
           _storeRow = _store.peekDay(dateStr);
@@ -1178,7 +1250,8 @@ class _HeartScreenState extends State<HeartScreen> {
             ..sort((a, b) => a.timeMs.compareTo(b.timeMs));
           setState(() {
             if (merged.isNotEmpty) {
-              _data = HeartDayData.fromSamples(merged);
+              _data = HeartDayData.fromSamples(merged,
+                  sleepIntervals: _sleepFor(dateStr));
               // Real samples are painting: the chart aggregates
               // for this date stand down (ACCEPTANCE D2).
               _chartBucketsByDate.remove(dateStr);
@@ -1319,7 +1392,8 @@ class _HeartScreenState extends State<HeartScreen> {
       // instead of swapping in empties.
       data = _cache.snapshot(dateStr) ??
           (series != null && series.samples.isNotEmpty
-              ? HeartDayData.fromSamples(series.samples)
+              ? HeartDayData.fromSamples(series.samples,
+                  sleepIntervals: _sleepFor(dateStr))
               : null) ??
           _storeSeedFor(dateStr, _store.peekDay(dateStr)) ??
           HeartDayData.empty;
@@ -1338,6 +1412,10 @@ class _HeartScreenState extends State<HeartScreen> {
         // the authoritative series merged over the store.
         mergeOverCached: startedAsToday,
       );
+      // Awake-average accuracy (Dec 30, 2026): the cache derives
+      // its day from samples alone; the day's sleep sessions are
+      // this screen's to apply.
+      data = data.withSleepIntervals(_sleepFor(dateStr));
       if (countsAsSync) unawaited(_cache.persist());
       // Heart Instant Load (Dec 6, 2026) — persist what this
       // load read into the day-series store, so the next open
