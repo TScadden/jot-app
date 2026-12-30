@@ -352,13 +352,16 @@ PatternSurfaceSnapshot computePatternSurface(
   bool? onLoggingDay(String day, bool present) =>
       loggingDays.contains(day) ? present : null;
 
+  final evaluatedAt = DateTime.now();
+  int? verifiedSpikeCount(String day) =>
+      inputs.biometrics[day]?.heartAggregate?.summaryAt(evaluatedAt)?.spikeCount;
   final factors = <_Factor>[
     _Factor('sleep_short', PatternFactorKind.sleepShort, '', (day) {
       final prior = sleep[addDaysToDayKey(day, -1)];
       return prior == null ? null : prior < correlationF1aThresholdMinutes;
     }),
     _Factor('spike_day', PatternFactorKind.spikeDay, '', (day) {
-      final c = inputs.biometrics[day]?.spikeCount;
+      final c = verifiedSpikeCount(day);
       return c == null ? null : c >= 1;
     }),
     _Factor(
@@ -403,7 +406,7 @@ PatternSurfaceSnapshot computePatternSurface(
   double? outcomeAt(PatternOutcome o, String day) => switch (o) {
     PatternOutcome.feeling => feeling[day]?.toDouble(),
     PatternOutcome.sleep => sleep[day]?.toDouble(),
-    PatternOutcome.spikes => inputs.biometrics[day]?.spikeCount?.toDouble(),
+    PatternOutcome.spikes => verifiedSpikeCount(day)?.toDouble(),
     PatternOutcome.symptoms =>
       loggingDays.contains(day) ? (symptomDays.contains(day) ? 1 : 0) : null,
   };

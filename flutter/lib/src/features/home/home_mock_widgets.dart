@@ -454,10 +454,13 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings>
     final date = _todayDate;
     if (_usesExactHealth(m) || _usesDirectSpikes(m)) {
       final reading = _readingFor(m, date);
-      if (_usesDirectSpikes(m) &&
-          !(reading?.canonical == true && reading?.value == null)) {
-        final heart = widget.peekTodaySpikes?.call(date);
-        if (heart != null) return HomeRingValue(heart.toDouble());
+      if (_usesDirectSpikes(m) && widget.peekTodaySpikes != null) {
+        if (reading?.canonical == true && reading?.value == null) {
+          return const HomeRingValue(null);
+        }
+        // Evaluate the coverage at render time; an older cached
+        // reading must not outlive its underlying proof.
+        return HomeRingValue(widget.peekTodaySpikes!.call(date)?.toDouble());
       }
       return HomeRingValue(reading?.value?.toDouble());
     }

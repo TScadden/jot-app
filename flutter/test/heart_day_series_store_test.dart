@@ -129,6 +129,42 @@ void main() {
       expect((await a.readDay('2026-12-01'))!.complete, isTrue);
     });
 
+    test('legacy watermark cannot certify a delta; only a clean prefix can resume', () async {
+      final fs = _MemFs();
+      final store = fs.newStore();
+      final now = DateTime.now();
+      final start = DateTime(now.year, now.month, now.day).millisecondsSinceEpoch;
+      final date = _ds(now);
+      int hour(int h) => start + Duration(hours: h).inMilliseconds;
+      const owner = 'a@b.c';
+      await store.writeDay(dateStr: date, samples: [_s(hour(1), 70)],
+          coveredThroughMs: hour(6), complete: false, ownerEmail: owner);
+      await store.mergeDay(dateStr: date, samples: [_s(hour(7), 140)],
+          coveredThroughMs: hour(8), verifiedReadFromMs: hour(6), ownerEmail: owner);
+      expect(store.peekDay(date)?.hasVerifiedPrefix, isFalse);
+
+      await store.mergeDay(dateStr: date, samples: [_s(hour(1), 71)],
+          verifiedReadFromMs: start, coveredThroughMs: hour(6), ownerEmail: owner);
+      expect(store.peekDay(date)?.verifiedThroughMs, hour(6));
+      // A gap cannot move the proof or overwrite an examined sample.
+      await store.mergeDay(dateStr: date, samples: [_s(hour(1), 999), _s(hour(9), 150)],
+          verifiedReadFromMs: hour(8), coveredThroughMs: hour(10), ownerEmail: owner);
+      expect(store.peekDay(date)?.verifiedThroughMs, hour(6));
+      expect(store.peekDay(date)?.samples.first.bpm, 71);
+
+      await store.mergeDay(dateStr: date, samples: [_s(hour(7), 72)],
+          verifiedReadFromMs: hour(6), coveredThroughMs: hour(8), ownerEmail: owner);
+      expect(store.peekDay(date)?.verifiedThroughMs, hour(8));
+      await _flush(store);
+      final reload = fs.newStore();
+      await reload.warmFromDisk(currentEmail: owner);
+      expect((await reload.readDay(date))?.verifiedThroughMs, hour(8));
+      await reload.clearIfOwnerMismatch('other@x.y');
+      await reload.mergeDay(dateStr: date, samples: [_s(hour(1), 88)],
+          verifiedReadFromMs: start, coveredThroughMs: hour(6), ownerEmail: owner);
+      expect(reload.peekDay(date), isNull);
+    });
+
     test('owner mismatch at warm wipes every series', () async {
       final fs = _MemFs();
       final a = fs.newStore();

@@ -340,10 +340,20 @@ class HealthHistoryQueries {
       for (final e in stored.entries)
         if (e.value.caloriesKcal != null) e.key: e.value.caloriesKcal!,
     };
-    final spikes = <String, int>{
-      for (final e in stored.entries)
-        if (e.value.spikeCount != null) e.key: e.value.spikeCount!,
-    };
+    final spikes = <String, int>{};
+    int? verifiedSpikes(DailyBiometrics? row, DateTime basis) {
+      if (row == null || store.ownerEmail == null ||
+          store.warmLoadedUnownedData ||
+          row.heartAggregate?.dateStr != row.date) {
+        return null;
+      }
+      return row.heartAggregate?.summaryAt(basis)?.spikeCount;
+    }
+    final basis = _clock();
+    for (final entry in stored.entries) {
+      final count = verifiedSpikes(entry.value, basis);
+      if (count != null) spikes[entry.key] = count;
+    }
     final hrv = <String, double>{
       for (final e in stored.entries)
         if (e.value.hrvRmssdMs != null) e.key: e.value.hrvRmssdMs!,
@@ -636,25 +646,13 @@ class HealthHistoryQueries {
     }
 
     Future<_UnionLoaderResult> loadSpikes() async {
-      final rows = <String, DailyBiometrics>{};
+      // The native count-only range reader cannot attest to the
+      // contiguous prefix used by its totals. The capture's bounded
+      // raw-sample walk supplies the verified values instead.
       final due = dueFor(HistoryMetric.spikes);
-      final days = fetchDaysFor(due);
-      if (days == 0) return const _UnionLoaderResult();
-      try {
-        final outcome =
-            await bounded(hc.readSpikeCountsWithOutcome(days));
-        if (outcome.failed) {
-          return _UnionLoaderResult.failure(outcome.errorDetails);
-        }
-        for (final r in outcome.value) {
-          if (!isDue(due, r.date)) continue; // final day: store wins
-          // 0 spikes is REAL data (a sampled day, no spikes).
-          if (r.count >= 0) putRow(rows, r.date, spikeCount: r.count);
-        }
-        return _UnionLoaderResult(rows: rows);
-      } catch (e) {
-        return _UnionLoaderResult.failure(failureDetailOf(e));
-      }
+      final needsProof = due ?? _datesInRange(startDate, endDate);
+      return _UnionLoaderResult(partial: needsProof.any(
+          (date) => verifiedSpikes(stored[date], _clock()) == null));
     }
 
     Future<_UnionLoaderResult> loadHrv() async {
@@ -830,7 +828,8 @@ class HealthHistoryQueries {
           calories[date] = storedNow.caloriesKcal!;
         }
         if (stripped.spikeCount == null && row.spikeCount != null) {
-          spikes[date] = storedNow.spikeCount!;
+          final count = verifiedSpikes(storedNow, _clock());
+          if (count == null) { spikes.remove(date); } else { spikes[date] = count; }
         }
         if (stripped.hrvRmssdMs == null && row.hrvRmssdMs != null) {
           hrv[date] = storedNow.hrvRmssdMs!;
@@ -933,7 +932,8 @@ class HealthHistoryQueries {
         deepSleepMinutes[row.date] = row.deepSleepMinutes!;
       }
       if (row.caloriesKcal != null) calories[row.date] = row.caloriesKcal!;
-      if (row.spikeCount != null) spikes[row.date] = row.spikeCount!;
+      final count = verifiedSpikes(row, _clock());
+      if (count != null) spikes[row.date] = count;
       if (row.hrvRmssdMs != null) hrv[row.date] = row.hrvRmssdMs!;
     }
 
@@ -966,7 +966,8 @@ class HealthHistoryQueries {
         }
         if (finalNow(HistoryMetric.spikes, date) &&
             storedNow.spikeCount != null) {
-          spikes[date] = storedNow.spikeCount!;
+          final count = verifiedSpikes(storedNow, _clock());
+          if (count == null) { spikes.remove(date); } else { spikes[date] = count; }
         }
         if (finalNow(HistoryMetric.hrv, date) &&
             storedNow.hrvRmssdMs != null) {
@@ -995,10 +996,20 @@ class HealthHistoryQueries {
             deepSleepMinutes[ds] = row.deepSleepMinutes!;
           }
           if (row.caloriesKcal != null) calories[ds] = row.caloriesKcal!;
-          if (row.spikeCount != null) spikes[ds] = row.spikeCount!;
+          final count = verifiedSpikes(row, _clock());
+          if (count != null) spikes[ds] = count;
           if (row.hrvRmssdMs != null) hrv[ds] = row.hrvRmssdMs!;
         }
       }
+    }
+
+    // A snapshot can age while another metric's provider read is
+    // pending. Re-evaluate exact proofs at the return boundary.
+    spikes.clear();
+    final returnAt = _clock();
+    for (final date in _datesInRange(startDate, endDate)) {
+      final value = verifiedSpikes(store.peekDay(date), returnAt);
+      if (value != null) spikes[date] = value;
     }
 
     return HistoryUnion(
@@ -1069,7 +1080,7 @@ class HealthHistoryQueries {
             // mark may have landed while this metric's row
             // was still unpublished, and serving the hole as
             // examined-empty freezes it).
-            if (!_metricFieldPresent(stored[d], metric) ||
+            if (!_metricFieldPresent(stored[d], metric, now) ||
                 hcIsDue(
                   date: d,
                   markMs: marks[d]?[_coverageTypeOf[metric]],
@@ -1082,13 +1093,14 @@ class HealthHistoryQueries {
 
   /// Whether [row] carries [metric]'s own field (the value the
   /// union's result maps would serve for it).
-  static bool _metricFieldPresent(DailyBiometrics? row, HistoryMetric metric) {
+  static bool _metricFieldPresent(DailyBiometrics? row, HistoryMetric metric,
+      DateTime now) {
     if (row == null) return false;
     return switch (metric) {
       HistoryMetric.restingHr => row.restingHrBpm != null,
       HistoryMetric.sleep => row.sleepMinutes != null,
       HistoryMetric.calories => row.caloriesKcal != null,
-      HistoryMetric.spikes => row.spikeCount != null,
+      HistoryMetric.spikes => row.heartAggregate?.summaryAt(now) != null,
       HistoryMetric.hrv => row.hrvRmssdMs != null,
     };
   }

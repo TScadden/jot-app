@@ -40,6 +40,7 @@ class _WalkHc extends HealthConnectService {
   final List<HrSample> samples;
   bool Function(int startMs, int endMs)? failWhen;
   final failedRanges = <({int start, int end})>[];
+  final allRanges = <({int start, int end})>[];
 
   @override
   Future<List<({String date, int bpm})>> readRestingHrHistory(int days)
@@ -60,6 +61,7 @@ class _WalkHc extends HealthConnectService {
   @override
   Future<HcReadOutcome<List<HrSample>>> readHrSamplesRangeWithOutcome(
       {required int startMs, required int endMs}) async {
+    allRanges.add((start: startMs, end: endMs));
     if (failWhen != null && failWhen!(startMs, endMs)) {
       failedRanges.add((start: startMs, end: endMs));
       return HcReadOutcome(
@@ -151,7 +153,7 @@ void main() {
     return (store: store, coverage: coverage, series: series, sync: sync);
   }
 
-  test('a PARTIAL read of today publishes its count and series, '
+  test('a PARTIAL read of today preserves its series but withholds totals, '
       'and leaves the day due', () async {
     final hc = _WalkHc(samples: [
       _s(nov19, 60, 122), _s(nov19, 600, 66),
@@ -167,11 +169,11 @@ void main() {
     // The pass earns its stamp: real data landed for today.
     expect(await r.sync.capture(), isTrue);
 
-    // The count the partial read could see is published.
+    // A 06:00 prefix cannot represent the afternoon's total.
     final row = await r.store.readDay(_ds(nov20));
-    expect(row, isNotNull);
-    expect(row!.spikeCount, 1);
-    expect(row.maxHrBpm, 118);
+    expect(row?.spikeCount, isNull);
+    expect(row?.maxHrBpm, isNull);
+    expect(row?.heartAggregate?.summaryAt(noon), isNull);
 
     // The samples it paid for are kept, bounded by how far the
     // read honestly got (6 AM here, where its windows began to
@@ -190,8 +192,30 @@ void main() {
     expect(heart, isNotNull);
     expect(heart!.errorCode, isNull);
     expect(heart.partialCode, 'SPIKE_SUMMARY_PARTIAL');
-    // Both filled days count: nov19 read clean, today salvaged.
-    expect(heart.dayCount, 2);
+    // Only nov19 produced a verified day's total.
+    expect(heart.dayCount, 1);
+  });
+
+  test('a later pass resumes the owner-bound morning prefix', () async {
+    final hc = _WalkHc(samples: [
+      _s(nov20, 60, 118), _s(nov20, 61, 72),
+      _s(nov20, 450, 130), _s(nov20, 451, 72),
+    ]);
+    final cutoff = _ms(DateTime(2026, 11, 20, 6));
+    final start = _ms(nov20);
+    hc.failWhen = (s, e) => s >= cutoff && s < _ms(DateTime(2026, 11, 21));
+    final r = await rig(hc);
+    expect(await r.sync.capture(), isTrue);
+    expect(r.series.peekDay(_ds(nov20))?.verifiedThroughMs, cutoff);
+    expect((await r.store.readDay(_ds(nov20)))?.heartAggregate?.summaryAt(noon), isNull);
+    hc.allRanges.clear();
+    hc.failWhen = null;
+    expect(await r.sync.capture(force: true), isTrue);
+    final todayCalls = hc.allRanges.where((c) => c.start >= start &&
+        c.start < _ms(noon)).toList();
+    expect(todayCalls, isNotEmpty);
+    expect(todayCalls.first.start, cutoff - const Duration(minutes: 15).inMilliseconds);
+    expect((await r.store.readDay(_ds(nov20)))?.heartAggregate?.summaryAt(noon)?.spikeCount, 2);
   });
 
   test('dense current Heart window cache survives failed later provider windows '
@@ -261,7 +285,7 @@ void main() {
     await r.series.warmFromDisk(currentEmail: owner);
     await r.series.writeDay(
       dateStr: date, samples: full.value, coveredThroughMs: _ms(now),
-      complete: false, ownerEmail: owner,
+      complete: false, ownerEmail: owner, verifiedFromMs: _ms(day),
     );
     await r.series.pendingWrites;
     expect(battery.peekDay(date), isNull);
@@ -280,7 +304,9 @@ void main() {
     expect(kept!.samples.length, samples.length);
     expect(kept.coveredThroughMs, _ms(now));
     expect(kept.complete, isFalse);
-    expect((await r.store.readDay(date))?.spikeCount, greaterThan(0));
+    // The earlier complete verified prefix stays valid at noon even
+    // though the new overlap read failed; it is not replaced by a thinner one.
+    expect((await r.store.readDay(date))?.heartAggregate?.summaryAt(now)?.spikeCount, greaterThan(0));
     expect(r.coverage.marks[date]?['spikeSummary'], isNull);
     final summary = battery.peekDay(date);
     expect(summary, isNotNull);

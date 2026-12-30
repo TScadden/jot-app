@@ -60,10 +60,8 @@ import 'dart:convert';
 import 'dart:developer' as developer;
 import 'package:flutter/services.dart';
 
-import 'package:tabs_lab/src/data/health_data.dart'
-    show computeDailyHrSpikeSummary;
+import 'package:tabs_lab/src/data/heart_aggregate.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
-import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/data/spike_input.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 
@@ -228,10 +226,13 @@ class DailyBiometricsSync {
     required List<int>? highMs,
     required HealthHistoryStoreStamp stamp,
     required int readAtMs,
+    CoveredHeartAggregate? aggregate,
   }) {
     final today = DateTime.now().toIso8601String().substring(0, 10);
     if (date != today || spikeCount < 0 || stamp.email == null ||
-        !store.stampIsCurrent(stamp) || !_sendsInputs) {
+        !store.stampIsCurrent(stamp) || !_sendsInputs ||
+        aggregate?.dateStr != date ||
+        aggregate?.summaryAt(DateTime.now())?.spikeCount != spikeCount) {
       return Future.value(false);
     }
     final priorRead = spikeInputs.recordedAtMs(date);
@@ -240,7 +241,7 @@ class DailyBiometricsSync {
       return Future.value(false);
     }
     spikeInputs.record(date, highMs, atMs: readAtMs, count: spikeCount,
-        owner: stamp);
+        owner: stamp, aggregate: aggregate);
     final prior = _fastTodayFlight;
     final priority = _todayPrioritySettled;
     final repair = _repairFlight;
@@ -256,14 +257,16 @@ class DailyBiometricsSync {
             !store.stampIsCurrent(stamp) || store.ownerEmail != stamp.email ||
             store.warmLoadedUnownedData ||
             date != DateTime.now().toIso8601String().substring(0, 10) ||
-            (spikeInputs.recordedAtMs(date) ?? 0) > readAtMs) {
+            (spikeInputs.recordedAtMs(date) ?? 0) > readAtMs ||
+            aggregate?.summaryAt(DateTime.now())?.spikeCount != spikeCount) {
           return false;
         }
         // Keep Home/Weekly/Synced storage on the same examined count.
         // This memory merge schedules persistence; no disk round-trip gates
         // the small server write. A later bulk flight sees this count too.
         if (!store.applyRefreshMergeNow(
-          [DailyBiometrics(date: date, spikeCount: spikeCount)],
+          [DailyBiometrics(date: date, spikeCount: spikeCount,
+              heartAggregate: aggregate)],
           stamp: stamp, obtainedAtMs: readAtMs,
         )) {
           return false;
@@ -358,13 +361,20 @@ class DailyBiometricsSync {
     required List<int> highMs,
     required int spikeCount,
     required HealthHistoryStoreStamp stamp,
+    CoveredHeartAggregate? aggregate,
   }) async {
     try {
-      if (highMs.isEmpty || !_sendsInputs) return false;
+      if (highMs.isEmpty || !_sendsInputs || aggregate?.dateStr != date ||
+          aggregate?.summaryAt(DateTime.now())?.spikeCount != spikeCount) {
+        return false;
+      }
       // Let an older full-series POST settle before sending today's newer read.
       await _inFlight;
       if (await _ownerGate() == null) return false;
-      if (!store.stampIsCurrent(stamp)) return false;
+      if (!store.stampIsCurrent(stamp) ||
+          aggregate?.summaryAt(DateTime.now())?.spikeCount != spikeCount) {
+        return false;
+      }
       final rows = [
         dailyBiometricsPayloadRow(
           DailyBiometrics(date: date, spikeCount: spikeCount),
@@ -383,29 +393,40 @@ class DailyBiometricsSync {
     }
   }
 
-  Future<Map<String, dynamic>> _rowWithSavedSpikes(
-    DailyBiometrics row,
-    String? owner, {
-    required bool repair,
-  }) async {
-    final saved = await HeartDaySeriesStore.instance.readSavedDayForSync(
-      row.date,
-      owner,
-    );
-    if (saved == null) return row.toJson();
-    final today = DateTime.now().toIso8601String().substring(0, 10);
-    if (!saved.complete && row.date != today) return row.toJson();
-    // The cache can hold partial samples beyond its verified coverage.
-    final samples = saved.complete
-        ? saved.samples
-        : saved.samples.where((s) => s.timeMs < saved.coveredThroughMs).toList();
-    final highMs = extractSpikeHighMs(samples);
-    if (highMs == null) return row.toJson();
-    final count = computeDailyHrSpikeSummary(samples)!.spikeCount;
-    // A watch repair certifies the exact stored biometrics snapshot.
-    if (repair && count != row.spikeCount) return row.toJson();
-    return dailyBiometricsPayloadRow(row, spikeHighMs: highMs)
-      ..['spikeCount'] = count;
+  static const _heartKeys = <String>{
+    'spikeCount', 'spikeHighMs', 'maxHrBpm', 'maxHrAtMs',
+    'minutesOver100', 'minutesOver120', 'spikeEvents',
+  };
+
+  /// Only the independent covered value may leave this device as
+  /// a complete daily heart aggregate. Do not graft proof onto a
+  /// legacy row or fetch a separate raw series to invent evidence.
+  static Map<String, dynamic> verifiedPayload(DailyBiometrics row,
+      DateTime now, {List<int>? highMs, CoveredHeartAggregate? inputProof}) {
+    final json = row.toJson();
+    for (final key in _heartKeys) {
+      json.remove(key);
+    }
+    final aggregate = row.heartAggregate;
+    final summary = aggregate?.summaryAt(now);
+    if (aggregate == null || aggregate.dateStr != row.date ||
+        summary == null) {
+      return json;
+    }
+    json.addAll({
+      'spikeCount': summary.spikeCount,
+      'maxHrBpm': summary.maxBpm,
+      'maxHrAtMs': summary.maxAtMs,
+      'minutesOver100': summary.minutesOver100,
+      'minutesOver120': summary.minutesOver120,
+      'spikeEvents': summary.spikeEvents.map((event) => event.toJson()).toList(),
+    });
+    if (highMs != null && highMs.isNotEmpty && inputProof == aggregate &&
+        highMs.every((ms) => ms >= aggregate.dayStartMs &&
+            ms < aggregate.coveredThroughMs)) {
+      json[spikeHighMsKey] = highMs;
+    }
+    return json;
   }
 
   Future<bool> _run({HealthCaptureCompletion? repair, Completer<void>? todayPriority}) async {
@@ -462,33 +483,21 @@ class DailyBiometricsSync {
       Future<bool> postBatch(List<DailyBiometrics> batch,
           {bool priority = false}) async {
         if (!_sendsInputs) return _poster!(batch);
-        final recorded = {
-          for (final row in batch)
-            if (spikeInputs.isForOwner(row.date, stamp))
-              row.date: (
-                highMs: spikeInputs.highMsFor(row.date),
-                count: spikeInputs.countFor(row.date),
-              ),
-        };
         final inputs = <String, List<int>>{};
+        final proofs = <String, CoveredHeartAggregate?>{};
         final payload = <Map<String, dynamic>>[];
         for (final row in batch) {
-          final spike = recorded[row.date];
-          final highMs = spike?.highMs;
-          final count = spike?.count;
-          if (highMs != null && (repair == null || count == row.spikeCount)) {
-            final json = dailyBiometricsPayloadRow(row, spikeHighMs: highMs);
-            if (count != null) json['spikeCount'] = count;
-            payload.add(json);
+          final matchingOwner = spikeInputs.isForOwner(row.date, stamp);
+          final highMs = matchingOwner ? spikeInputs.highMsFor(row.date) : null;
+          final inputProof = matchingOwner
+              ? spikeInputs.aggregateFor(row.date) : null;
+          final json = verifiedPayload(row, DateTime.now(),
+              highMs: highMs, inputProof: inputProof);
+          proofs[row.date] = row.heartAggregate;
+          if (json.containsKey(spikeHighMsKey) && highMs != null) {
             inputs[row.date] = highMs;
-          } else if ((spike != null && (count == null || count == 0)) ||
-              (owner == null && _backend != null)) {
-            payload.add(row.toJson());
-          } else {
-            payload.add(
-              await _rowWithSavedSpikes(row, owner, repair: repair != null),
-            );
           }
+          if (json.length > 1) payload.add(json);
         }
         Future<bool> stillCurrent() async {
           if (await _resolveOwner() != owner || !store.stampIsCurrent(stamp)) {
@@ -500,6 +509,19 @@ class DailyBiometricsSync {
 
         Future<bool> sendChunk(List<Map<String, dynamic>> chunk) async {
           if (!await stillCurrent()) return false;
+          // The chunk may have waited behind a prior network call.
+          // Recheck freshness at the actual send, including split retries.
+          for (final row in chunk) {
+            final date = row['date'] as String;
+            if (proofs[date]?.summaryAt(DateTime.now()) == null) {
+              for (final key in _heartKeys) {
+                row.remove(key);
+              }
+              inputs.remove(date);
+            }
+          }
+          chunk = chunk.where((row) => row.length > 1).toList();
+          if (chunk.isEmpty) return repair == null;
           final outcome = payloadBytes(chunk) <= maxPostBytes
               ? await _postRowsOutcome(chunk)
               : (ok: false, code: 'local_oversize', reason: null);
@@ -534,7 +556,8 @@ class DailyBiometricsSync {
           final candidate = batch.single;
           final current = store.peekDay(candidate.date);
           if (current == null ||
-              jsonEncode(current.toJson()) != jsonEncode(candidate.toJson())) {
+              jsonEncode(current.toJson(includeLocalHeartCoverage: true)) !=
+                  jsonEncode(candidate.toJson(includeLocalHeartCoverage: true))) {
             return false; // A newer local capture already replaced the row.
           }
           final source = chunk.single;
@@ -554,8 +577,11 @@ class DailyBiometricsSync {
         }
 
         if (repair != null) {
-          // Preserve the repair certificate's exact all-or-nothing result.
-          return sendChunk(payload);
+          // A repair cannot certify a stored heart total that was withheld.
+          final landed = await sendChunk(payload);
+          return landed && batch.every((row) =>
+              row.spikeCount == null ||
+              row.heartAggregate?.summaryAt(DateTime.now()) != null);
         }
         var complete = true;
         var chunk = <Map<String, dynamic>>[];
