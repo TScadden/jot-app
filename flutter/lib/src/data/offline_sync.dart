@@ -191,20 +191,29 @@ abstract class _OwnedBlobStore {
       // A concurrent owner switch, logout or reset can complete while
       // the secure-storage channel is still answering the old read.
       if (generation != _bindingGeneration) return null;
-      _loaded = true;
-      _owner = expected;
-      if (raw == null || raw.isEmpty) return generation;
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map<String, dynamic>) return generation;
+      final decoded = raw == null || raw.isEmpty ? null : jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) {
+        _loaded = true;
+        _owner = expected;
+        return generation;
+      }
       final blobOwner = decoded['ownerEmail'] is String
           ? _normalizeOwner(decoded['ownerEmail'] as String)
           : null;
       if (blobOwner != expected) {
+        _loaded = true;
+        _owner = expected;
         await _wipe();
         return _isCurrentLease(generation) ? generation : null;
       }
-      decodeData(decoded);
+      final body = await assemble(decoded, expected);
+      if (generation != _bindingGeneration) return null;
+      // Memory is published in one step, never partly loaded.
+      _loaded = true;
+      _owner = expected;
+      decodeData(body);
       _lastWritten = raw;
+      afterHydrate();
       return generation;
     } catch (_) {
       // A stale read failure likewise cannot clear a newer binding.
@@ -217,6 +226,13 @@ abstract class _OwnedBlobStore {
       return null;
     }
   }
+
+  /// Turns the stored root blob into what [decodeData] reads.
+  Future<Map<String, dynamic>> assemble(
+          Map<String, dynamic> root, String owner) async =>
+      root;
+
+  void afterHydrate() {}
 
   Future<void> _persist() async {
     await _persistConfirmed();
@@ -266,6 +282,354 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
 
   @override
   String get storageKey => 'offline_sync_snapshot_v1';
+
+  // ── Segmented storage ───────────────────────────────────────────
+  //
+  // The completion path saves here (check-in, pull, habits list), so
+  // no save may serialize the account's history. [storageKey] holds a
+  // small manifest. The rows live under their own keys: entries by
+  // month, habit check-in days by year, one key per profile field.
+  // A save compares each segment with what was last written and
+  // serializes only the ones that differ.
+
+  /// Segment values as last written or read, by name.
+  final Map<String, Object?> _written = {};
+
+  /// Every segment name the manifest on disk may list.
+  Set<String> _listed = {};
+  String? _manifest;
+
+  /// The stored root is the old single blob.
+  bool _legacyRoot = false;
+
+  /// Bumped by every wipe, so a save in flight cannot restore rows.
+  int _wipes = 0;
+  Future<void>? _saving;
+  Future<void>? _cleanup;
+
+  String _segmentKey(String name) => '$storageKey.$name';
+
+  static int? _timeOf(Object? row) {
+    final raw = row is Map ? row['timestamp'] : null;
+    final ms = raw is num
+        ? (raw.isFinite ? raw.toInt() : null)
+        : raw is String ? int.tryParse(raw) : null;
+    return ms == null || ms.abs() > 8640000000000000 ? null : ms;
+  }
+
+  static String _monthOf(Object? row) {
+    final ms = _timeOf(row);
+    if (ms == null) return 'unknown';
+    final at = DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
+    return '${at.year}-${'${at.month}'.padLeft(2, '0')}';
+  }
+
+  /// The server's row order, so reassembly keeps it.
+  bool get _entriesAscending {
+    final rows = _entries;
+    if (rows == null || rows.length < 2) return false;
+    return (_timeOf(rows.first) ?? 0) < (_timeOf(rows.last) ?? 0);
+  }
+
+  Map<String, Object?> _segments() {
+    final data = encodeData()..remove('savedAt');
+    final out = <String, Object?>{};
+    final entries = data.remove('entries');
+    if (entries is List) {
+      for (final row in entries) {
+        (out.putIfAbsent('entries.${_monthOf(row)}', () => <dynamic>[])
+            as List).add(row);
+      }
+    }
+    final habits = data.remove('habits');
+    if (habits is List) {
+      final ids = <String, int>{};
+      for (final row in habits) {
+        if (row is Map) {
+          ids.update('${row['id']}', (n) => n + 1, ifAbsent: () => 1);
+        }
+      }
+      final roster = <dynamic>[];
+      for (final row in habits) {
+        final logs = row is Map ? row['logs'] : null;
+        if (row is! Map || logs is! List || ids['${row['id']}'] != 1) {
+          roster.add(row);
+          continue;
+        }
+        roster.add(<String, dynamic>{
+          ...row.cast<String, dynamic>(),
+          'logs': <dynamic>[],
+        });
+        for (final day in logs) {
+          final text = '$day';
+          final year = text.length < 4 ? 'unknown' : text.substring(0, 4);
+          final byHabit = out.putIfAbsent(
+                  'habitLogs.$year', () => <String, dynamic>{})
+              as Map<String, dynamic>;
+          (byHabit.putIfAbsent('${row['id']}', () => <dynamic>[]) as List)
+              .add(day);
+        }
+      }
+      out['habits'] = roster;
+    }
+    final profile = data.remove('profile');
+    if (profile is Map) {
+      for (final e in profile.entries) {
+        out['profile.${e.key}'] = e.value;
+      }
+    }
+    out.addAll(data);
+    return out;
+  }
+
+  String _manifestFor(String owner, Set<String> names) => jsonEncode({
+        'ownerEmail': owner,
+        'savedAt': ?_savedAtMs,
+        'segments': names.toList()..sort(),
+        'hasEntries': _entries != null,
+        'entriesAscending': _entriesAscending,
+        'hasProfile': _profile != null,
+      });
+
+  static bool _same(Object? a, Object? b) {
+    if (identical(a, b)) return true;
+    if (a is Map) {
+      if (b is! Map || a.length != b.length) return false;
+      for (final e in a.entries) {
+        if (!b.containsKey(e.key) || !_same(e.value, b[e.key])) return false;
+      }
+      return true;
+    }
+    if (a is List) {
+      if (b is! List || a.length != b.length) return false;
+      for (var i = 0; i < a.length; i++) {
+        if (!_same(a[i], b[i])) return false;
+      }
+      return true;
+    }
+    return a == b;
+  }
+
+  /// One save at a time; each writes what memory holds when it starts.
+  @override
+  Future<bool> _persistConfirmed() async {
+    final prior = _saving;
+    final done = Completer<void>();
+    _saving = done.future;
+    try {
+      if (prior != null) await prior;
+      return await _writeChanged();
+    } finally {
+      done.complete();
+      if (identical(_saving, done.future)) _saving = null;
+    }
+  }
+
+  Future<bool> _writeChanged() async {
+    final cleaning = _cleanup;
+    if (cleaning != null) await cleaning;
+    final owner = _owner;
+    if (owner == null) return false;
+    final wipes = _wipes;
+    bool current() => wipes == _wipes && _owner == owner;
+    Future<bool> put(String key, String value) async {
+      await _write(key, value);
+      if (current()) return true;
+      // Wiped while writing: take the row back out.
+      if (wipes != _wipes) await _delete(key);
+      return false;
+    }
+
+    try {
+      final segments = _segments();
+      final names = segments.keys.toSet();
+      final manifest = _manifestFor(owner, names);
+      final removed = _listed.difference(names);
+      // New keys are listed before they are written, so a wipe after
+      // an interrupted save still finds them. The old single blob is
+      // left whole until its segments are all on disk.
+      final union = {..._listed, ...names};
+      final grew = union.length != _listed.length;
+      _listed = union;
+      if (grew && !_legacyRoot) {
+        final listing = _manifestFor(owner, union);
+        if (!await put(storageKey, listing)) return false;
+        _manifest = listing;
+      }
+      for (final e in segments.entries) {
+        if (_written.containsKey(e.key) && _same(_written[e.key], e.value)) {
+          continue;
+        }
+        final raw = jsonEncode({'ownerEmail': owner, 'value': e.value});
+        if (!await put(_segmentKey(e.key), raw)) return false;
+        _written[e.key] = e.value;
+      }
+      for (final name in removed) {
+        await _delete(_segmentKey(name));
+        if (!current()) return false;
+        _written.remove(name);
+      }
+      if (manifest != _manifest) {
+        if (!await put(storageKey, manifest)) return false;
+        _manifest = manifest;
+      }
+      _listed = names;
+      _legacyRoot = false;
+      return true;
+    } catch (_) {
+      // Display memory stands; the next save retries what differs.
+      return false;
+    }
+  }
+
+  @override
+  Future<Map<String, dynamic>> assemble(
+      Map<String, dynamic> root, String owner) async {
+    _written.clear();
+    _manifest = null;
+    final listed = root['segments'];
+    _legacyRoot = listed is! List;
+    if (listed is! List) {
+      _listed = {};
+      return root;
+    }
+    final names = listed.whereType<String>().toList()..sort();
+    _listed = names.toSet();
+    final generation = _bindingGeneration;
+    final raws = await Future.wait(
+        [for (final name in names) _read(_segmentKey(name))]);
+    // Superseded while reading: the caller drops this result.
+    if (generation != _bindingGeneration) return root;
+    final values = <String, Object?>{};
+    for (var i = 0; i < names.length; i++) {
+      final raw = raws[i];
+      if (raw == null) continue;
+      final decoded = jsonDecode(raw);
+      if (decoded is Map && decoded['ownerEmail'] == owner) {
+        values[names[i]] = decoded['value'];
+      }
+    }
+    _written.addAll(values);
+
+    final months = [
+      for (final name in names)
+        if (name.startsWith('entries.')) name,
+    ];
+    final ordered =
+        root['entriesAscending'] == true ? months : months.reversed;
+    final logs = <String, List<dynamic>>{};
+    for (final name in names) {
+      final byHabit = values[name];
+      if (!name.startsWith('habitLogs.') || byHabit is! Map) continue;
+      for (final e in byHabit.entries) {
+        if (e.value is List) {
+          (logs['${e.key}'] ??= []).addAll(e.value as List);
+        }
+      }
+    }
+    final habits = values['habits'];
+    return {
+      'savedAt': root['savedAt'],
+      if (root['hasEntries'] == true)
+        'entries': <dynamic>[
+          for (final name in ordered)
+            if (values[name] case final List rows) ...rows,
+        ],
+      if (habits is List)
+        'habits': <dynamic>[
+          for (final row in habits)
+            if (row is Map && logs.containsKey('${row['id']}'))
+              <String, dynamic>{
+                ...row.cast<String, dynamic>(),
+                'logs': logs['${row['id']}'],
+              }
+            else
+              row,
+        ],
+      if (root['hasProfile'] == true)
+        'profile': <String, dynamic>{
+          for (final e in values.entries)
+            if (e.key.startsWith('profile.'))
+              e.key.substring('profile.'.length): e.value,
+        },
+      for (final key in const [
+        'categories',
+        'notesRows',
+        'snapshotBpAt',
+        'snapshotBp',
+        'snapshotTotalCalories',
+      ])
+        if (values.containsKey(key)) key: values[key],
+    };
+  }
+
+  /// Splits the old single blob once, at load, so that one-time
+  /// whole-history serialization does not wait for a completion.
+  @override
+  void afterHydrate() {
+    if (_legacyRoot) unawaited(_persist());
+  }
+
+  @override
+  Future<void> _wipe() async {
+    _wipes++;
+    final names = {..._listed};
+    _listed = {};
+    _written.clear();
+    _manifest = null;
+    _legacyRoot = false;
+    // A logout before the first load still has to find every key, so
+    // the manifest is read ahead of its delete. Logout does not wait
+    // for that read; the next save does.
+    final reading = names.isEmpty
+        ? _read(storageKey).then<String?>((raw) => raw, onError: (_) => null)
+        : null;
+    // Every delete is dispatched now: one issued later could remove
+    // the next account's row of the same name.
+    final deletes = [super._wipe(), _deleteSegments(names)];
+    if (reading != null) {
+      final prior = _cleanup;
+      final cleaning = () async {
+        try {
+          if (prior != null) await prior;
+          final raw = await reading;
+          final root = raw == null ? null : jsonDecode(raw);
+          if (root is Map && root['segments'] is List) {
+            await _deleteSegments(
+                (root['segments'] as List).whereType<String>());
+          }
+        } catch (_) {}
+      }();
+      _cleanup = cleaning;
+      unawaited(cleaning.whenComplete(() {
+        if (identical(_cleanup, cleaning)) _cleanup = null;
+      }));
+    }
+    await Future.wait(deletes);
+  }
+
+  /// Never throws.
+  Future<void> _deleteSegments(Iterable<String> names) async {
+    await Future.wait([
+      for (final name in names)
+        () async {
+          try {
+            await _delete(_segmentKey(name));
+          } catch (_) {}
+        }(),
+    ]);
+  }
+
+  @override
+  void debugReset() {
+    _listed = {};
+    _written.clear();
+    _manifest = null;
+    _legacyRoot = false;
+    _saving = null;
+    _cleanup = null;
+    super.debugReset();
+  }
 
   /// Account-owned display fields used by Daily Summary and Tools.
   static const List<String> profileKeys = [
@@ -474,7 +838,8 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
       if (identical(raw, row)) {...row, 'logs': logs} else raw];
     _cachedHabits = null;
     // The server already durably confirmed this action; refresh the local
-    // memory immediately and persist the display snapshot without waiting.
+    // memory immediately and persist without waiting. Only the changed
+    // year of check-in days is written.
     unawaited(_persist());
   }
 
