@@ -272,7 +272,29 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
   // companion record is the latest confirmed roster when newer.
   static const _habitStorageKey = 'offline_sync_habits_v2';
   int _habitRevision = 0;
-  Future<void> _habitWrites = Future.value();
+  Future<void>? _habitWrites;
+
+  /// Keep only a genuinely outstanding I/O operation as the queue tail.
+  /// In particular, an idle roster must not retain a Future from a prior
+  /// asynchronous context (e.g. a prior app/test lifecycle).
+  Future<void> _enqueueHabitIo(Future<void> Function() operation) {
+    final previous = _habitWrites;
+    final settled = Completer<void>();
+    final tail = settled.future;
+    _habitWrites = tail;
+    unawaited(() async {
+      try {
+        if (previous != null) await previous;
+        await operation();
+      } catch (_) {
+        // This is a display cache. Do not poison the queue on I/O failure.
+      } finally {
+        if (identical(_habitWrites, tail)) _habitWrites = null;
+        settled.complete();
+      }
+    }());
+    return tail;
+  }
 
   @override
   Future<int?> _hydrateFor(String expected, int generation) async {
@@ -321,7 +343,7 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
     final rows = _habits;
     final revision = _habitRevision;
     if (owner == null || rows == null) return Future.value();
-    final task = _habitWrites.then((_) async {
+    return _enqueueHabitIo(() async {
       if (!_isCurrentLease(lease) || _owner != owner) return;
       try {
         await _write(_habitStorageKey, jsonEncode({
@@ -333,20 +355,17 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
         // durable outbox receipt is owned by the existing caller.
       }
     });
-    _habitWrites = task;
-    return task;
   }
 
   @override
   Future<void> _wipe() async {
     // Serialize the companion delete behind any in-flight write so a
     // completed old-owner write cannot resurrect it after logout.
-    final habitDelete = _habitWrites.then((_) async {
+    final habitDelete = _enqueueHabitIo(() async {
       try {
         await _delete(_habitStorageKey);
       } catch (_) {}
     });
-    _habitWrites = habitDelete;
     await Future.wait([super._wipe(), habitDelete]);
   }
 

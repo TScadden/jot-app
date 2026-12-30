@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -422,6 +424,66 @@ void main() {
       expect(logBodies.single['completed_date'], '2026-12-15');
       final entry = (entryPosts.single['entries'] as List).single as Map;
       expect(entry['timestamp'], at.millisecondsSinceEpoch);
+    });
+
+    test('server-confirmed final tap publishes before held History mirror',
+        () async {
+      final primary = Completer<void>();
+      final mirrorStarted = Completer<void>();
+      final releaseMirror = Completer<http.Response>();
+      final h = setup(MockClient((request) async {
+        switch (request.url.path) {
+          case '/api/habits/log':
+            return http.Response('{"ok":true}', 200);
+          case '/api/sync/pull':
+            if (!mirrorStarted.isCompleted) mirrorStarted.complete();
+            return releaseMirror.future;
+          case '/api/sync/entries':
+            return http.Response('{"ok":true}', 200);
+          case '/api/habits':
+            return http.Response(jsonEncode({'habits': [
+              {'id': 'h1', 'title': 'Stretch', 'logs': ['2026-12-30']}
+            ]}), 200);
+        }
+        return http.Response('{}', 404);
+      }));
+      final snap = h.loader.offlineSnapshot;
+      final legacy = jsonEncode({
+        'ownerEmail': _owner,
+        'entries': [
+          for (var i = 0; i < 2000; i++)
+            {'id': i, 'body': List.filled(300, 'x').join(),
+              'timestamp': 1796000000000 + i * 1000},
+        ],
+        'categories': [{'id': 4, 'name': 'Goals & Habits'}],
+        'habits': [{'id': 'h1', 'title': 'Stretch', 'logs': <String>[]}],
+      });
+      h.mem.map['offline_sync_snapshot_v1'] = legacy;
+      await snap.warmFromDisk(currentEmail: _owner);
+      final stopwatch = Stopwatch()..start();
+      final work = h.loader.setHabitCompleted(item, true,
+          now: DateTime(2026, 12, 30, 12), onPrimaryLanded: () {
+        stopwatch.stop();
+        primary.complete();
+      });
+      try {
+        await primary.future.timeout(const Duration(seconds: 2));
+        await mirrorStarted.future.timeout(const Duration(seconds: 2));
+        expect(snap.peekSnapshotHabits(_owner)?.single.logs, ['2026-12-30']);
+        expect(h.mem.map['offline_sync_snapshot_v1'], legacy);
+        final roster = h.mem.map['offline_sync_habits_v2'];
+        expect(roster, isNotNull);
+        expect(utf8.encode(roster!).length, lessThan(1024));
+        debugPrint('Synthetic final-tap primary elapsed us: '
+            '${stopwatch.elapsedMicroseconds}');
+      } finally {
+        releaseMirror.complete(http.Response(jsonEncode({
+          'entries': <Object>[],
+          'categories': [{'id': 4, 'name': 'Goals & Habits'}],
+          'profile': <String, Object>{},
+        }), 200));
+      }
+      expect(await work, isTrue);
     });
 
     test('offline Daily Summary is rebuilt from the saved pull', () async {

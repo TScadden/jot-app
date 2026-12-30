@@ -2802,6 +2802,12 @@ class HealthConnectService {
           if (clean(halfOutcome)) {
             anyHourLanded = true;
             accumulated.addAll(halfOutcome.value);
+            // Even when the second half fails, the first half is
+            // a genuine clean continuation of the previous prefix.
+            // Never advance across an earlier missing half/window.
+            if (prefixOpen && coveredThrough == halfStartMs) {
+              coveredThrough = halfEndMs;
+            }
           } else {
             noteSignals(halfOutcome);
             windowMissing = true;

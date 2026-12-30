@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
@@ -127,6 +128,90 @@ void main() {
       expect((await a.readDay('2026-12-01'))!.complete, isTrue);
       await a.mergeDay(dateStr: '2026-12-01', samples: const []);
       expect((await a.readDay('2026-12-01'))!.complete, isTrue);
+    });
+
+    test('legacy watermark cannot certify a delta; only a clean prefix can resume', () async {
+      final fs = _MemFs();
+      final store = fs.newStore();
+      final now = DateTime.now();
+      final start = DateTime(now.year, now.month, now.day).millisecondsSinceEpoch;
+      final date = _ds(now);
+      int hour(int h) => start + Duration(hours: h).inMilliseconds;
+      const owner = 'a@b.c';
+      await store.writeDay(dateStr: date, samples: [_s(hour(1), 70)],
+          coveredThroughMs: hour(6), complete: false, ownerEmail: owner);
+      await store.mergeDay(dateStr: date, samples: [_s(hour(7), 140)],
+          coveredThroughMs: hour(8), verifiedReadFromMs: hour(6), ownerEmail: owner);
+      expect(store.peekDay(date)?.hasVerifiedPrefix, isFalse);
+
+      await store.mergeDay(dateStr: date, samples: [_s(hour(1), 71)],
+          verifiedReadFromMs: start, coveredThroughMs: hour(6), ownerEmail: owner);
+      expect(store.peekDay(date)?.verifiedThroughMs, hour(6));
+      // A gap cannot move the proof or overwrite an examined sample.
+      await store.mergeDay(dateStr: date, samples: [_s(hour(1), 999), _s(hour(9), 150)],
+          verifiedReadFromMs: hour(8), coveredThroughMs: hour(10), ownerEmail: owner);
+      expect(store.peekDay(date)?.verifiedThroughMs, hour(6));
+      expect(store.peekDay(date)?.samples.first.bpm, 71);
+
+      await store.mergeDay(dateStr: date, samples: [_s(hour(7), 72)],
+          verifiedReadFromMs: hour(6), coveredThroughMs: hour(8), ownerEmail: owner);
+      expect(store.peekDay(date)?.verifiedThroughMs, hour(8));
+      await _flush(store);
+      final reload = fs.newStore();
+      await reload.warmFromDisk(currentEmail: owner);
+      expect((await reload.readDay(date))?.verifiedThroughMs, hour(8));
+      await reload.clearIfOwnerMismatch('other@x.y');
+      await reload.mergeDay(dateStr: date, samples: [_s(hour(1), 88)],
+          verifiedReadFromMs: start, coveredThroughMs: hour(6), ownerEmail: owner);
+      expect(reload.peekDay(date), isNull);
+    });
+
+    test('unowned persisted evidence remains chart-only', () async {
+      final fs = _MemFs();
+      final now = DateTime.now();
+      final date = _ds(now);
+      final start = DateTime(now.year, now.month, now.day)
+          .millisecondsSinceEpoch;
+      final through = start + const Duration(hours: 6).inMilliseconds;
+      fs.dayFiles[date] = jsonEncode({
+        'ownerEmail': null,
+        'date': date,
+        'coveredThroughMs': through,
+        'complete': false,
+        'verifiedFromMs': start,
+        'verifiedThroughMs': through,
+        't': [start + 1000],
+        'b': [70],
+      });
+      final store = fs.newStore();
+      await store.warmFromDisk(currentEmail: 'a@b.c');
+      final chart = await store.readDay(date);
+      expect(chart?.samples.single.bpm, 70);
+      expect(chart?.hasVerifiedPrefix, isFalse);
+      expect(await store.readSavedDayForSync(date, null), isNull);
+    });
+
+    test('concurrent clean merges consult the latest resident prefix', () async {
+      final fs = _MemFs();
+      final store = fs.newStore();
+      const owner = 'a@b.c';
+      await store.warmFromDisk(currentEmail: owner);
+      final now = DateTime.now();
+      final date = _ds(now);
+      final start = DateTime(now.year, now.month, now.day)
+          .millisecondsSinceEpoch;
+      final six = start + const Duration(hours: 6).inMilliseconds;
+      final eight = start + const Duration(hours: 8).inMilliseconds;
+      final first = store.mergeDay(dateStr: date,
+          samples: [_s(start + 1000, 70)], verifiedReadFromMs: start,
+          coveredThroughMs: six, ownerEmail: owner);
+      final second = store.mergeDay(dateStr: date,
+          samples: [_s(six + 1000, 80)], verifiedReadFromMs: six,
+          coveredThroughMs: eight, ownerEmail: owner);
+      await Future.wait([first, second]);
+      expect(store.peekDay(date)?.verifiedThroughMs, eight);
+      expect(store.peekDay(date)?.samples.map((s) => s.bpm), [70, 80]);
+      await _flush(store);
     });
 
     test('owner mismatch at warm wipes every series', () async {
