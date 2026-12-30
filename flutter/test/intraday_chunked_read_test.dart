@@ -151,6 +151,22 @@ void main() {
       expect(outcome.elapsedMs, isNotNull);
     });
 
+    test('a clean first half advances the prefix but later windows cannot bridge a gap', () async {
+      final start = _ms(day);
+      final oneHour = start + const Duration(hours: 1).inMilliseconds;
+      final twoHours = start + const Duration(hours: 2).inMilliseconds;
+      final hc = _RangeHc(handler: (from, to) async {
+        if ((from == start && to == twoHours) ||
+            (from == oneHour && to == twoHours)) {
+          return _failed('READ_TIMEOUT');
+        }
+        return const HcReadOutcome(value: []);
+      });
+      final outcome = await hc.readHrDayChunked(day: day);
+      expect(outcome.coveredThroughMs, oneHour);
+      expect(outcome.partialCode, 'HR_SAMPLES_PARTIAL');
+    });
+
     test('A7 (fake clock): the 90s budget stops starting windows; '
         'the read finalizes instead of hanging', () async {
       var fakeNow = DateTime(2026, 11, 20, 12);
