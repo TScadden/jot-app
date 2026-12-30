@@ -210,10 +210,9 @@ BatteryResolvedToday resolveTodayBattery({
     wakingEndMs: wakingEndMs,
   );
 
-  final b0 = summary?.b0InForce ?? calibration.b0;
+  final b0 = summary.b0InForce ?? calibration.b0;
   final double remaining;
-  if (summary != null &&
-      summary.endRemainingPercent != null &&
+  if (summary.endRemainingPercent != null &&
       summary.startPercent == startPercent &&
       summary.b0InForce == b0) {
     remaining = summary.endRemainingPercent!;
