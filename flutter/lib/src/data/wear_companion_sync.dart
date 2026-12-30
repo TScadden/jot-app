@@ -9,7 +9,6 @@ import 'health_capture_claim.dart';
 import 'hc_coverage.dart';
 import 'hc_coverage_store.dart';
 import 'health_history_store.dart';
-import 'heart_data.dart';
 import 'heart_day_detail_store.dart';
 import 'heart_day_series_store.dart';
 import 'session_store.dart';
@@ -385,16 +384,12 @@ WearTodayPayload buildWearTodayPayload({
       );
   final score = proven ? rawScore : null;
   final date = tabsDayFormat(now.toLocal());
-  // A detail verdict's card is the examined count; anything else
-  // (no bundle, or a summary-only verdict, which carries no
-  // spikes card) falls back to the series-derived count, then
-  // the capture walk's stored count. A summary-only verdict's
-  // numeric placeholder is NOT examined evidence and must never
-  // become a real zero on the watch.
-  final validDetail = dayDetail != null && dayDetail.dateStr == date && dayDetail.isDetail;
-  final spikes = validDetail
-      ? dayDetail.spikesCard.spikeCount
-      : (seriesSpikes ?? captureSpikes);
+  // Never use an independent detail, legacy count, or a series
+  // timestamp as evidence for this value. The capture's compact
+  // aggregate is re-evaluated at the moment this payload is built.
+  final aggregate = scoreRow?.heartAggregate;
+  final spikes = aggregate?.dateStr == date
+      ? aggregate?.summaryAt(now)?.spikeCount : null;
   return WearTodayPayload(
     date: date,
     score: score,
@@ -493,29 +488,12 @@ class WearCompanionSync {
       DailyScoreMeta? scoreMeta;
       HeartDayDetail? dayDetail;
       Map<String, int>? coverageMarks;
-      int? seriesSpikes;
-      String? seriesBlockedBy;
-      int? captureSpikes;
       dayDetail = await _detailStore.readDay(date, forOwner: email);
-      // FOUNDER-WATCH-SPIKES fallback (Dec 10, 2026): when no
-      // detail bundle exists for today, derive the spike count
-      // from the persisted day series instead (see
-      // _todaySeriesSpikes). A detail verdict needs no fallback
-      // — its stored card is the examined count.
-      if (dayDetail == null || !dayDetail.isDetail) {
-        final series = await _todaySeriesSpikes(date, email);
-        seriesSpikes = series.count;
-        seriesBlockedBy = series.blockedBy;
-      }
       final row = await _historyStore.readDay(date);
       if (_historyStore.ownerEmail == email) {
         scoreRow = row;
         scoreMeta = _historyStore.scoreMetaFor(date);
-        // HOTFIX third source: the capture walk's stored count
-        // for today, under the same owner check as the score —
-        // the phone's landed capture evidence for the day when
-        // both heart stores yielded nothing.
-        captureSpikes = row?.spikeCount;
+
       }
       // Day-state evidence (schema v2): today's per-type
       // coverage marks, read only when the coverage store is
@@ -537,41 +515,16 @@ class WearCompanionSync {
         scoreMeta: scoreMeta,
         dayDetail: dayDetail,
         coverageMarks: coverageMarks,
-        seriesSpikes: seriesSpikes,
-        captureSpikes: captureSpikes,
         now: now,
       );
       if (payload.spikes != null) {
-        outcome = (dayDetail != null && dayDetail.dateStr == date && dayDetail.isDetail)
-            ? wearPushOutcomeDetail
-            : (seriesSpikes != null
-                ? wearPushOutcomeSeries
-                : wearPushOutcomeCapture);
+        outcome = wearPushOutcomeCapture;
         outcomeSpikes = payload.spikes;
       } else {
-        outcome = seriesBlockedBy ?? wearPushOutcomeNoData;
-      }
-      if (payload.spikes == null) {
-        // HOTFIX wear-push-spikes-regression (Dec 11, 2026):
-        // the no-regression floor. Every source yielded nothing
-        // for today — but if the last payload SENT for this same
-        // date carried a count, sending this one would erase
-        // that count on the watch: each put replaces the watch's
-        // stored item whole, spikes key and all (the bridge's
-        // absent-key rule). That is the Dec 11 founder defect: a
-        // background push built null in its own isolate hours
-        // after the foreground's counted send and wiped the
-        // face. The send is SKIPPED whole (the none-session
-        // precedent — the watch keeps its last good payload and
-        // stales honestly) and the branch records its own
-        // outcome. A counted send for the date proceeds normally
-        // and re-floors; a new date starts with no floor.
-        final floor = _historyStore.wearPushSentFloor;
-        if (floor != null && floor.date == date) {
-          outcome = wearPushOutcomeNoneRegression;
-          outcomeSpikes = null;
-          return null;
-        }
+        // Do not freeze a previously valid morning total on the face
+        // after its coverage has become stale. Other proven payload
+        // fields (in particular Daily Score) still reach the watch.
+        outcome = wearPushOutcomeNoData;
       }
       try {
         await _channel.invokeMethod<void>('putToday', jsonEncode(payload));
@@ -606,72 +559,6 @@ class WearCompanionSync {
       } catch (_) {
         // The record is best-effort; it never fails the push.
       }
-    }
-  }
-
-  /// FOUNDER-WATCH-SPIKES fallback (Dec 10, 2026): the spike
-  /// count for [date] derived from the day-series store's
-  /// persisted series — the series the Heart screen persists on
-  /// every landed load, including today's. The derivation is the
-  /// bundle writer's own: [HeartDayDetail.fromSamples] stores
-  /// `HeartDayData.fromSamples(samples).spikesCard`, and this
-  /// reads the same value from the same samples, so the fallback
-  /// count is exactly the count a bundle computed from this
-  /// series would carry.
-  ///
-  /// Owner discipline matches the detail store's: the series
-  /// store is first warmed OWNER-BOUND with the session account
-  /// (its B3 rule wipes a foreign account's files, never serves
-  /// them), and the count is read only when the store stands
-  /// bound to that same account. Any failure — no series, a
-  /// wedged store — yields null: the face keeps its honest "––"
-  /// rather than a count the phone cannot vouch for.
-  ///
-  /// HOTFIX wear-push-spikes (Dec 10, 2026): the warm above is a
-  /// no-op once the store stands warmed, so a store warmed
-  /// earlier in the process under a DIFFERENT account's context
-  /// (an early warm before the session settled, an account
-  /// switch) stood bound to that account for the life of the
-  /// process and this read yielded null forever — even for a
-  /// series this same process's Heart screen had just persisted.
-  /// The binding is now RE-DECIDED against the session account
-  /// through the store's own B3 API ([HeartDaySeriesStore
-  /// .clearIfOwnerMismatch]): foreign data is wiped, never
-  /// served, and the binding heals, so the next capture or Heart
-  /// load re-persists under the session account and later pushes
-  /// read it. The branch that blocked the read is reported back
-  /// (`blockedBy`) for the push outcome record: `none-owner`
-  /// when the binding had to be re-decided, `none-unserved`
-  /// when the store claims the day (index or memory) but does
-  /// not serve it (a day file stamped for another account is
-  /// deleted on read, per B3).
-  Future<({int? count, String? blockedBy})> _todaySeriesSpikes(
-      String date, String email) async {
-    try {
-      await _seriesStore.warmFromDisk(currentEmail: email);
-      String? blockedBy;
-      if (_seriesStore.ownerEmail != email) {
-        await _seriesStore.clearIfOwnerMismatch(email);
-        blockedBy = wearPushOutcomeNoneOwner;
-      }
-      if (_seriesStore.ownerEmail != email) {
-        return (count: null, blockedBy: blockedBy);
-      }
-      final claimed = _seriesStore.hasDay(date);
-      final series = await _seriesStore.readDay(date);
-      if (series == null) {
-        return (
-          count: null,
-          blockedBy: blockedBy ??
-              (claimed ? wearPushOutcomeNoneUnserved : null),
-        );
-      }
-      return (
-        count: HeartDayData.fromSamples(series.samples).spikesCard.spikeCount,
-        blockedBy: null,
-      );
-    } catch (_) {
-      return (count: null, blockedBy: null);
     }
   }
 
