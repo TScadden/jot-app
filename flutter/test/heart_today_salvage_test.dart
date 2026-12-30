@@ -151,7 +151,7 @@ void main() {
     return (store: store, coverage: coverage, series: series, sync: sync);
   }
 
-  test('a PARTIAL read of today publishes its count and series, '
+  test('a PARTIAL read of today preserves its series but withholds totals, '
       'and leaves the day due', () async {
     final hc = _WalkHc(samples: [
       _s(nov19, 60, 122), _s(nov19, 600, 66),
@@ -167,11 +167,11 @@ void main() {
     // The pass earns its stamp: real data landed for today.
     expect(await r.sync.capture(), isTrue);
 
-    // The count the partial read could see is published.
+    // A 06:00 prefix cannot represent the afternoon's total.
     final row = await r.store.readDay(_ds(nov20));
-    expect(row, isNotNull);
-    expect(row!.spikeCount, 1);
-    expect(row.maxHrBpm, 118);
+    expect(row?.spikeCount, isNull);
+    expect(row?.maxHrBpm, isNull);
+    expect(row?.heartAggregate?.summaryAt(noon), isNull);
 
     // The samples it paid for are kept, bounded by how far the
     // read honestly got (6 AM here, where its windows began to
@@ -190,8 +190,8 @@ void main() {
     expect(heart, isNotNull);
     expect(heart!.errorCode, isNull);
     expect(heart.partialCode, 'SPIKE_SUMMARY_PARTIAL');
-    // Both filled days count: nov19 read clean, today salvaged.
-    expect(heart.dayCount, 2);
+    // Only nov19 produced a verified day's total.
+    expect(heart.dayCount, 1);
   });
 
   test('dense current Heart window cache survives failed later provider windows '
@@ -280,7 +280,8 @@ void main() {
     expect(kept!.samples.length, samples.length);
     expect(kept.coveredThroughMs, _ms(now));
     expect(kept.complete, isFalse);
-    expect((await r.store.readDay(date))?.spikeCount, greaterThan(0));
+    // The thin new prefix must not publish an unverified total.
+    expect((await r.store.readDay(date))?.heartAggregate?.summaryAt(now), isNull);
     expect(r.coverage.marks[date]?['spikeSummary'], isNull);
     final summary = battery.peekDay(date);
     expect(summary, isNotNull);
