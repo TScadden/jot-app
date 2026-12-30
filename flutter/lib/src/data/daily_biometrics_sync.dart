@@ -62,6 +62,7 @@ import 'package:flutter/services.dart';
 
 import 'package:tabs_lab/src/data/health_data.dart'
     show computeDailyHrSpikeSummary;
+import 'heart_aggregate.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/data/spike_input.dart';
@@ -365,6 +366,13 @@ class DailyBiometricsSync {
       await _inFlight;
       if (await _ownerGate() == null) return false;
       if (!store.stampIsCurrent(stamp)) return false;
+      // A read recorded earlier in the day no longer describes it.
+      final readAtMs = spikeInputs.recordedAtMs(date);
+      if (readAtMs != null &&
+          heartTotalsWithheld(null,
+              dateStr: date, now: DateTime.now(), readAtMs: readAtMs)) {
+        return false;
+      }
       final rows = [
         dailyBiometricsPayloadRow(
           DailyBiometrics(date: date, spikeCount: spikeCount),
@@ -381,6 +389,37 @@ class DailyBiometricsSync {
     } catch (_) {
       return false;
     }
+  }
+
+  static const _heartTotalKeys = [
+    'spikeCount', 'spikeHighMs', 'maxHrBpm', 'maxHrAtMs',
+    'minutesOver100', 'minutesOver120', 'spikeEvents',
+  ];
+
+  /// Removes a partial day's heart totals from its upload row. The
+  /// keys are omitted, never zeroed, so the server keeps what it has.
+  /// Returns true when anything was removed.
+  Future<bool> _withholdPartialHeart(
+    Map<String, dynamic> row,
+    String? owner,
+    HealthHistoryStoreStamp stamp,
+  ) async {
+    if (!_heartTotalKeys.any(row.containsKey)) return false;
+    final date = row['date'] as String;
+    final series = await HeartDaySeriesStore.instance.readSavedDayForSync(
+      date,
+      owner,
+    );
+    if (!heartTotalsWithheld(series,
+        dateStr: date,
+        now: DateTime.now(),
+        readAtMs: spikeInputs.isForOwner(date, stamp)
+            ? spikeInputs.recordedAtMs(date)
+            : null)) {
+      return false;
+    }
+    _heartTotalKeys.forEach(row.remove);
+    return true;
   }
 
   Future<Map<String, dynamic>> _rowWithSavedSpikes(
@@ -488,6 +527,11 @@ class DailyBiometricsSync {
             payload.add(
               await _rowWithSavedSpikes(row, owner, repair: repair != null),
             );
+          }
+        }
+        for (final json in payload) {
+          if (await _withholdPartialHeart(json, owner, stamp)) {
+            inputs.remove(json['date']);
           }
         }
         Future<bool> stillCurrent() async {
