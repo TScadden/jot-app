@@ -1,0 +1,45 @@
+name: Isolated Heart and Summary focused proof
+on:
+  push:
+    branches: [rusty/verify-heart-summary-focused-20261230]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Heart prefix
+            ref: 14b25eec3439e2849b4f53dab104be3ae4a51109
+            paths: "test/heart_aggregate_test.dart test/heart_day_series_store_test.dart test/intraday_chunked_read_test.dart"
+          - name: Summary habit isolation
+            ref: e290839c2038829de3bf5ebf3ffb6f29787bebc7
+            paths: "test/offline_store_hydration_test.dart test/offline_streak_test.dart"
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - working-directory: flutter
+        run: flutter pub get
+      - name: Run focused tests with visible timing and failures
+        working-directory: flutter
+        env:
+          EXPECTED_REF: ${{ matrix.ref }}
+          TEST_PATHS: ${{ matrix.paths }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_REF"
+          flutter test --reporter expanded $TEST_PATHS
