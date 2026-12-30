@@ -1037,7 +1037,7 @@ class _HeartScreenState extends State<HeartScreen> {
       }
     }
     final series = resolvedSeries;
-    if (series != null && series.complete) {
+    if (series != null && series.complete && series.hasVerifiedFullDay) {
       if (mounted && dateStr == _dateStr) {
         setState(() {
           if (series.samples.isNotEmpty) {
@@ -1061,9 +1061,10 @@ class _HeartScreenState extends State<HeartScreen> {
       return;
     }
     final seriesFresh = series != null &&
-        series.samples.isNotEmpty &&
+        series.samples.isNotEmpty && series.hasVerifiedPrefix &&
         dateStr == _fmtDate(loadNow) &&
-        loadNowMs - series.coveredThroughMs <
+        series.verifiedThroughMs! <= loadNowMs &&
+        loadNowMs - series.verifiedThroughMs! <
             HeartDataCache.freshWindow.inMilliseconds;
     if (seriesFresh && !force) {
       if (mounted && dateStr == _dateStr) {
@@ -1105,13 +1106,13 @@ class _HeartScreenState extends State<HeartScreen> {
     // day never reaches this path (it returned above).
     int? deltaFromMs;
     int? deltaUntilMs;
-    if (series != null) {
+    if (series?.hasVerifiedPrefix == true) {
       final partsD = dateStr.split('-');
       final loadDay = DateTime(int.parse(partsD[0]),
           int.parse(partsD[1]), int.parse(partsD[2]));
       final dayStartMs = loadDay.millisecondsSinceEpoch;
       var from =
-          series.coveredThroughMs - deltaOverlap.inMilliseconds;
+          series!.verifiedThroughMs! - deltaOverlap.inMilliseconds;
       if (from < dayStartMs) from = dayStartMs;
       deltaFromMs = from;
       deltaUntilMs = dateStr == _fmtDate(loadNow)
@@ -1119,6 +1120,7 @@ class _HeartScreenState extends State<HeartScreen> {
           : DateTime(loadDay.year, loadDay.month, loadDay.day + 1)
               .millisecondsSinceEpoch;
     }
+    if (dateStr == _fmtDate(loadNow)) deltaUntilMs ??= loadNowMs;
     // VERA-HEART revision (Dec 9, 2026) — the load's date
     // classification is pinned HERE, at load start: whether
     // this load began as TODAY decides the terminal apply's
@@ -1433,8 +1435,8 @@ class _HeartScreenState extends State<HeartScreen> {
           clean: errCode == null &&
               partialCode == null &&
               (windowsMissing ?? 0) == 0,
-          wasDelta: series != null,
-          isToday: startedAsToday,
+          readFromMs: deltaFromMs ?? loadDayStart.millisecondsSinceEpoch,
+          isToday: startedAsToday, cutoffMs: loadNowMs,
         );
         unawaited(seriesPersist);
         // Heart History Cache (Dec 6, 2026) — a PAST day's
@@ -1572,49 +1574,50 @@ class _HeartScreenState extends State<HeartScreen> {
         }
       }
     });
-    // Only an actual full-day prefix can create new evidence here.
-    // A delta without verified base provenance is deliberately not
-    // certified; the background capture will fill that gap.
-    final startMs = loadDayStart?.millisecondsSinceEpoch;
-    final owner = widget.email?.trim().toLowerCase();
-    final through = readCoveredThroughMs;
-    if (countsAsSync && !hardFailed && startMs != null &&
-        through != null && (deltaFromMs == null || deltaFromMs == startMs) &&
-        owner != null && owner == loadOwner.email &&
-        _store.stampIsCurrent(loadOwner)) {
-      final proof = CoveredHeartAggregate.fromCleanPrefix(
-        dateStr: dateStr, readFromMs: startMs,
-        coveredThroughMs: startedAsToday ? math.min(through, loadNowMs) : through,
-        samples: readRaw,
-      );
-      if (proof != null) {
-        final summary = proof.summaryAt(_now());
-        final applied = _store.applyRefreshMergeNow([
-          DailyBiometrics(date: dateStr, heartAggregate: proof,
-              spikeCount: summary?.spikeCount, maxHrBpm: summary?.maxBpm,
-              maxHrAtMs: summary?.maxAtMs, minutesOver100: summary?.minutesOver100,
-              minutesOver120: summary?.minutesOver120,
-              spikeEvents: summary?.spikeEvents),
-        ], stamp: loadOwner, obtainedAtMs: loadNowMs);
-        if (applied && mounted && dateStr == _dateStr) {
-          setState(() => _storeRow = _store.peekDay(dateStr));
-        }
-        if (applied && startedAsToday && summary != null &&
-            identical(_store, HealthHistoryStore.instance)) {
-          final covered = readRaw.where((sample) =>
-              sample.timeMs >= startMs &&
-              sample.timeMs < proof.coveredThroughMs).toList();
-          unawaited(DailyBiometricsSync.instance.sendFreshTodaySpikes(
-            dateStr, spikeCount: summary.spikeCount,
-            highMs: extractSpikeHighMs(covered),
-            stamp: loadOwner, readAtMs: loadNowMs, aggregate: proof,
-          ));
+    // Respect the same owner-bound series proof for a clean prefix
+    // and a contiguous verified delta; neither raw chart data nor
+    // an old cache watermark is sufficient. The series write updates
+    // memory before its queued disk persist.
+    if (countsAsSync && !hardFailed && seriesPersist != null) {
+      await seriesPersist;
+      if (!mounted) return;
+      final owner = widget.email?.trim().toLowerCase();
+      final series = _seriesStore.peekDay(dateStr);
+      if (owner != null && owner == loadOwner.email &&
+          _seriesStore.ownerEmail == owner && _store.stampIsCurrent(loadOwner) &&
+          series?.hasVerifiedPrefix == true) {
+        final proof = CoveredHeartAggregate.fromCleanPrefix(
+          dateStr: dateStr, readFromMs: series?.verifiedFromMs,
+          coveredThroughMs: series?.verifiedThroughMs, samples: series!.samples,
+        );
+        if (proof != null) {
+          final summary = proof.summaryAt(_now());
+          final applied = _store.applyRefreshMergeNow([
+            DailyBiometrics(date: dateStr, heartAggregate: proof,
+                spikeCount: summary?.spikeCount, maxHrBpm: summary?.maxBpm,
+                maxHrAtMs: summary?.maxAtMs, minutesOver100: summary?.minutesOver100,
+                minutesOver120: summary?.minutesOver120,
+                spikeEvents: summary?.spikeEvents),
+          ], stamp: loadOwner, obtainedAtMs: loadNowMs);
+          if (applied && mounted && dateStr == _dateStr) {
+            setState(() => _storeRow = _store.peekDay(dateStr));
+          }
+          if (applied && startedAsToday && summary != null &&
+              identical(_store, HealthHistoryStore.instance)) {
+            final covered = series.samples.where((sample) =>
+                sample.timeMs >= proof.dayStartMs &&
+                sample.timeMs < proof.coveredThroughMs).toList();
+            unawaited(DailyBiometricsSync.instance.sendFreshTodaySpikes(
+              dateStr, spikeCount: summary.spikeCount,
+              highMs: extractSpikeHighMs(covered),
+              stamp: loadOwner, readAtMs: loadNowMs, aggregate: proof,
+            ));
+          }
         }
       }
     }
     if (startedAsToday && countsAsSync) {
-      unawaited((seriesPersist ?? Future<void>.value()).then(
-          (_) => WearCompanionSync.instance.pushToday()));
+      unawaited(WearCompanionSync.instance.pushToday());
     }
   }
 
@@ -1632,41 +1635,26 @@ class _HeartScreenState extends State<HeartScreen> {
     required List<HrSample> readSamples,
     required int? coveredThroughMs,
     required bool clean,
-    required bool wasDelta,
-    // VERA-HEART revision (Dec 9, 2026): the caller's
-    // load-start classification, never a completion-time
-    // re-derivation — a read that started as today caps its
-    // coverage at its own moment and never marks the day
-    // complete, even when it lands after midnight.
+    required int readFromMs,
     required bool isToday,
+    required int cutoffMs,
   }) async {
     try {
-      final dayEndMs =
-          DateTime(dayStart.year, dayStart.month, dayStart.day + 1)
-              .millisecondsSinceEpoch;
-      final nowMs = DateTime.now().millisecondsSinceEpoch;
-      if (!wasDelta && clean) {
-        await _seriesStore.writeDay(
-          dateStr: dateStr,
-          samples: readSamples,
-          coveredThroughMs: isToday
-              ? math.min(coveredThroughMs ?? dayEndMs, nowMs)
-              : dayEndMs,
-          complete: !isToday,
-          ownerEmail: widget.email,
-        );
-      } else {
-        final cov = coveredThroughMs;
-        await _seriesStore.mergeDay(
-          dateStr: dateStr,
-          samples: readSamples,
-          coveredThroughMs:
-              cov == null ? null : (isToday ? math.min(cov, nowMs) : cov),
-          ownerEmail: widget.email,
-        );
-      }
+      final dayEndMs = DateTime(dayStart.year, dayStart.month, dayStart.day + 1)
+          .millisecondsSinceEpoch;
+      final cov = coveredThroughMs;
+      final through = cov == null ? null :
+          math.min(cov, isToday ? cutoffMs : dayEndMs);
+      await _seriesStore.mergeDay(
+        dateStr: dateStr,
+        samples: readSamples,
+        coveredThroughMs: through,
+        verifiedReadFromMs: readFromMs,
+        complete: !isToday && clean && through == dayEndMs,
+        ownerEmail: widget.email,
+      );
     } catch (_) {
-      // The read paths remain the fallback, exactly as before.
+      // Chart/reader fallback remains available without proof.
     }
   }
 
