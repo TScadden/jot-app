@@ -710,10 +710,10 @@ class HeartDaySeriesStore {
       if (existing != null)
         for (final sample in existing.samples)
           if (!extendsProof ||
-              sample.timeMs < from! || sample.timeMs >= through!)
+              sample.timeMs < from || sample.timeMs >= through)
             sample.timeMs: sample,
       for (final sample in validHrSamples(samples.toList()))
-        if ((extendsProof && sample.timeMs >= from!) ||
+        if ((extendsProof && sample.timeMs >= from) ||
             (!extendsProof && (previousThrough == null ||
                 sample.timeMs >= previousThrough)))
           sample.timeMs: sample,
