@@ -135,12 +135,16 @@ class CoveredHeartAggregate {
         maxAt is! int || maxAt < start || maxAt >= through ||
         over100 is! int || over100 < 0 ||
         over120 is! int || over120 < 0 ||
-        rawEvents is! List || rawEvents.length > 5) return null;
+        rawEvents is! List || rawEvents.length > 5) {
+      return null;
+    }
     final events = <HrSpikeEvent>[];
     for (final rawEvent in rawEvents) {
       final event = HrSpikeEvent.fromJson(rawEvent);
       if (event == null || event.startMs < start ||
-          event.startMs >= through) return null;
+          event.startMs >= through) {
+        return null;
+      }
       events.add(event);
     }
     return CoveredHeartAggregate._(DailyHrSpikeSummary(
