@@ -16,6 +16,7 @@ import 'energy_battery.dart';
 import 'energy_battery_features.dart';
 import 'health_data.dart' show HrSample;
 import 'health_history_store.dart' show DailyBiometrics, HealthHistoryStore;
+import 'package:tabs_lab/src/data/heart_aggregate.dart' show heartCoverageFreshnessSlack;
 
 typedef EnergyBatteryStoreStamp = ({String? email, int generation});
 
@@ -66,6 +67,8 @@ class BatteryDaySummary {
     required this.crashFlag,
     required this.calibrationValidFlag,
     required this.computedAtMs,
+    this.heartCoverageStartMs,
+    this.heartCoverageThroughMs,
     this.aggregateDerived = false,
     this.version = currentVersion,
   });
@@ -91,7 +94,24 @@ class BatteryDaySummary {
   final bool crashFlag;
   final bool calibrationValidFlag;
   final int computedAtMs;
+  final int? heartCoverageStartMs;
+  final int? heartCoverageThroughMs;
   final bool aggregateDerived;
+
+  bool hasCompleteHeartCoverageAt(DateTime now) {
+    final day = DateTime.tryParse(date);
+    final through = heartCoverageThroughMs;
+    if (day == null || through == null) return false;
+    final start = DateTime(day.year, day.month, day.day).millisecondsSinceEpoch;
+    final end = DateTime(day.year, day.month, day.day + 1).millisecondsSinceEpoch;
+    final clock = now.millisecondsSinceEpoch;
+    if (heartCoverageStartMs != start || through <= start || through > end ||
+        clock < start || through > clock) {
+      return false;
+    }
+    if (clock >= end) return through == end;
+    return clock - through <= heartCoverageFreshnessSlack.inMilliseconds;
+  }
   final String version;
 
   double get _coverageMinutes =>
@@ -117,6 +137,8 @@ class BatteryDaySummary {
     'crashFlag': crashFlag,
     'calibrationValidFlag': calibrationValidFlag,
     'computedAtMs': computedAtMs,
+    if (heartCoverageStartMs != null) 'heartCoverageStartMs': heartCoverageStartMs,
+    if (heartCoverageThroughMs != null) 'heartCoverageThroughMs': heartCoverageThroughMs,
     if (aggregateDerived) 'aggregateDerived': true,
     'version': version,
   };
@@ -144,12 +166,15 @@ class BatteryDaySummary {
       crashFlag: json['crashFlag'] as bool,
       calibrationValidFlag: json['calibrationValidFlag'] as bool,
       computedAtMs: json['computedAtMs'] as int,
+      heartCoverageStartMs: json['heartCoverageStartMs'] as int?,
+      heartCoverageThroughMs: json['heartCoverageThroughMs'] as int?,
       aggregateDerived: json['aggregateDerived'] as bool? ?? false,
       version: json['version'] as String,
     );
   }
 
-  BatteryDaySummary _withSamples(List<HrSample> samples, int atMs) {
+  BatteryDaySummary _withSamples(List<HrSample> samples, int atMs,
+      {required int? coverageStartMs, required int? coverageThroughMs}) {
     final baseline = rhrBaselineUsed;
     final day = DateTime.parse(date);
     final accrual = baseline == null || baseline <= 0
@@ -196,8 +221,12 @@ class BatteryDaySummary {
       zoneMinutesPeak: accrual?.zoneMinutesPeak ?? 0,
       endRemainingPercent: remaining,
       crashFlag: remaining != null && batteryIsOver(remaining),
-      calibrationValidFlag: accrual?.calibrationValid ?? false,
+      calibrationValidFlag: (accrual?.calibrationValid ?? false) &&
+          coverageStartMs == DateTime(day.year, day.month, day.day).millisecondsSinceEpoch &&
+          coverageThroughMs == DateTime(day.year, day.month, day.day + 1).millisecondsSinceEpoch,
       computedAtMs: atMs,
+      heartCoverageStartMs: coverageStartMs,
+      heartCoverageThroughMs: coverageThroughMs,
     );
   }
 }
@@ -921,6 +950,8 @@ class EnergyBatteryStore {
           .where(
             (day) =>
                 day.calibrationValidFlag &&
+                day.hasCompleteHeartCoverageAt(beforeDate == null
+                    ? DateTime.now() : DateTime.parse(beforeDate)) &&
                 (beforeDate == null ||
                     (isDateInBatteryTrailingWindow(day.date, beforeDate) &&
                         isBatteryCalibrationDayEligible(
@@ -1120,7 +1151,14 @@ class EnergyBatteryStore {
     if (!_accepts(stamp)) return false;
     final atMs = math.max(previous?.computedAtMs ?? computedAtMs, computedAtMs);
     final base = closed == null || closed.aggregateDerived ? daySeed : closed;
-    final summary = await _summarizeSamples(base, merged, atMs);
+    if (previous?.heartCoverageThroughMs != null &&
+        (daySeed.heartCoverageThroughMs == null ||
+         daySeed.heartCoverageThroughMs! < previous!.heartCoverageThroughMs!)) {
+      return false; // A thinner/unproven snapshot cannot replace a verified one.
+    }
+    final summary = await _summarizeSamples(base, merged, atMs,
+        replaceCoverage: true, coverageStartMs: daySeed.heartCoverageStartMs,
+        coverageThroughMs: daySeed.heartCoverageThroughMs);
     if (!_accepts(stamp)) return false;
     if (closed == null) {
       _live[date] = summary;
@@ -1143,8 +1181,12 @@ class EnergyBatteryStore {
   }) input) => _mergeSamples(input.date, [...input.retained, ...input.incoming]);
 
   Future<BatteryDaySummary> _summarizeSamples(
-      BatteryDaySummary base, List<HrSample> samples, int atMs) async {
-    final request = (base: base, samples: samples, atMs: atMs);
+      BatteryDaySummary base, List<HrSample> samples, int atMs,
+      {bool replaceCoverage = false, int? coverageStartMs,
+      int? coverageThroughMs}) async {
+    final request = (base: base, samples: samples, atMs: atMs,
+        coverageStartMs: replaceCoverage ? coverageStartMs : base.heartCoverageStartMs,
+        coverageThroughMs: replaceCoverage ? coverageThroughMs : base.heartCoverageThroughMs);
     return _useWorkerIsolates && samples.length >= 4096
         ? compute(_summarizeWorker, request)
         : _summarizeWorker(request);
@@ -1152,7 +1194,10 @@ class EnergyBatteryStore {
 
   static BatteryDaySummary _summarizeWorker(({
     BatteryDaySummary base, List<HrSample> samples, int atMs,
-  }) input) => input.base._withSamples(input.samples, input.atMs);
+    int? coverageStartMs, int? coverageThroughMs,
+  }) input) => input.base._withSamples(input.samples, input.atMs,
+      coverageStartMs: input.coverageStartMs,
+      coverageThroughMs: input.coverageThroughMs);
 
   static List<HrSample> _mergeSamples(String date, Iterable<HrSample> samples) {
     final start = DateTime.parse(date);
@@ -1361,6 +1406,7 @@ class EnergyBatteryStore {
     final days = [
       for (final day in _days.values)
         if (day.calibrationValidFlag &&
+            day.hasCompleteHeartCoverageAt(DateTime.parse(asOfDate)) &&
             day.date.compareTo(first) >= 0 &&
             day.date.compareTo(asOfDate) < 0)
           BatteryCalibrationDay(
