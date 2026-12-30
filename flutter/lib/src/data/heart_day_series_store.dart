@@ -332,7 +332,9 @@ class HeartDaySeriesStore {
     String? owner,
   ) async {
     if (owner == null ||
-        !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(dateStr)) return null;
+        !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(dateStr)) {
+      return null;
+    }
     final generation = _readGeneration;
     try {
       final raw = await _readDayFile(dateStr);
