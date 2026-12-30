@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:tabs_lab/src/data/encrypted_file_cache.dart';
 import 'package:tabs_lab/src/data/hc_coverage_store.dart';
 import 'package:tabs_lab/src/data/health_data.dart' show HrSpikeEvent;
+import 'package:tabs_lab/src/data/heart_aggregate.dart';
 import 'package:tabs_lab/src/data/owner_slot.dart';
 
 const dailyScoreMinimumLegs = 2;
@@ -68,6 +69,10 @@ class DailyBiometrics {
   /// HR spike count as produced by `readSpikeCounts` /
   /// `computeDailyHrSummary`. 0 is REAL data here.
   final int? spikeCount;
+
+  /// Independent proof+value from one contiguous sample acquisition.
+  /// Legacy raw fields stay available for migration but are not evidence.
+  final CoveredHeartAggregate? heartAggregate;
 
   // ── Spike summary fields (MCP spike-data package, Nov 23, 2026) ──
   //
@@ -181,6 +186,7 @@ class DailyBiometrics {
     this.sleepMinutes,
     this.deepSleepMinutes,
     this.spikeCount,
+    this.heartAggregate,
     this.caloriesKcal,
     this.hrvRmssdMs,
     this.hrvSdnnMs,
@@ -200,6 +206,7 @@ class DailyBiometrics {
       sleepMinutes != null ||
       deepSleepMinutes != null ||
       spikeCount != null ||
+      heartAggregate != null ||
       caloriesKcal != null ||
       hrvRmssdMs != null ||
       hrvSdnnMs != null ||
@@ -226,6 +233,7 @@ class DailyBiometrics {
         sleepMinutes: sleepMinutes ?? this.sleepMinutes,
         deepSleepMinutes: deepSleepMinutes ?? this.deepSleepMinutes,
         spikeCount: spikeCount ?? this.spikeCount,
+        heartAggregate: heartAggregate,
         caloriesKcal: caloriesKcal ?? this.caloriesKcal,
         hrvRmssdMs: hrvRmssdMs ?? this.hrvRmssdMs,
         hrvSdnnMs: hrvSdnnMs ?? this.hrvSdnnMs,
@@ -258,6 +266,7 @@ class DailyBiometrics {
         sleepMinutes: sleepMinutes,
         deepSleepMinutes: deepSleepMinutes,
         spikeCount: spikeCount,
+        heartAggregate: heartAggregate,
         caloriesKcal: caloriesKcal,
         hrvRmssdMs: hrvRmssdMs,
         hrvSdnnMs: hrvSdnnMs,
@@ -272,8 +281,10 @@ class DailyBiometrics {
         scoreRestingHr: scoreRestingHr,
       );
 
-  Map<String, dynamic> toJson() => {
+  Map<String, dynamic> toJson({bool includeLocalHeartCoverage = false}) => {
         'date': date,
+        if (includeLocalHeartCoverage && heartAggregate != null)
+          'heartAggregate': heartAggregate!.toJson(),
         if (restingHrBpm != null) 'restingHrBpm': restingHrBpm,
         if (sleepMinutes != null) 'sleepMinutes': sleepMinutes,
         if (deepSleepMinutes != null) 'deepSleepMinutes': deepSleepMinutes,
@@ -295,7 +306,8 @@ class DailyBiometrics {
 
   /// Tolerant parse; applies the zero rule on the way in so a blob
   /// written by any older path can never resurrect a failed read.
-  static DailyBiometrics? fromJson(dynamic raw) {
+  static DailyBiometrics? fromJson(dynamic raw,
+      {bool allowLocalHeartCoverage = false}) {
     if (raw is! Map) return null;
     final date = raw['date']?.toString();
     if (date == null || date.isEmpty) return null;
@@ -338,8 +350,11 @@ class DailyBiometrics {
       return out;
     }
 
+    final proof = allowLocalHeartCoverage
+        ? CoveredHeartAggregate.fromJson(raw['heartAggregate']) : null;
     return DailyBiometrics(
       date: date,
+      heartAggregate: proof?.dateStr == date ? proof : null,
       restingHrBpm: asPosInt(raw['restingHrBpm']),
       sleepMinutes: asPosInt(raw['sleepMinutes']),
       deepSleepMinutes: asPosInt(raw['deepSleepMinutes']),
@@ -382,6 +397,7 @@ class DailyBiometrics {
             ? deepSleepMinutes
             : null,
         spikeCount: (spikeCount != null && spikeCount! >= 0) ? spikeCount : null,
+        heartAggregate: heartAggregate?.dateStr == date ? heartAggregate : null,
         caloriesKcal:
             (caloriesKcal != null && caloriesKcal! > 0) ? caloriesKcal : null,
         hrvRmssdMs:
@@ -415,6 +431,7 @@ class DailyBiometrics {
       other.sleepMinutes == sleepMinutes &&
       other.deepSleepMinutes == deepSleepMinutes &&
       other.spikeCount == spikeCount &&
+      other.heartAggregate == heartAggregate &&
       other.caloriesKcal == caloriesKcal &&
       other.hrvRmssdMs == hrvRmssdMs &&
       other.hrvSdnnMs == hrvSdnnMs &&
@@ -435,6 +452,7 @@ class DailyBiometrics {
       sleepMinutes,
       deepSleepMinutes,
       spikeCount,
+      heartAggregate,
       caloriesKcal,
       hrvRmssdMs,
       hrvSdnnMs,
@@ -1814,7 +1832,7 @@ class HealthHistoryStore {
       final daysRaw = map['days'];
       if (daysRaw is Map) {
         for (final entry in daysRaw.entries) {
-          final row = DailyBiometrics.fromJson(entry.value);
+          final row = DailyBiometrics.fromJson(entry.value, allowLocalHeartCoverage: true);
           if (row != null && row.hasAnyValue) _days[row.date] = row;
         }
       }
@@ -2029,7 +2047,7 @@ class HealthHistoryStore {
       final daysRaw = decoded['days'];
       if (daysRaw is! Map) return HistoryDiskAdoption.rejected;
       for (final entry in daysRaw.entries) {
-        final row = DailyBiometrics.fromJson(entry.value);
+        final row = DailyBiometrics.fromJson(entry.value, allowLocalHeartCoverage: true);
         if (row == null) return HistoryDiskAdoption.rejected;
         if (row.hasAnyValue) freshDays[row.date] = row;
       }
@@ -2117,6 +2135,8 @@ class HealthHistoryStore {
             pick(sleep, existing.deepSleepMinutes, clean.deepSleepMinutes),
         spikeCount:
             pick(spikeCounts, existing.spikeCount, clean.spikeCount),
+        heartAggregate: CoveredHeartAggregate.latest(existing.heartAggregate,
+            clean.heartAggregate),
         caloriesKcal:
             pick(calories, existing.caloriesKcal, clean.caloriesKcal),
         hrvRmssdMs: pick(hrv, existing.hrvRmssdMs, clean.hrvRmssdMs),
@@ -2413,7 +2433,7 @@ class HealthHistoryStore {
         ...snapshot.metadata,
         'days': {
           for (final date in (snapshot.days.keys.toList()..sort()))
-            date: snapshot.days[date]!.toJson(),
+            date: snapshot.days[date]!.toJson(includeLocalHeartCoverage: true),
         },
         if (snapshot.scoreMeta.isNotEmpty)
           'scoreMeta': {
@@ -2448,7 +2468,7 @@ class HealthHistoryStore {
   static String _captureRowsDigest(Map<String, DailyBiometrics> rows) {
     final dates = rows.keys.toList()..sort();
     final json = jsonEncode([
-      for (final date in dates) rows[date]!.toJson(),
+      for (final date in dates) rows[date]!.toJson(includeLocalHeartCoverage: true),
     ]);
     return sha256.convert(utf8.encode(json)).toString();
   }
@@ -2474,7 +2494,7 @@ class HealthHistoryStore {
     if (days is! Map) return null;
     final disk = <String, DailyBiometrics>{};
     for (final entry in days.entries) {
-      final row = DailyBiometrics.fromJson(entry.value);
+      final row = DailyBiometrics.fromJson(entry.value, allowLocalHeartCoverage: true);
       if (row == null || row.date != entry.key) return null;
       disk[row.date] = row;
     }
@@ -3248,6 +3268,8 @@ class HealthHistoryStore {
         deepSleepMinutes:
             incoming.deepSleepMinutes ?? existing.deepSleepMinutes,
         spikeCount: incoming.spikeCount ?? existing.spikeCount,
+        heartAggregate: CoveredHeartAggregate.latest(existing.heartAggregate,
+            incoming.heartAggregate),
         caloriesKcal: incoming.caloriesKcal ?? existing.caloriesKcal,
         hrvRmssdMs: incoming.hrvRmssdMs ?? existing.hrvRmssdMs,
         hrvSdnnMs: incoming.hrvSdnnMs ?? existing.hrvSdnnMs,
@@ -3326,6 +3348,7 @@ class HealthHistoryStore {
         deepSleepMinutes:
             existing.deepSleepMinutes ?? incoming.deepSleepMinutes,
         spikeCount: existing.spikeCount ?? incoming.spikeCount,
+        heartAggregate: existing.heartAggregate ?? incoming.heartAggregate,
         caloriesKcal: existing.caloriesKcal ?? incoming.caloriesKcal,
         hrvRmssdMs: existing.hrvRmssdMs ?? incoming.hrvRmssdMs,
         hrvSdnnMs: existing.hrvSdnnMs ?? incoming.hrvSdnnMs,
@@ -3542,6 +3565,7 @@ class HealthHistoryStore {
         sleepMinutes: existing.sleepMinutes,
         deepSleepMinutes: existing.deepSleepMinutes,
         spikeCount: existing.spikeCount,
+        heartAggregate: existing.heartAggregate,
         caloriesKcal: existing.caloriesKcal,
         hrvRmssdMs: sdnn ? existing.hrvRmssdMs : null,
         hrvSdnnMs: sdnn ? null : existing.hrvSdnnMs,
@@ -3636,6 +3660,7 @@ class HealthHistoryStore {
             sleepMinutes: base.sleepMinutes ?? fillSleep,
             deepSleepMinutes: base.deepSleepMinutes,
             spikeCount: base.spikeCount,
+            heartAggregate: base.heartAggregate,
             caloriesKcal: base.caloriesKcal,
             hrvRmssdMs: base.hrvRmssdMs ?? (fillIsSdnn ? null : fillHrv),
             hrvSdnnMs: base.hrvSdnnMs ?? (fillIsSdnn ? fillHrv : null),
@@ -3722,6 +3747,7 @@ class HealthHistoryStore {
       (d.sleepMinutes != null ? 1 : 0) +
       (d.deepSleepMinutes != null ? 1 : 0) +
       (d.spikeCount != null ? 1 : 0) +
+      (d.heartAggregate != null ? 1 : 0) +
       (d.caloriesKcal != null ? 1 : 0) +
       (d.hrvRmssdMs != null ? 1 : 0) +
       (d.hrvSdnnMs != null ? 1 : 0) +
@@ -3736,6 +3762,7 @@ class HealthHistoryStore {
       (a.sleepMinutes != b.sleepMinutes ? 1 : 0) +
       (a.deepSleepMinutes != b.deepSleepMinutes ? 1 : 0) +
       (a.spikeCount != b.spikeCount ? 1 : 0) +
+      (a.heartAggregate != b.heartAggregate ? 1 : 0) +
       (a.caloriesKcal != b.caloriesKcal ? 1 : 0) +
       (a.hrvRmssdMs != b.hrvRmssdMs ? 1 : 0) +
       (a.hrvSdnnMs != b.hrvSdnnMs ? 1 : 0) +
