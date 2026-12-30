@@ -267,6 +267,108 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
   @override
   String get storageKey => 'offline_sync_snapshot_v1';
 
+  // Habits change independently of the potentially very large History
+  // and Notes snapshot. Keep the legacy blob readable; a versioned
+  // companion record is the latest confirmed roster when newer.
+  static const _habitStorageKey = 'offline_sync_habits_v2';
+  int _habitRevision = 0;
+  Future<void>? _habitWrites;
+
+  /// Keep only a genuinely outstanding I/O operation as the queue tail.
+  /// In particular, an idle roster must not retain a Future from a prior
+  /// asynchronous context (e.g. a prior app/test lifecycle).
+  Future<void> _enqueueHabitIo(Future<void> Function() operation) {
+    final previous = _habitWrites;
+    final settled = Completer<void>();
+    final tail = settled.future;
+    _habitWrites = tail;
+    unawaited(() async {
+      try {
+        if (previous != null) await previous;
+        await operation();
+      } catch (_) {
+        // This is a display cache. Do not poison the queue on I/O failure.
+      } finally {
+        if (identical(_habitWrites, tail)) _habitWrites = null;
+        settled.complete();
+      }
+    }());
+    return tail;
+  }
+
+  @override
+  Future<int?> _hydrateFor(String expected, int generation) async {
+    // Parallel reads share the existing owner hydration flight. A missing
+    // companion is the ordinary legacy migration path, not an error.
+    final primary = super._hydrateFor(expected, generation);
+    final companion = (() async {
+      try {
+        return await _read(_habitStorageKey);
+      } catch (_) {
+        return null;
+      }
+    })();
+    final lease = await primary;
+    if (!_isCurrentLease(lease)) return null;
+    final raw = await companion;
+    if (!_isCurrentLease(lease) || _owner != expected) return null;
+    if (raw != null) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic> &&
+            decoded['version'] == 2 &&
+            _normalizeOwner(decoded['ownerEmail'] is String
+                ? decoded['ownerEmail'] as String : null) == expected &&
+            decoded['revision'] is int &&
+            (decoded['revision'] as int) > 0 &&
+            (decoded['revision'] as int) >= _habitRevision &&
+            decoded['habits'] is List) {
+          _habits = decoded['habits'] as List;
+          _habitRevision = decoded['revision'] as int;
+          _cachedHabits = null;
+        }
+      } catch (_) {
+        // Malformed companion data cannot replace a valid legacy roster.
+      }
+    }
+    return lease;
+  }
+
+  /// No History or Notes traversal on a habit acknowledgement. Serial
+  /// writes preserve mutation order, and a binding change prevents a
+  /// queued write from publishing another owner's roster.
+  Future<void> _persistHabitRoster() {
+    final owner = _owner;
+    final lease = _bindingGeneration;
+    final rows = _habits;
+    final revision = _habitRevision;
+    if (owner == null || rows == null) return Future.value();
+    return _enqueueHabitIo(() async {
+      if (!_isCurrentLease(lease) || _owner != owner) return;
+      try {
+        await _write(_habitStorageKey, jsonEncode({
+          'version': 2, 'ownerEmail': owner,
+          'revision': revision, 'habits': rows,
+        }));
+      } catch (_) {
+        // Display-only memory remains. The authoritative check-in or
+        // durable outbox receipt is owned by the existing caller.
+      }
+    });
+  }
+
+  @override
+  Future<void> _wipe() async {
+    // Serialize the companion delete behind any in-flight write so a
+    // completed old-owner write cannot resurrect it after logout.
+    final habitDelete = _enqueueHabitIo(() async {
+      try {
+        await _delete(_habitStorageKey);
+      } catch (_) {}
+    });
+    await Future.wait([super._wipe(), habitDelete]);
+  }
+
   /// Account-owned display fields used by Daily Summary and Tools.
   static const List<String> profileKeys = [
     'medications',
@@ -299,6 +401,7 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
     _profile = null;
     _notesRows = null;
     _habits = null;
+    _habitRevision = 0;
     _savedAtMs = null;
     _bpWeek = null;
     _bpWeekSavedAt = null;
@@ -321,6 +424,8 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
     final notes = json['notesRows'];
     _notesRows = notes is List ? _notesOnly(notes) : null;
     _habits = json['habits'] is List ? json['habits'] as List : null;
+    final revision = json['habitsRevision'];
+    _habitRevision = revision is int && revision >= 0 ? revision : 0;
     _savedAtMs = json['savedAt'] is int ? json['savedAt'] as int : null;
     // Separate cache key: the original history caloriesKcal is
     // active-preferred and must never be relabeled as total calories.
@@ -347,6 +452,7 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
         'profile': ?_profile,
         'notesRows': ?_notesRows,
         'habits': ?_habits,
+        if (_habits != null) 'habitsRevision': _habitRevision,
         'savedAt': ?_savedAtMs,
         'snapshotBpAt': ?_bpWeekSavedAt?.toIso8601String(),
         'snapshotTotalCalories': ?_totalCalorieWeek,
@@ -466,16 +572,18 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
     try { habit = HabitDto.fromJson(row); } catch (_) { return; }
     final logs = List<String>.of(habit.logs);
     if (completed) {
-      if (!logs.contains(date)) logs.add(date);
+      if (logs.contains(date)) return;
+      logs.add(date);
     } else {
-      logs.remove(date);
+      if (!logs.remove(date)) return;
     }
     _habits = [for (final raw in rows)
       if (identical(raw, row)) {...row, 'logs': logs} else raw];
     _cachedHabits = null;
-    // The server already durably confirmed this action; refresh the local
-    // memory immediately and persist the display snapshot without waiting.
-    unawaited(_persist());
+    _habitRevision++;
+    // The server already durably confirmed this action. Persist only
+    // the small roster behind the immediate UI update.
+    unawaited(_persistHabitRoster());
   }
 
   /// Records a habits list the server actually answered with (the
@@ -484,7 +592,8 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
     if (!_isCurrentLease(await _ensureFor(owner))) return;
     _habits = rawHabits;
     _cachedHabits = null;
-    await _persist();
+    _habitRevision++;
+    await _persistHabitRoster();
   }
 
   /// Read the already hydrated History snapshot without opening storage or
