@@ -113,8 +113,12 @@ SpikeTimingTrend computeSpikeTimingTrend(
     }
     // A changed official total signals that this complete timing read is
     // no longer interchangeable with this row's retained summary.
-    final count = byDate[date]?.spikeCount;
-    if (count != null && count != cached.eventCount) continue;
+    final aggregate = byDate[date]?.heartAggregate;
+    final count = aggregate?.summaryAt(now)?.spikeCount;
+    if (count == null || count != cached.eventCount ||
+        aggregate?.coveredThroughMs != cached.throughMs) {
+      continue;
+    }
     cleanDates.add(date);
     acceptedCleanReads[date] = cached;
     timedDates.add(date);
@@ -125,8 +129,9 @@ SpikeTimingTrend computeSpikeTimingTrend(
   }
   for (final day in byDate.values) {
     if (cleanDates.contains(day.date)) continue;
-    final events = day.spikeEvents;
-    final count = day.spikeCount;
+    final summary = day.heartAggregate?.summaryAt(now);
+    final events = summary?.spikeEvents;
+    final count = summary?.spikeCount;
     if (!recentDates.contains(day.date) ||
         events == null || count == null || count < 0) {
       continue;
