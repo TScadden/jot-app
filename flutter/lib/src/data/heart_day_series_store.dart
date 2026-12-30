@@ -50,12 +50,36 @@ class HeartDaySeries {
   /// clean end to end. A complete day is never re-read.
   final bool complete;
 
+  /// Explicit verified civil-day prefix. Old disk files have neither
+  /// field and are chart-only until a new acquisition establishes it.
+  final int? verifiedFromMs;
+  final int? verifiedThroughMs;
+
   const HeartDaySeries({
     required this.dateStr,
     required this.samples,
     required this.coveredThroughMs,
     required this.complete,
+    this.verifiedFromMs,
+    this.verifiedThroughMs,
   });
+
+  bool get hasVerifiedPrefix {
+    final date = DateTime.tryParse(dateStr);
+    if (date == null) return false;
+    final start = DateTime(date.year, date.month, date.day).millisecondsSinceEpoch;
+    final end = DateTime(date.year, date.month, date.day + 1).millisecondsSinceEpoch;
+    final through = verifiedThroughMs;
+    return verifiedFromMs == start && through != null &&
+        through > start && through <= end;
+  }
+
+  bool get hasVerifiedFullDay {
+    final day = DateTime.tryParse(dateStr);
+    if (day == null || !hasVerifiedPrefix) return false;
+    return verifiedThroughMs == DateTime(day.year, day.month, day.day + 1)
+        .millisecondsSinceEpoch;
+  }
 
   bool get isEmpty => samples.isEmpty;
   bool get isNotEmpty => samples.isNotEmpty;
@@ -367,6 +391,8 @@ class HeartDaySeriesStore {
         samples: validHrSamples(samples),
         coveredThroughMs: (map['coveredThroughMs'] as num?)?.toInt() ?? 0,
         complete: map['complete'] == true,
+        verifiedFromMs: map['verifiedFromMs'] is int ? map['verifiedFromMs'] as int : null,
+        verifiedThroughMs: map['verifiedThroughMs'] is int ? map['verifiedThroughMs'] as int : null,
       ));
     } catch (_) {
       return null;
@@ -389,6 +415,8 @@ class HeartDaySeriesStore {
         'date': day.dateStr,
         'coveredThroughMs': day.coveredThroughMs,
         'complete': day.complete,
+        if (day.hasVerifiedPrefix) 'verifiedFromMs': day.verifiedFromMs,
+        if (day.hasVerifiedPrefix) 'verifiedThroughMs': day.verifiedThroughMs,
         't': <int>[for (final s in day.samples) s.timeMs],
         'b': <int>[for (final s in day.samples) s.bpm],
       };
@@ -543,6 +571,8 @@ class HeartDaySeriesStore {
   static String _daySignature(HeartDaySeries day, String? owner) =>
       '${owner ?? ''}|${day.dateStr}|${day.samples.length}'
       '|${day.coveredThroughMs}|${day.complete}'
+      '|${day.verifiedFromMs}|${day.verifiedThroughMs}'
+      '|${day.hasVerifiedPrefix ? Object.hashAll(day.samples.map((s) => Object.hash(s.timeMs, s.bpm))) : ''}'
       '|${day.samples.isEmpty ? '' : day.samples.first.timeMs}'
       '|${day.samples.isEmpty ? '' : day.samples.last.timeMs}'
       '|${day.samples.isEmpty ? '' : day.samples.last.bpm}';
@@ -551,18 +581,23 @@ class HeartDaySeriesStore {
 
   Future<void> _persistDay(HeartDaySeries day) {
     _unpersisted.add(day.dateStr);
+    final owner = _ownerEmail;
+    final generation = _readGeneration;
+    bool current() => generation == _readGeneration && owner == _ownerEmail;
     final task = _writeChain.then((_) async {
       try {
         // A date pruned after this write was queued is no
         // longer in the known set: skip the write, or the
         // prune's delete would be undone by the resurrection.
-        if (!_knownDates.contains(day.dateStr)) return;
-        final signature = _daySignature(day, _ownerEmail);
+        if (!current() || !_knownDates.contains(day.dateStr)) return;
+        final signature = _daySignature(day, owner);
         if (_persistedSignatures[day.dateStr] == signature) return;
         try {
-          final encoded = _encodeDayAsync(day, _ownerEmail);
-          await _writeDayFile(
-              day.dateStr, encoded is String ? encoded : await encoded);
+          final encoded = _encodeDayAsync(day, owner);
+          final payload = encoded is String ? encoded : await encoded;
+          if (!current()) return;
+          await _writeDayFile(day.dateStr, payload);
+          if (!current()) return;
           _persistedSignatures[day.dateStr] = signature;
           await _persistIndex(_knownDates.toList()..sort());
         } catch (_) {
@@ -576,7 +611,9 @@ class HeartDaySeriesStore {
         // The day is settled either way: it may be evicted from
         // residency now (a failed write leaves the file behind,
         // which the next pass rewrites).
-        _unpersisted.remove(day.dateStr);
+        if (current() && identical(_days[day.dateStr], day)) {
+          _unpersisted.remove(day.dateStr);
+        }
       }
     });
     _writeChain = task;
@@ -606,13 +643,18 @@ class HeartDaySeriesStore {
     required int coveredThroughMs,
     required bool complete,
     String? ownerEmail,
+    int? verifiedFromMs,
   }) async {
     bindToAccount(ownerEmail);
+    final owner = _normEmail(ownerEmail);
+    if (owner != _ownerEmail) return;
     final day = HeartDaySeries(
       dateStr: dateStr,
       samples: validHrSamples(samples.toList()),
       coveredThroughMs: coveredThroughMs,
       complete: complete,
+      verifiedFromMs: owner == null ? null : verifiedFromMs,
+      verifiedThroughMs: owner == null || verifiedFromMs == null ? null : coveredThroughMs,
     );
     _putResident(dateStr, day);
     _knownDates.add(dateStr);
@@ -637,13 +679,44 @@ class HeartDaySeriesStore {
     int? coveredThroughMs,
     bool complete = false,
     String? ownerEmail,
+    int? verifiedReadFromMs,
   }) async {
     bindToAccount(ownerEmail);
+    final owner = _normEmail(ownerEmail);
+    if (owner != _ownerEmail) return;
+    final generation = _readGeneration;
     final existing = await readDay(dateStr);
+    if (generation != _readGeneration || owner != _ownerEmail) return;
+    final civil = DateTime.tryParse(dateStr);
+    final start = civil == null ? null : DateTime(civil.year, civil.month,
+        civil.day).millisecondsSinceEpoch;
+    final end = civil == null ? null : DateTime(civil.year, civil.month,
+        civil.day + 1).millisecondsSinceEpoch;
+    final previousThrough = existing?.hasVerifiedPrefix == true
+        ? existing?.verifiedThroughMs : null;
+    final from = verifiedReadFromMs;
+    final through = coveredThroughMs;
+    // Proof is extended only by a genuinely examined contiguous
+    // range. Replacing a verified interval requires that its whole
+    // range was examined; don't mix an unverified chart update into
+    // the prefix or move a valid watermark backward.
+    final extendsProof = owner != null && start != null && end != null &&
+        from != null && through != null && from >= start &&
+        from <= (previousThrough ?? start) &&
+        through > from && through <= end &&
+        through >= (previousThrough ?? start);
+    final nextThrough = extendsProof ? through : previousThrough;
     final byTime = <int, HrSample>{
       if (existing != null)
-        for (final s in existing.samples) s.timeMs: s,
-      for (final s in validHrSamples(samples.toList())) s.timeMs: s,
+        for (final sample in existing.samples)
+          if (!extendsProof ||
+              sample.timeMs < from! || sample.timeMs >= through!)
+            sample.timeMs: sample,
+      for (final sample in validHrSamples(samples.toList()))
+        if ((extendsProof && sample.timeMs >= from!) ||
+            (!extendsProof && (previousThrough == null ||
+                sample.timeMs >= previousThrough)))
+          sample.timeMs: sample,
     };
     final merged = byTime.values.toList()
       ..sort((a, b) => a.timeMs.compareTo(b.timeMs));
@@ -658,6 +731,8 @@ class HeartDaySeriesStore {
       samples: merged,
       coveredThroughMs: watermark,
       complete: complete || (existing?.complete ?? false),
+      verifiedFromMs: nextThrough == null ? null : start,
+      verifiedThroughMs: nextThrough,
     );
     _putResident(dateStr, day);
     _knownDates.add(dateStr);
