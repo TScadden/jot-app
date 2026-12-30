@@ -2644,6 +2644,18 @@ class HealthHistorySync {
                 // pass re-reading the day.
                 try {
                   final readCoverage = dayOutcome.coveredThroughMs;
+                  final dayStartMs = day.millisecondsSinceEpoch;
+                  final dayEndMs = DateTime(day.year, day.month, day.day + 1)
+                      .millisecondsSinceEpoch;
+                  // The raw reader's clean-prefix boundary is proof of
+                  // examination, not the newest sample or a chart watermark.
+                  // A later missing window cannot extend that proof.
+                  final verifiedFrom = readCoverage != null &&
+                          dayOutcome.errorCode == null &&
+                          readCoverage > dayStartMs &&
+                          readCoverage <= dayEndMs &&
+                          nowMs > dayStartMs
+                      ? dayStartMs : null;
                   await _seriesStore.mergeDay(
                     dateStr: dateStr,
                     samples: dayOutcome.value,
@@ -2652,6 +2664,7 @@ class HealthHistorySync {
                         (readCoverage < nowMs ? readCoverage : nowMs),
                     complete: false,
                     ownerEmail: historyOwner,
+                    verifiedReadFromMs: verifiedFrom,
                   );
                 } catch (_) {}
                 final salvagedHighMs = extractSpikeHighMs(dayOutcome.value);
@@ -2764,16 +2777,26 @@ class HealthHistorySync {
             final dayEndMs = DateTime(day.year, day.month, day.day + 1)
                 .millisecondsSinceEpoch;
             final isToday = dateStr == todayStr;
-            final readCoverage =
-                dayOutcome.coveredThroughMs ?? dayEndMs;
+            final reportedCoverage = dayOutcome.coveredThroughMs;
+            final readCoverage = reportedCoverage ?? dayEndMs;
+            final through = isToday
+                ? math.min(readCoverage, nowMs) : dayEndMs;
+            final dayStartMs = day.millisecondsSinceEpoch;
+            // Older provider outcomes without an explicit examined
+            // watermark stay chart-only. A past day is certified only
+            // by an actual clean read through its civil next midnight.
+            final verifiedFrom = reportedCoverage != null &&
+                    reportedCoverage <= dayEndMs &&
+                    through > dayStartMs &&
+                    (isToday || reportedCoverage == dayEndMs)
+                ? dayStartMs : null;
             await _seriesStore.writeDay(
               dateStr: dateStr,
               samples: dayOutcome.value,
-              coveredThroughMs: isToday
-                  ? (readCoverage < nowMs ? readCoverage : nowMs)
-                  : dayEndMs,
+              coveredThroughMs: through,
               complete: !isToday,
               ownerEmail: historyOwner,
+              verifiedFromMs: verifiedFrom,
             );
           } catch (_) {}
           // Energy Battery v1 capture seam: stage each clean heart day's

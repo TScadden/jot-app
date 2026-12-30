@@ -181,6 +181,10 @@ void main() {
     expect(today!.complete, isFalse);
     expect(today.samples.map((s) => s.bpm).toList(), [118, 72]);
     expect(today.coveredThroughMs, _ms(DateTime(2026, 11, 20, 6)));
+    expect(today.hasVerifiedPrefix, isTrue);
+    expect(today.verifiedFromMs, _ms(nov20));
+    expect(today.verifiedThroughMs, cutoff);
+    expect(today.hasVerifiedFullDay, isFalse);
 
     // The day is NOT settled: the next pass re-reads it.
     expect(r.coverage.marks[_ds(nov20)]?['spikeSummary'], isNull);
@@ -192,6 +196,48 @@ void main() {
     expect(heart.partialCode, 'SPIKE_SUMMARY_PARTIAL');
     // Both filled days count: nov19 read clean, today salvaged.
     expect(heart.dayCount, 2);
+  });
+
+  test('real capture certifies only a clean first half before a gap',
+      () async {
+    final start = _ms(nov20);
+    final gap = _ms(nov20.add(const Duration(hours: 1)));
+    final afterGap = _ms(nov20.add(const Duration(hours: 2)));
+    final hc = _WalkHc(samples: [
+      _s(nov20, 15, 72), _s(nov20, 145, 120),
+    ]);
+    // First full window and second retry half fail; the first half
+    // and later hours land. A later high sample cannot bridge the gap.
+    hc.failWhen = (s, e) => s < afterGap && e > gap;
+    final r = await rig(hc);
+    expect(await r.sync.capture(), isTrue);
+    final current = await r.series.readDay(_ds(nov20));
+    expect(current, isNotNull);
+    expect(current!.verifiedFromMs, start);
+    expect(current.verifiedThroughMs, gap);
+    expect(current.hasVerifiedFullDay, isFalse);
+    expect(current.samples.map((s) => s.bpm), [72, 120]);
+    expect(current.samples.where((s) => s.timeMs < gap).single.bpm, 72);
+    expect(r.coverage.marks[_ds(nov20)]?['spikeSummary'], isNull);
+  });
+
+  test('clean real capture marks current and completed civil-day prefixes',
+      () async {
+    final hc = _WalkHc(samples: [
+      _s(nov19, 60, 72), _s(nov20, 60, 72),
+    ]);
+    final r = await rig(hc);
+    expect(await r.sync.capture(), isTrue);
+    final today = await r.series.readDay(_ds(nov20));
+    final yesterday = await r.series.readDay(_ds(nov19));
+    expect(today, isNotNull);
+    expect(today!.verifiedFromMs, _ms(nov20));
+    expect(today.verifiedThroughMs, _ms(noon));
+    expect(today.hasVerifiedFullDay, isFalse);
+    expect(yesterday, isNotNull);
+    expect(yesterday!.verifiedFromMs, _ms(nov19));
+    expect(yesterday.verifiedThroughMs, _ms(nov20));
+    expect(yesterday.hasVerifiedFullDay, isTrue);
   });
 
   test('dense current Heart window cache survives failed later provider windows '
