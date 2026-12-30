@@ -1,8 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/offline_sync.dart';
+
+const _mainKey = 'offline_sync_snapshot_v1';
+const _habitKey = 'offline_sync_habits_v2';
 
 const _a = 'a@example.invalid';
 const _b = 'b@example.invalid';
@@ -26,12 +30,170 @@ Future<void> _ignoreWrite(String _, String _) async {}
 Future<void> _ignoreDelete(String _) async {}
 
 void main() {
+  group('Habit roster write isolation', () {
+    Map<String, dynamic> habit({List<String> logs = const []}) =>
+        {'id': 'h1', 'title': 'Synthetic stretch', 'logs': logs};
+
+    test('legacy hydration and confirmed check-in write only the small roster',
+        () async {
+      final legacy = jsonEncode({
+        'ownerEmail': _a,
+        'entries': [
+          for (var i = 0; i < 2000; i++)
+            {'id': i, 'body': List.filled(300, 'x').join(),
+              'timestamp': 1796000000000 + i * 1000},
+        ],
+        'categories': [],
+        'habits': [habit()],
+      });
+      final files = <String, String>{_mainKey: legacy};
+      final writes = <({String key, int bytes})>[];
+      final wrote = Completer<void>();
+      final store = OfflineSyncSnapshot.testInstance()..debugSetStore(
+        read: (key) async => files[key],
+        write: (key, value) async {
+          writes.add((key: key, bytes: utf8.encode(value).length));
+          files[key] = value;
+          if (!wrote.isCompleted) wrote.complete();
+        },
+        delete: (key) async { files.remove(key); },
+      );
+      await store.warmFromDisk(currentEmail: _a);
+      expect(store.peekSnapshotHabits(_a)?.single.logs, isEmpty);
+      final stopwatch = Stopwatch()..start();
+      await store.applyConfirmedHabitLog(habitId: 'h1',
+          date: '2026-12-30', completed: true, owner: _a);
+      stopwatch.stop();
+      expect(store.peekSnapshotHabits(_a)?.single.logs, ['2026-12-30']);
+      await wrote.future;
+      expect(writes.map((w) => w.key), [_habitKey]);
+      expect(writes.single.bytes, lessThan(1024));
+      expect(files[_mainKey], legacy);
+      debugPrint('Synthetic legacy snapshot bytes: ${utf8.encode(legacy).length}; '
+          'habit acknowledgement bytes: ${writes.single.bytes}; '
+          'local apply elapsed us: ${stopwatch.elapsedMicroseconds}');
+      final fresh = OfflineSyncSnapshot.testInstance()..debugSetStore(
+        read: (key) async => files[key],
+        write: _ignoreWrite,
+      );
+      await fresh.warmFromDisk(currentEmail: _a);
+      expect(fresh.peekSnapshotHabits(_a)?.single.logs, ['2026-12-30']);
+      expect(fresh.peekLogWeek(_a)?.timestamps.length, 2000);
+    });
+
+    test('new authoritative roster persists without a legacy snapshot',
+        () async {
+      final files = <String, String>{};
+      final store = OfflineSyncSnapshot.testInstance()..debugSetStore(
+        read: (key) async => files[key],
+        write: (key, value) async { files[key] = value; },
+      );
+      await store.saveHabits([habit(logs: ['2026-12-30'])], owner: _a);
+      expect(files.keys, [_habitKey]);
+      final fresh = OfflineSyncSnapshot.testInstance()..debugSetStore(
+        read: (key) async => files[key],
+        write: _ignoreWrite,
+      );
+      expect((await fresh.habits(owner: _a))?.single.logs, ['2026-12-30']);
+    });
+
+    test('foreign or older companion cannot replace the legacy roster',
+        () async {
+      for (final entry in [
+        (owner: _b, revision: 9),
+        (owner: _a, revision: 1),
+      ]) {
+        final files = <String, String>{
+          _mainKey: jsonEncode({
+            'ownerEmail': _a, 'habitsRevision': 2,
+            'habits': [habit(logs: ['2026-12-29'])],
+          }),
+          _habitKey: jsonEncode({
+            'version': 2, 'ownerEmail': entry.owner, 'revision': entry.revision,
+            'habits': [habit(logs: ['2026-12-30'])],
+          }),
+        };
+        final store = OfflineSyncSnapshot.testInstance()..debugSetStore(
+          read: (key) async => files[key],
+          write: _ignoreWrite,
+        );
+        expect((await store.habits(owner: _a))?.single.logs, ['2026-12-29']);
+      }
+    });
+
+    test('newer authoritative roster follows a held acknowledgement write',
+        () async {
+      final files = <String, String>{
+        _mainKey: jsonEncode({'ownerEmail': _a, 'habits': [habit()]}),
+      };
+      final started = Completer<void>();
+      final release = Completer<void>();
+      var writes = 0;
+      final store = OfflineSyncSnapshot.testInstance()..debugSetStore(
+        read: (key) async => files[key],
+        write: (key, value) async {
+          if (key == _habitKey && ++writes == 1) {
+            started.complete();
+            await release.future;
+          }
+          files[key] = value;
+        },
+      );
+      await store.warmFromDisk(currentEmail: _a);
+      await store.applyConfirmedHabitLog(habitId: 'h1', date: '2026-12-30',
+          completed: true, owner: _a);
+      await started.future;
+      final newer = store.saveHabits([habit(logs: ['2026-12-29'])], owner: _a);
+      release.complete();
+      await newer;
+      expect(writes, 2);
+      final fresh = OfflineSyncSnapshot.testInstance()..debugSetStore(
+        read: (key) async => files[key], write: _ignoreWrite,
+      );
+      expect((await fresh.habits(owner: _a))?.single.logs, ['2026-12-29']);
+    });
+
+    test('logout deletes companion after an in-flight confirmed write',
+        () async {
+      final files = <String, String>{
+        _mainKey: jsonEncode({'ownerEmail': _a, 'habits': [habit()]}),
+      };
+      final started = Completer<void>();
+      final release = Completer<void>();
+      final store = OfflineSyncSnapshot.testInstance()..debugSetStore(
+        read: (key) async => files[key],
+        write: (key, value) async {
+          if (key == _habitKey) {
+            started.complete();
+            await release.future;
+          }
+          files[key] = value;
+        },
+        delete: (key) async { files.remove(key); },
+      );
+      await store.warmFromDisk(currentEmail: _a);
+      await store.applyConfirmedHabitLog(habitId: 'h1', date: '2026-12-30',
+          completed: true, owner: _a);
+      await started.future;
+      final cleared = store.clear();
+      expect(store.peekSnapshotHabits(_a), isNull);
+      release.complete();
+      await cleared;
+      expect(files, isEmpty);
+    });
+  });
+
   group('Offline hydration lease', () {
-    test('cold readers perform one secure-storage read per owner', () async {
+    test('cold readers share one secure-storage read per partition and owner', () async {
       final gate = Completer<String?>();
       var reads = 0;
+      var rosterReads = 0;
       final store = OfflineSyncSnapshot.testInstance()..debugSetStore(
-        read: (_) {
+        read: (key) {
+          if (key == _habitKey) {
+            rosterReads++;
+            return Future.value(null);
+          }
           reads++;
           return gate.future;
         },
@@ -47,7 +209,8 @@ void main() {
       expect(await entries, isEmpty);
       expect(await categories, isEmpty);
       expect(await habits, isEmpty);
-      expect(reads, 1, reason: 'four cold readers share one disk read');
+      expect(reads, 1, reason: 'four cold readers share one legacy read');
+      expect(rosterReads, 1, reason: 'one shared independent roster read');
     });
 
     test('late cold read cannot overwrite a newer confirmed same-owner pull',
@@ -55,7 +218,8 @@ void main() {
       final gate = Completer<String?>();
       var reads = 0;
       final store = OfflineSyncSnapshot.testInstance()..debugSetStore(
-        read: (_) {
+        read: (key) {
+          if (key == _habitKey) return Future.value(null);
           reads++;
           return reads == 1 ? gate.future : Future.value(_blob(_a, false));
         },
@@ -77,7 +241,7 @@ void main() {
     test('logout invalidates an in-flight display hydration', () async {
       final gate = Completer<String?>();
       final store = OfflineSyncSnapshot.testInstance()..debugSetStore(
-        read: (_) => gate.future,
+        read: (key) => key == _habitKey ? Future.value(null) : gate.future,
         write: _ignoreWrite,
         delete: _ignoreDelete,
       );
@@ -94,7 +258,8 @@ void main() {
       final newGate = Completer<String?>();
       var reads = 0;
       final store = OfflineSyncSnapshot.testInstance()..debugSetStore(
-        read: (_) => (++reads == 1) ? oldGate.future : newGate.future,
+        read: (key) => key == _habitKey
+            ? Future.value(null) : (++reads == 1) ? oldGate.future : newGate.future,
         write: _ignoreWrite,
         delete: _ignoreDelete,
       );
@@ -115,7 +280,8 @@ void main() {
       final newGate = Completer<String?>();
       var reads = 0;
       final store = OfflineSyncSnapshot.testInstance()..debugSetStore(
-        read: (_) => (++reads == 1) ? oldGate.future : newGate.future,
+        read: (key) => key == _habitKey
+            ? Future.value(null) : (++reads == 1) ? oldGate.future : newGate.future,
         write: _ignoreWrite,
       );
       final old = store.profile(owner: _a);
@@ -136,7 +302,8 @@ void main() {
       final store = OfflineSyncSnapshot.testInstance()..debugSetStore(
         read: (_) async => null,
         write: _ignoreWrite,
-        delete: (_) => (++deletes == 1) ? firstDelete.future : nextDelete.future,
+        delete: (key) => key == _habitKey
+            ? Future.value() : (++deletes == 1) ? firstDelete.future : nextDelete.future,
       );
       await store.savePull(_pull(false), owner: _a);
       final pending = store.profile(owner: _b);
@@ -155,7 +322,8 @@ void main() {
       var reads = 0;
       var fail = true;
       final store = OfflineSyncSnapshot.testInstance()..debugSetStore(
-        read: (_) {
+        read: (key) {
+          if (key == _habitKey) return Future.value(null);
           reads++;
           return fail ? gate.future : Future.value(_blob(_a, true));
         },
