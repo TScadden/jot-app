@@ -1102,13 +1102,8 @@ String buildCoachHealthContext({
     if (tSleep != null) vitals.add('sleep last night ${_coachFmtMins(tSleep)}');
     final tHr = _coachPositiveInt(p['todayAvgHr']);
     if (tHr != null) vitals.add('daytime heart rate average $tHr bpm');
-    final tSpikesRaw = p['todaySpikes'];
-    final tSpikes = tSpikesRaw is num
-        ? tSpikesRaw.toInt()
-        : (tSpikesRaw is String ? int.tryParse(tSpikesRaw) : null);
-    if (tSpikes != null) {
-      vitals.add(tSpikes == 1 ? '1 heart rate spike today' : '$tSpikes heart rate spikes today');
-    }
+    // Legacy profile todaySpikes has no coverage evidence. The
+    // verified health-history slice below is the only spike source.
     final tDebtRaw = p['todaySleepDebt'];
     final tDebt = tDebtRaw is num
         ? tDebtRaw.toInt()
@@ -3088,10 +3083,13 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
           }
         }
         final spikeMap = hrUnion?.spikes ?? const <String, int>{};
-        if (spikeMap.isNotEmpty) {
-          spikesTotal = spikeMap.values.fold<int>(0, (a, b) => a + b);
-          spikesToday = spikeMap[todayStr];
+        // A subset of valid days cannot be called a seven-day total.
+        final dates = [for (var i = 0; i < 7; i++)
+          _coachDateStr(DateTime(now.year, now.month, now.day - i))];
+        if (dates.every(spikeMap.containsKey)) {
+          spikesTotal = dates.fold<int>(0, (a, date) => a + spikeMap[date]!);
         }
+        spikesToday = spikeMap[todayStr];
         if (attempt(bloodPressurePermissions)) {
           bpRecords = [
             ...?await _coachGuarded(() => hc.readBloodPressure(7)),
