@@ -994,6 +994,8 @@ class EnergyBatteryStore {
         : live._withSamples(
             _mergeSamples(date, [...?_samples[date], ...samples]),
             live.computedAtMs,
+            coverageStartMs: null,
+            coverageThroughMs: null,
           );
     return BatteryDayView(summary: summary, isClosed: false);
   }
