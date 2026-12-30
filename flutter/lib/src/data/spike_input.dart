@@ -23,6 +23,7 @@ library;
 
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/heart_aggregate.dart';
 
 /// The per-day payload key (POST /api/sync/daily-biometrics).
 const String spikeHighMsKey = 'spikeHighMs';
@@ -70,7 +71,8 @@ Map<String, dynamic> dailyBiometricsPayloadRow(DailyBiometrics row,
 /// day already happened since it fired.
 class SpikeInputLedger {
   final Map<String, List<int>> _pending = {};
-  final Map<String, ({int atMs, int? count, HealthHistoryStoreStamp? owner})>
+  final Map<String, ({int atMs, int? count, HealthHistoryStoreStamp? owner,
+      CoveredHeartAggregate? aggregate})>
       _records = {};
 
   void record(
@@ -79,8 +81,10 @@ class SpikeInputLedger {
     required int atMs,
     int? count,
     HealthHistoryStoreStamp? owner,
+    CoveredHeartAggregate? aggregate,
   }) {
-    _records[date] = (atMs: atMs, count: count, owner: owner);
+    _records[date] = (atMs: atMs, count: count, owner: owner,
+        aggregate: aggregate);
     if (highMs == null || highMs.isEmpty) {
       _pending.remove(date);
     } else {
@@ -96,6 +100,8 @@ class SpikeInputLedger {
   int? recordedAtMs(String date) => _records[date]?.atMs;
 
   int? countFor(String date) => _records[date]?.count;
+
+  CoveredHeartAggregate? aggregateFor(String date) => _records[date]?.aggregate;
 
   bool isForOwner(String date, HealthHistoryStoreStamp stamp) {
     final record = _records[date];
