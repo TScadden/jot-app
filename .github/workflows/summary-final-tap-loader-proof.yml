@@ -1,0 +1,31 @@
+name: Summary final tap loader proof
+on:
+  push:
+    branches: [rusty/verify-summary-final-tap-e290839]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 433210f28f521b2762834fdbbfaf67e625344766
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - working-directory: flutter
+        run: flutter pub get
+      - name: Test actual loader callback with held History mirror
+        working-directory: flutter
+        run: |
+          test "$(git rev-parse HEAD)" = 433210f28f521b2762834fdbbfaf67e625344766
+          flutter test --reporter expanded test/offline_streak_test.dart
