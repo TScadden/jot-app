@@ -1,0 +1,93 @@
+name: Verify revised startup crash fix (no upload)
+on:
+  push:
+    branches: [rusty/verify-crash-v2-867fb632]
+permissions:
+  contents: read
+jobs:
+  regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - working-directory: flutter
+        run: flutter pub get
+      - name: Retest all four reproduced full-suite failures
+        working-directory: flutter
+        run: |
+          set +e
+          result=0
+          for file in counter_mutation_durability_test health_history_r70_test advocate_documents_signout_test vitals_owner_fallback_test; do
+            echo "=== $file ==="
+            flutter test --reporter expanded "test/$file.dart"
+            rc=$?
+            echo "FILE_RESULT $file=$rc"
+            if [ "$rc" != 0 ]; then result=1; fi
+          done
+          exit "$result"
+  focused:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - working-directory: flutter
+        run: flutter pub get
+      - name: Checkpoint, concurrent salvage and actual restart
+        working-directory: flutter
+        run: flutter test --reporter expanded test/heart_day_series_store_test.dart test/heart_instant_load_walk_test.dart test/heart_today_salvage_test.dart test/intraday_chunked_read_test.dart
+  dense:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - working-directory: flutter
+        run: flutter pub get
+      - name: Isolated 52k fixture and process RSS
+        working-directory: flutter
+        run: flutter test --reporter expanded test/heart_today_salvage_test.dart --plain-name '52k dense samples checkpoint and resume'
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - working-directory: flutter
+        run: flutter pub get
+      - name: Compile Android Lab debug without upload
+        working-directory: flutter
+        run: flutter build apk --debug --flavor lab --dart-define=TABS_UNIVERSAL_ONBOARDING=true
