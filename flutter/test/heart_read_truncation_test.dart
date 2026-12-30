@@ -247,6 +247,8 @@ class _CannedChunkedHc extends _FakeHc {
     int? fromMs,
     int? untilMs,
     bool runToCompletion = false,
+    Future<void> Function(List<HrSample> samples, int windowStartMs,
+        int coveredThroughMs)? onCaptureWindow,
   }) async {
     chunkedReadDays.add(_ds(day));
     return canned(day);

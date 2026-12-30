@@ -234,6 +234,8 @@ class _CaptureHc extends HealthConnectService {
     int? fromMs,
     int? untilMs,
     bool runToCompletion = false,
+    Future<void> Function(List<HrSample> samples, int windowStartMs,
+        int coveredThroughMs)? onCaptureWindow,
   }) async {
     await nativeGate?.future;
     final dateStr = batteryDateKey(DateTime.utc(day.year, day.month, day.day));

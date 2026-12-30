@@ -75,6 +75,8 @@ class _StalledHc extends HealthConnectService {
     int? fromMs,
     int? untilMs,
     bool runToCompletion = false,
+    Future<void> Function(List<HrSample> samples, int windowStartMs,
+        int coveredThroughMs)? onCaptureWindow,
   }) =>
       Completer<HcReadOutcome<List<HrSample>>>().future;
 

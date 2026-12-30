@@ -2607,6 +2607,11 @@ class HealthConnectService {
     int? fromMs,
     int? untilMs,
     bool runToCompletion = false,
+    // Capture-only: settle the raw window before requesting another.
+    // The supplied bound is the longest contiguous examined prefix,
+    // not the largest sample timestamp.
+    Future<void> Function(List<HrSample> samples, int windowStartMs,
+        int coveredThroughMs)? onCaptureWindow,
   }) async {
     final now = clock ?? DateTime.now;
     final startedAt = now();
@@ -2644,7 +2649,7 @@ class HealthConnectService {
     // day) without touching any derivation — the same
     // samples merge. Budgeted reads keep the 2-hour slicing
     // byte-for-byte.
-    final sliceStepH = runToCompletion ? 1 : 2;
+    final sliceStepH = runToCompletion || onCaptureWindow != null ? 1 : 2;
     final dayStartMs =
         DateTime(day.year, day.month, day.day).millisecondsSinceEpoch;
     final dayEndMs = DateTime(day.year, day.month, day.day + 1)
@@ -2779,6 +2784,7 @@ class HealthConnectService {
         break;
       }
       final (windowStartMs, windowEndMs) = slices[i];
+      final sampleStart = accumulated.length;
       final outcome = await readWindow(windowStartMs, windowEndMs);
       var sliceLanded = false;
       var sliceAnswered = answered(outcome);
@@ -2826,14 +2832,17 @@ class HealthConnectService {
       } else if (!sliceLanded) {
         prefixOpen = false;
       }
+      if (onCaptureWindow != null) {
+        await onCaptureWindow(accumulated.sublist(sampleStart),
+            windowStartMs, coveredThrough);
+      }
       if (onProgress != null) {
         accumulated.sort((a, b) => a.timeMs.compareTo(b.timeMs));
         onProgress(List.unmodifiable(accumulated), ledger());
       }
     }
 
-    final sorted = List<HrSample>.of(accumulated)
-      ..sort((a, b) => a.timeMs.compareTo(b.timeMs));
+    final sorted = accumulated..sort((a, b) => a.timeMs.compareTo(b.timeMs));
     final elapsed = elapsedMs();
     HcReadOutcome<List<HrSample>> terminal(
             {String? errorCode,

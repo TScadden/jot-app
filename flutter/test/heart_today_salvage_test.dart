@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/hc_coverage_store.dart';
@@ -40,6 +42,7 @@ class _WalkHc extends HealthConnectService {
   final List<HrSample> samples;
   bool Function(int startMs, int endMs)? failWhen;
   final failedRanges = <({int start, int end})>[];
+  final readRanges = <({int start, int end})>[];
 
   @override
   Future<List<({String date, int bpm})>> readRestingHrHistory(int days)
@@ -60,6 +63,7 @@ class _WalkHc extends HealthConnectService {
   @override
   Future<HcReadOutcome<List<HrSample>>> readHrSamplesRangeWithOutcome(
       {required int startMs, required int endMs}) async {
+    readRanges.add((start: startMs, end: endMs));
     if (failWhen != null && failWhen!(startMs, endMs)) {
       failedRanges.add((start: startMs, end: endMs));
       return HcReadOutcome(
@@ -87,6 +91,7 @@ void main() {
         HcCoverageStore coverage,
         HeartDaySeriesStore series,
         HealthHistorySync sync,
+        Map<String, String> dayFiles,
       })> rig(_WalkHc hc, {
     EnergyBatteryStore? battery,
     DateTime? captureNow,
@@ -148,7 +153,8 @@ void main() {
         now: clock,
       );
     }
-    return (store: store, coverage: coverage, series: series, sync: sync);
+    return (store: store, coverage: coverage, series: series, sync: sync,
+        dayFiles: dayFiles);
   }
 
   test('a PARTIAL read of today publishes its count and series, '
@@ -341,6 +347,65 @@ void main() {
     );
     expect(result.stackState.mode, BatteryStackMode.active);
     expect(result.stackState.remainingPercent, isNotNull);
+  });
+
+  test('52k dense samples checkpoint and resume after a fresh store '
+      'without rereading the verified morning', () async {
+    final start = _ms(nov20);
+    final cutoff = start + const Duration(hours: 6).inMilliseconds;
+    final end = _ms(nov20.add(const Duration(days: 1)));
+    final fixture = <HrSample>[
+      for (var i = 0; i < 52000; i++)
+        HrSample(timeMs: start + i * 750, bpm: 68 + i % 65),
+      HrSample(timeMs: start + 1000 * 750, bpm: 190),
+      HrSample(timeMs: start + 1000 * 750, bpm: 190),
+    ];
+    final beforeRss = ProcessInfo.currentRss;
+    final beforePeak = ProcessInfo.maxRss;
+    final hc = _WalkHc(samples: fixture);
+    hc.failWhen = (s, e) => s >= cutoff && s < end;
+    final r = await rig(hc);
+    expect(await r.sync.capture(), isTrue);
+    final savedMorning = await r.series.readSavedDayForSync(_ds(nov20), 'a@b.c');
+    expect(savedMorning!.verifiedThroughMs, cutoff);
+    expect(savedMorning.samples.length,
+        fixture.where((sample) => sample.timeMs < cutoff).length);
+    // Simulate process loss, specifically a new raw-series store reading
+    // only the committed day file, without relying on prior RAM.
+    final reloaded = HeartDaySeriesStore.testInstance();
+    reloaded.debugSetIO(
+      readDay: (d) async => r.dayFiles[d],
+      writeDay: (d, j) async => r.dayFiles[d] = j,
+      deleteDay: (d) async => r.dayFiles.remove(d),
+      readIndex: () async => null,
+      writeIndex: (j) async {},
+    );
+    final later = noon.add(const Duration(hours: 1));
+    final resumed = _WalkHc(samples: fixture);
+    HealthHistorySync.debugResetFlight();
+    final sync = HealthHistorySync.withDeps(
+      hc: resumed, store: r.store, coverageStore: r.coverage,
+      seriesStore: reloaded, now: () => later,
+    );
+    expect(await sync.captureOnAppOpen(), isTrue);
+    final todayReads = resumed.readRanges.where((range) =>
+        range.start >= start && range.start < end).toList();
+    expect(todayReads, isNotEmpty);
+    expect(todayReads.first.start,
+        cutoff - const Duration(minutes: 15).inMilliseconds);
+    final saved = await reloaded.readSavedDayForSync(_ds(nov20), 'a@b.c');
+    expect(saved!.verifiedThroughMs, _ms(later));
+    expect(saved.samples.length, fixture.length);
+    expect(saved.samples.map((sample) => (sample.timeMs, sample.bpm)).toSet(),
+        fixture.map((sample) => (sample.timeMs, sample.bpm)).toSet());
+    expect(saved.samples.where((sample) => sample.bpm == 190).length, 2);
+    expect((await r.store.readDay(_ds(nov20)))!.spikeCount,
+        computeDailyHrSpikeSummary(fixture)!.spikeCount);
+    // Whole test-process RSS high-water (not Android device memory).
+    // ignore: avoid_print
+    print('DENSE_CAPTURE_RSS samples=${fixture.length} '
+        'before=$beforeRss beforePeak=$beforePeak '
+        'after=${ProcessInfo.currentRss} peak=${ProcessInfo.maxRss}');
   });
 
   test('a PARTIAL read of a PAST day still publishes nothing',

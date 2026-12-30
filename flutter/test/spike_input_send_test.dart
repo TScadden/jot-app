@@ -601,6 +601,8 @@ class _DayHc extends HealthConnectService {
     int? fromMs,
     int? untilMs,
     bool runToCompletion = false,
+    Future<void> Function(List<HrSample> samples, int windowStartMs,
+        int coveredThroughMs)? onCaptureWindow,
   }) async {
     final key = _ds(day);
     reads.add(key);

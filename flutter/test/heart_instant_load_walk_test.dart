@@ -44,12 +44,15 @@ class _WalkHc extends HealthConnectService {
     int? fromMs,
     int? untilMs,
     bool runToCompletion = false,
+    Future<void> Function(List<HrSample> samples, int windowStartMs,
+        int coveredThroughMs)? onCaptureWindow,
   }) {
     walkedDates.add(_ds(day));
     return super.readHrDayChunked(
       day: day, onProgress: onProgress, windowTimeout: windowTimeout,
       budget: budget, clock: clock, fromMs: fromMs, untilMs: untilMs,
       runToCompletion: runToCompletion,
+      onCaptureWindow: onCaptureWindow,
     );
   }
 
