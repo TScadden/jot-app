@@ -1,4 +1,4 @@
-name: Summary cache full-consumer diagnostic
+name: Summary fixed-tail full-consumer verification
 on:
   push:
     branches: [rusty/verify-summary-final-tap-e290839]
@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: e290839c2038829de3bf5ebf3ffb6f29787bebc7
+          ref: 848b5286b7f5a457668ed9c8f307fc940a595c35
           persist-credentials: false
       - uses: actions/setup-java@v6
         with:
@@ -36,7 +36,7 @@ jobs:
         env:
           FILES: ${{ matrix.files }}
         run: |
-          test "$(git rev-parse HEAD)" = e290839c2038829de3bf5ebf3ffb6f29787bebc7
+          test "$(git rev-parse HEAD)" = 848b5286b7f5a457668ed9c8f307fc940a595c35
           failures=0
           for file in $FILES; do
             echo "START $file"
