@@ -1,4 +1,4 @@
-name: Summary final tap loader proof
+name: Summary cache full-consumer diagnostic
 on:
   push:
     branches: [rusty/verify-summary-final-tap-e290839]
@@ -6,12 +6,19 @@ permissions:
   contents: read
 jobs:
   proof:
+    strategy:
+      fail-fast: false
+      matrix:
+        files:
+          - 'test/habits_offline_first_test.dart test/weekly_snapshot_reopen_performance_test.dart test/habits_screen_failed_load_test.dart test/offline_first_paint_regression_test.dart test/offline_store_hydration_test.dart'
+          - 'test/celebration_delay_repro_test.dart test/weekly_snapshot_cache_wipe_test.dart test/offline_streak_test.dart test/quick_log_offline_test.dart test/offline_profile_ack_test.dart test/tool_profile_offline_test.dart'
+          - 'test/user_journey_walkthrough_test.dart test/wsnap_local_paint_test.dart test/weekly_snapshot_total_calories_test.dart test/key_metrics_offline_test.dart test/tools_r48a_test.dart test/tools_team_d_test.dart'
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 433210f28f521b2762834fdbbfaf67e625344766
+          ref: e290839c2038829de3bf5ebf3ffb6f29787bebc7
           persist-credentials: false
       - uses: actions/setup-java@v6
         with:
@@ -24,8 +31,21 @@ jobs:
           cache: true
       - working-directory: flutter
         run: flutter pub get
-      - name: Test actual loader callback with held History mirror
+      - name: Diagnose every affected consumer with bounded per-file test
         working-directory: flutter
+        env:
+          FILES: ${{ matrix.files }}
         run: |
-          test "$(git rev-parse HEAD)" = 433210f28f521b2762834fdbbfaf67e625344766
-          flutter test --reporter expanded test/offline_streak_test.dart
+          test "$(git rev-parse HEAD)" = e290839c2038829de3bf5ebf3ffb6f29787bebc7
+          failures=0
+          for file in $FILES; do
+            echo "START $file"
+            if timeout 120s flutter test --reporter expanded "$file"; then
+              echo "SUCCESS $file"
+            else
+              rc=$?
+              echo "FAILED $file exit=$rc"
+              failures=$((failures+1))
+            fi
+          done
+          test "$failures" = 0
