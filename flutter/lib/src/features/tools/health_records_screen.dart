@@ -8,8 +8,9 @@ import 'package:tabs_lab/src/data/uuid_v4.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 class HealthRecordsScreen extends StatefulWidget {
-  const HealthRecordsScreen({super.key, required this.repository});
+  const HealthRecordsScreen({super.key, required this.repository, this.now});
   final HealthRecordsRepository repository;
+  final DateTime Function()? now;
   @override
   State<HealthRecordsScreen> createState() => _HealthRecordsScreenState();
 }
@@ -134,6 +135,7 @@ class _HealthRecordsScreenState extends State<HealthRecordsScreen>
         builder: (_) => _HealthRecordEditor(
           repository: repo,
           existing: record,
+          now: widget.now ?? DateTime.now,
           onSave: (draft, retry) async {
             if (!mounted || !identical(repo, _repo) || !repo.active) {
               return 'stale';
@@ -345,10 +347,12 @@ class _HealthRecordEditor extends StatefulWidget {
   const _HealthRecordEditor({
     required this.repository,
     required this.onSave,
+    required this.now,
     this.existing,
   });
   final HealthRecordsRepository repository;
   final HealthRecord? existing;
+  final DateTime Function() now;
   final Future<String?> Function(HealthRecordDraft, bool) onSave;
   @override
   State<_HealthRecordEditor> createState() => _HealthRecordEditorState();
@@ -423,13 +427,33 @@ class _HealthRecordEditorState extends State<_HealthRecordEditor> {
   }
 
   Future<void> _pickDate() async {
-    final now = DateTime.now();
-    final last = now.add(const Duration(days: 1));
+    // A date-only record uses the same civil day as draft validation, not
+    // the device's time zone (which may already be on the next day).
+    final zone = _timezone.text.trim();
+    late final DateTime civilNow;
+    try {
+      civilNow = ClinicalTiming.completedDay(
+        widget.now(),
+        zone.isEmpty ? null : zone,
+      );
+    } on FormatException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+      return;
+    }
+    final today = DateTime(civilNow.year, civilNow.month, civilNow.day);
+    final existing = _date;
+    final initial = existing == null ||
+            HealthRecordDraft.dateKey(existing).compareTo(
+              HealthRecordDraft.dateKey(today),
+            ) > 0
+        ? today
+        : DateTime(existing.year, existing.month, existing.day);
     final picked = await showDatePicker(
       context: context,
-      initialDate: _date ?? now,
+      currentDate: today,
+      initialDate: initial,
       firstDate: DateTime(1900),
-      lastDate: last,
+      lastDate: today,
     );
     if (mounted && widget.repository.active && picked != null) {
       setState(() {
@@ -497,6 +521,7 @@ class _HealthRecordEditorState extends State<_HealthRecordEditor> {
       source: _source,
       providerLabel: _provider.text,
       facilityLabel: _facility.text,
+      now: widget.now(),
     );
   }
 

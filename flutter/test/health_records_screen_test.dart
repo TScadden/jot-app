@@ -74,9 +74,13 @@ HealthRecord _fixture() => HealthRecord(
   ),
 );
 
-Future<void> _open(WidgetTester t, _Repository repository) async {
+Future<void> _open(
+  WidgetTester t,
+  _Repository repository, {
+  DateTime Function()? now,
+}) async {
   await t.pumpWidget(
-    MaterialApp(home: HealthRecordsScreen(repository: repository)),
+    MaterialApp(home: HealthRecordsScreen(repository: repository, now: now)),
   );
   await t.pumpAndSettle();
 }
@@ -210,7 +214,8 @@ void main() {
   });
   testWidgets('create requires date and manual confirmation', (t) async {
     final repo = _Repository();
-    await _open(t, repo);
+    // UTC has rolled into Dec 30, but the default Denver civil day is Dec 29.
+    await _open(t, repo, now: () => DateTime.utc(2026, 12, 30, 0, 44));
     await t.tap(find.text('Add completed event'));
     await t.pumpAndSettle();
     await t.tap(find.text('Date (required)'));
@@ -223,6 +228,7 @@ void main() {
     await t.tap(find.text('Save completed event'));
     await t.pumpAndSettle();
     expect(repo.writes, 1);
+    expect(repo.rows.single.event.localDate, '2026-12-29');
     expect(repo.rows.single.event.durationMinutes, isNull);
     expect(repo.rows.single.event.startAt, isNull);
     expect(find.text('Office visit'), findsOneWidget);
