@@ -63,6 +63,8 @@ class _FakeHc extends HealthConnectService {
     int? fromMs,
     int? untilMs,
     bool runToCompletion = false,
+    Future<void> Function(List<HrSample> samples, int windowStartMs,
+        int coveredThroughMs)? onCaptureWindow,
   }) async => HcReadOutcome(value: const []);
 
   @override

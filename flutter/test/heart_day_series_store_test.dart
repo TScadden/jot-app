@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
@@ -189,6 +190,42 @@ void main() {
       expect(chart?.samples.single.bpm, 70);
       expect(chart?.hasVerifiedPrefix, isFalse);
       expect(await store.readSavedDayForSync(date, null), isNull);
+    });
+
+    test('verified overlap preserves the exact multiset, including simultaneous samples', () async {
+      final fs = _MemFs();
+      final store = fs.newStore();
+      const owner = 'a@b.c';
+      await store.warmFromDisk(currentEmail: owner);
+      final now = DateTime.now();
+      final date = _ds(now);
+      final start = DateTime(now.year, now.month, now.day).millisecondsSinceEpoch;
+      int minute(int m) => start + Duration(minutes: m).inMilliseconds;
+      await store.writeDay(dateStr: date, samples: [
+        _s(minute(1), 115), _s(minute(1), 72),
+        _s(minute(59), 140), _s(minute(59), 145),
+      ], coveredThroughMs: minute(60), complete: false,
+          ownerEmail: owner, verifiedFromMs: start);
+      await store.mergeDay(dateStr: date, samples: [
+        _s(minute(59), 120), _s(minute(59), 125),
+        _s(minute(61), 72), _s(minute(61), 130),
+        _s(minute(90), 100),
+      ], verifiedReadFromMs: minute(45), coveredThroughMs: minute(75),
+          ownerEmail: owner);
+      // A later unverified chart refresh cannot collapse or rewrite
+      // the samples already examined in the prefix.
+      await store.mergeDay(dateStr: date, samples: [
+        _s(minute(1), 999), _s(minute(90), 80),
+      ], coveredThroughMs: minute(95), ownerEmail: owner);
+      await _flush(store);
+      final fresh = fs.newStore();
+      await fresh.warmFromDisk(currentEmail: owner);
+      final result = await fresh.readDay(date);
+      expect(result?.verifiedThroughMs, minute(75));
+      final bpm = result!.samples.where((s) => s.timeMs < minute(75))
+          .map((s) => s.bpm);
+      expect(bpm, unorderedEquals([115, 72, 120, 125, 72, 130]));
+      expect(result.samples.where((s) => s.timeMs == minute(90)).single.bpm, 80);
     });
 
     test('concurrent clean merges consult the latest resident prefix', () async {
@@ -430,6 +467,135 @@ void main() {
             60 + written.indexOf(d) + 1,
             reason: '$d read back the wrong day');
       }
+    });
+
+    test('capture storage readiness requires a completed successful index read',
+        () async {
+      final fs = _MemFs();
+      final store = fs.newStore();
+      final indexGate = Completer<String?>();
+      store.debugSetIO(
+        readDay: (d) async => fs.dayFiles[d],
+        writeDay: (d, j) async => fs.dayFiles[d] = j,
+        deleteDay: (d) async => fs.dayFiles.remove(d),
+        readIndex: () => indexGate.future,
+        writeIndex: (j) async => fs.indexJson = j,
+      );
+      final warming = store.warmFromDisk(currentEmail: 'a@b.c');
+      expect(store.captureStorageReady, isFalse);
+      indexGate.complete(null);
+      await warming;
+      expect(store.captureStorageReady, isTrue);
+      final unavailable = fs.newStore();
+      unavailable.debugSetIO(
+        readDay: (d) async => null,
+        writeDay: (d, j) async {},
+        deleteDay: (d) async {},
+        readIndex: () async => throw const FileSystemException('unavailable'),
+        writeIndex: (j) async {},
+      );
+      await unavailable.warmFromDisk(currentEmail: 'a@b.c');
+      expect(unavailable.captureStorageReady, isFalse);
+    });
+
+    test('dense durable salvage survives a read touch and concurrent merge',
+        () async {
+      final fs = _MemFs();
+      final store = fs.newStore();
+      final day = DateTime.now();
+      final date = _ds(day);
+      final midnight = DateTime(day.year, day.month, day.day).millisecondsSinceEpoch;
+      const owner = 'a@b.c';
+      final morning = midnight + 3600000;
+      final from = midnight + 12 * 3600000;
+      final through = from + 6000000;
+      await store.writeDay(dateStr: date, ownerEmail: owner,
+          samples: [_s(morning, 70)], coveredThroughMs: from,
+          verifiedFromMs: midnight, complete: false, durable: true);
+      final writing = Completer<void>();
+      final release = Completer<void>();
+      store.debugSetIO(
+        readDay: (d) async => fs.dayFiles[d],
+        writeDay: (d, j) async {
+          if (!writing.isCompleted) {
+            writing.complete();
+            await release.future;
+          }
+          fs.dayFiles[d] = j;
+        },
+        deleteDay: (d) async => fs.dayFiles.remove(d),
+        readIndex: () async => fs.indexJson,
+        writeIndex: (j) async => fs.indexJson = j,
+      );
+      final salvage = <HrSample>[
+        for (var i = 0; i < 5000; i++) _s(from + i * 1000, 80 + i % 30),
+      ];
+      final saving = store.mergeDay(dateStr: date, ownerEmail: owner,
+          samples: salvage, coveredThroughMs: through,
+          verifiedReadFromMs: from, durable: true);
+      await writing.future;
+      // The plain read must not invalidate the pending checkpoint.
+      expect((await store.readDay(date))!.samples.length, 1);
+      final concurrent = store.mergeDay(dateStr: date, ownerEmail: owner,
+          samples: [_s(through + 1000, 99)]);
+      release.complete();
+      await saving;
+      await concurrent;
+      await _flush(store);
+      final reload = fs.newStore();
+      await reload.warmFromDisk(currentEmail: owner);
+      final recovered = await reload.readDay(date);
+      expect(recovered!.samples.length, 5002);
+      expect(recovered.verifiedThroughMs, through);
+      expect(recovered.samples.first.bpm, 70);
+      expect(recovered.samples.last.bpm, 99);
+      expect(recovered.samples.sublist(1, 5001).map((s) => (s.timeMs, s.bpm)),
+          salvage.map((s) => (s.timeMs, s.bpm)));
+    });
+
+    test('atomic capture retries transient storage failure; permanent '
+        'failure visibly rejects without advancing the saved prefix', () async {
+      final fs = _MemFs();
+      final store = fs.newStore();
+      final day = DateTime.now();
+      final date = _ds(day);
+      final midnight = DateTime(day.year, day.month, day.day).millisecondsSinceEpoch;
+      const owner = 'a@b.c';
+      final from = midnight + 3600000;
+      final through = from + 3600000;
+      await store.writeDay(dateStr: date, ownerEmail: owner,
+          samples: [_s(midnight + 1000, 70)], coveredThroughMs: from,
+          verifiedFromMs: midnight, complete: false, durable: true);
+      var failWrites = 1;
+      store.debugSetIO(
+        readDay: (d) async => fs.dayFiles[d],
+        writeDay: (d, j) async {
+          if (failWrites > 0) {
+            failWrites--;
+            throw const FileSystemException('injected checkpoint failure');
+          }
+          fs.dayFiles[d] = j;
+        },
+        deleteDay: (d) async => fs.dayFiles.remove(d),
+        readIndex: () async => fs.indexJson,
+        writeIndex: (j) async => fs.indexJson = j,
+      );
+      await store.mergeDay(dateStr: date, ownerEmail: owner,
+          samples: [_s(from + 1000, 120)], coveredThroughMs: through,
+          verifiedReadFromMs: from, durable: true);
+      expect((await store.readDay(date))!.samples.length, 2);
+      final saved = fs.dayFiles[date];
+      failWrites = 2;
+      await expectLater(store.mergeDay(dateStr: date, ownerEmail: owner,
+          samples: [_s(through + 1000, 150)], coveredThroughMs: through + 3600000,
+          verifiedReadFromMs: through, durable: true),
+          throwsA(isA<FileSystemException>()));
+      expect(fs.dayFiles[date], saved);
+      expect((await store.readDay(date))!.verifiedThroughMs, through);
+      final reload = fs.newStore();
+      await reload.warmFromDisk(currentEmail: owner);
+      expect((await reload.readDay(date))!.verifiedThroughMs, through);
+      expect((await reload.readDay(date))!.samples.length, 2);
     });
 
     test('a day whose write has not landed yet is never evicted',

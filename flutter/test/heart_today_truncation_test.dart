@@ -195,6 +195,8 @@ class _RecordingChunkedHc extends _FakeHc {
     int? fromMs,
     int? untilMs,
     bool runToCompletion = false,
+    Future<void> Function(List<HrSample> samples, int windowStartMs,
+        int coveredThroughMs)? onCaptureWindow,
   }) {
     completionFlags.add(runToCompletion);
     return super.readHrDayChunked(
@@ -206,6 +208,7 @@ class _RecordingChunkedHc extends _FakeHc {
       fromMs: fromMs,
       untilMs: untilMs,
       runToCompletion: runToCompletion,
+      onCaptureWindow: onCaptureWindow,
     );
   }
 }
@@ -229,6 +232,8 @@ class _CannedChunkedHc extends _FakeHc {
     int? fromMs,
     int? untilMs,
     bool runToCompletion = false,
+    Future<void> Function(List<HrSample> samples, int windowStartMs,
+        int coveredThroughMs)? onCaptureWindow,
   }) async {
     return canned(day);
   }

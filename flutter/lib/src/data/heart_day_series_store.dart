@@ -113,9 +113,13 @@ class HeartDaySeriesStore {
   Future<void> Function(String dateStr, String json) _writeDayFile =
       (dateStr, json) async {
     final f = await _dayFile(dateStr);
-    if (f == null) return;
+    if (f == null) throw FileSystemException('Heart series storage unavailable');
     await f.parent.create(recursive: true);
-    await f.writeAsString(json, flush: true);
+    // A killed process must leave either the preceding complete checkpoint
+    // or the new one, never a truncated JSON file.
+    final temporary = File('${f.path}.pending');
+    await temporary.writeAsString(json, flush: true);
+    await temporary.rename(f.path);
   };
   Future<void> Function(String dateStr) _deleteDayFile =
       (dateStr) async {
@@ -124,7 +128,8 @@ class HeartDaySeriesStore {
   };
   Future<String?> Function() _readIndexFile = () async {
     final f = await _indexFile();
-    if (f == null || !await f.exists()) return null;
+    if (f == null) throw FileSystemException('Heart series storage unavailable');
+    if (!await f.exists()) return null;
     return f.readAsString();
   };
   Future<void> Function(String json) _writeIndexFile = (json) async {
@@ -182,8 +187,10 @@ class HeartDaySeriesStore {
     _persistedSignatures.clear();
     _ownerEmail = null;
     _warmed = false;
+    _indexReadSucceeded = false;
     _pendingWarm = null;
     _writeChain = Future.value();
+    _captureMutation = null;
   }
 
   /// The RESIDENT days — insertion-ordered, most recently
@@ -239,8 +246,65 @@ class HeartDaySeriesStore {
   final Set<String> _knownDates = {};
   String? _ownerEmail;
   bool _warmed = false;
+  bool _indexReadSucceeded = false;
   Future<void>? _pendingWarm;
+
+  /// The raw filesystem has actually answered an index read. A pending
+  /// or unavailable directory must not introduce another startup wait.
+  bool get captureStorageReady => _indexReadSucceeded && _pendingWarm == null;
   Future<void> _writeChain = Future.value();
+  Future<void>? _captureMutation;
+
+  // Keep the legacy cache's immediate, best-effort writes unchanged when
+  // there is no durable checkpoint. Only a pending durable mutation is an
+  // exclusion boundary. A plain read never waits on this gate.
+  Future<void> _mutate(Future<void> Function() operation,
+      {required bool durable}) async {
+    if (!durable) {
+      while (_captureMutation != null) { await _captureMutation; }
+      return operation();
+    }
+    if (_captureMutation != null) {
+      throw StateError('Another Heart checkpoint is still settling');
+    }
+    final done = Completer<void>();
+    _captureMutation = done.future;
+    try {
+      await operation();
+    } finally {
+      if (identical(_captureMutation, done.future)) _captureMutation = null;
+      done.complete();
+    }
+  }
+
+  // The awaited capture lane has at most one raw day in flight. Unlike the
+  // UI cache lane, a failed write cannot silently advance its watermark.
+  Future<void> _commitCaptureDay(HeartDaySeries day, String? owner,
+      int generation) async {
+    bool current() => generation == _readGeneration && owner == _ownerEmail;
+    await _writeChain;
+    if (!current()) throw StateError('Heart capture owner changed');
+    final encoded = _encodeDayAsync(day, owner);
+    final payload = encoded is String ? encoded : await encoded;
+    if (!current()) throw StateError('Heart capture owner changed');
+    try {
+      await _writeDayFile(day.dateStr, payload);
+    } catch (_) {
+      // A transient filesystem failure gets one direct retry with the
+      // same immutable candidate. Never swallow an exhausted retry.
+      if (!current()) throw StateError('Heart capture owner changed');
+      await _writeDayFile(day.dateStr, payload);
+    }
+    if (!current()) throw StateError('Heart capture owner changed');
+    _persistedSignatures[day.dateStr] = _daySignature(day, owner);
+    _knownDates.add(day.dateStr);
+    _putResident(day.dateStr, day);
+    _unpersisted.remove(day.dateStr);
+    // The owner-stamped day file is the commit point. A slow index
+    // cannot make an already durable checkpoint look uncommittable.
+    await _persistIndex(_knownDates.toList()..sort())
+        .timeout(const Duration(seconds: 2), onTimeout: () {});
+  }
 
   bool get isWarmed => _warmed;
 
@@ -470,6 +534,7 @@ class HeartDaySeriesStore {
     final email = _normEmail(currentEmail);
     try {
       final raw = await _readIndexFile();
+      _indexReadSucceeded = true;
       if (raw == null) {
         if (email != null) _ownerEmail = email;
         return;
@@ -657,10 +722,16 @@ class HeartDaySeriesStore {
     required bool complete,
     String? ownerEmail,
     int? verifiedFromMs,
+    bool durable = false,
   }) async {
     bindToAccount(ownerEmail);
     final owner = _normEmail(ownerEmail);
-    if (owner != _ownerEmail) return;
+    final generation = _readGeneration;
+    await _mutate(() async {
+    if (owner != _ownerEmail || generation != _readGeneration) {
+      if (durable) throw StateError('Heart capture owner changed');
+      return;
+    }
     final day = HeartDaySeries(
       dateStr: dateStr,
       samples: validHrSamples(samples.toList()),
@@ -669,10 +740,15 @@ class HeartDaySeriesStore {
       verifiedFromMs: owner == null ? null : verifiedFromMs,
       verifiedThroughMs: owner == null || verifiedFromMs == null ? null : coveredThroughMs,
     );
-    _putResident(dateStr, day);
-    _knownDates.add(dateStr);
-    unawaited(_persistDay(day));
+    if (durable) {
+      await _commitCaptureDay(day, owner, generation);
+    } else {
+      _putResident(dateStr, day);
+      _knownDates.add(dateStr);
+      unawaited(_persistDay(day));
+    }
     _prune(DateTime.now());
+    }, durable: durable);
   }
 
   /// Merges [samples] into a day's series per timestamp
@@ -693,14 +769,28 @@ class HeartDaySeriesStore {
     bool complete = false,
     String? ownerEmail,
     int? verifiedReadFromMs,
+    bool durable = false,
   }) async {
     bindToAccount(ownerEmail);
     final owner = _normEmail(ownerEmail);
-    if (owner != _ownerEmail) return;
     final generation = _readGeneration;
+    await _mutate(() async {
+    if (generation != _readGeneration || owner != _ownerEmail) {
+      if (durable) throw StateError('Heart capture owner changed');
+      return;
+    }
     final loaded = await readDay(dateStr);
-    if (generation != _readGeneration || owner != _ownerEmail) return;
+    // A legacy merge may have started its disk read before the strict
+    // checkpoint acquired its gate. Re-read the latest resident after it.
+    while (!durable && _captureMutation != null) { await _captureMutation; }
+    if (generation != _readGeneration || owner != _ownerEmail) {
+      if (durable) throw StateError('Heart capture owner changed');
+      return;
+    }
     final existing = _days[dateStr] ?? loaded;
+    if (durable && existing == null && _knownDates.contains(dateStr)) {
+      throw FileSystemException('Existing Heart checkpoint could not be read');
+    }
     final civil = DateTime.tryParse(dateStr);
     final start = civil == null ? null : DateTime(civil.year, civil.month,
         civil.day).millisecondsSinceEpoch;
@@ -720,20 +810,44 @@ class HeartDaySeriesStore {
         through > from && through <= end &&
         through >= (previousThrough ?? start);
     final nextThrough = extendsProof ? through : previousThrough;
-    final byTime = <int, HrSample>{
-      if (existing != null)
-        for (final sample in existing.samples)
-          if (!extendsProof ||
-              sample.timeMs < from || sample.timeMs >= through)
-            sample.timeMs: sample,
-      for (final sample in validHrSamples(samples.toList()))
-        if ((extendsProof && sample.timeMs >= from) ||
-            (!extendsProof && (previousThrough == null ||
-                sample.timeMs >= previousThrough)))
-          sample.timeMs: sample,
-    };
-    final merged = byTime.values.toList()
+    final incoming = samples.where((sample) => sample.bpm > 0).toList()
       ..sort((a, b) => a.timeMs.compareTo(b.timeMs));
+    final old = existing?.samples ?? const <HrSample>[];
+    final merged = <HrSample>[];
+    // Merge sorted timestamp groups directly. This avoids a full-day hash
+    // map, separate prefix list, and final sort/duplicate copy. The verified
+    // prefix preserves the exact multiset, including simultaneous readings.
+    var i = 0;
+    var j = 0;
+    while (i < old.length || j < incoming.length) {
+      final time = i == old.length ? incoming[j].timeMs :
+          j == incoming.length ? old[i].timeMs :
+          old[i].timeMs < incoming[j].timeMs ? old[i].timeMs : incoming[j].timeMs;
+      final oldStart = i;
+      final newStart = j;
+      while (i < old.length && old[i].timeMs == time) { i++; }
+      while (j < incoming.length && incoming[j].timeMs == time) { j++; }
+      final verified = start != null && nextThrough != null &&
+          time >= start && time < nextThrough;
+      if (verified) {
+        if (!extendsProof || time < from) {
+          for (var k = oldStart; k < i; k++) { merged.add(old[k]); }
+        } else {
+          for (var k = newStart; k < j; k++) { merged.add(incoming[k]); }
+        }
+      } else {
+        final acceptNew = j > newStart &&
+            (extendsProof ? time >= from :
+                (previousThrough == null || time >= previousThrough));
+        final acceptOld = i > oldStart &&
+            (!extendsProof || time < from || time >= through);
+        if (acceptNew) {
+          merged.add(incoming[j - 1]);
+        } else if (acceptOld) {
+          merged.add(old[i - 1]);
+        }
+      }
+    }
     final existingWatermark = existing?.coveredThroughMs ?? 0;
     final watermark = coveredThroughMs == null
         ? existingWatermark
@@ -748,9 +862,14 @@ class HeartDaySeriesStore {
       verifiedFromMs: nextThrough == null ? null : start,
       verifiedThroughMs: nextThrough,
     );
-    _putResident(dateStr, day);
-    _knownDates.add(dateStr);
-    unawaited(_persistDay(day));
+    if (durable) {
+      await _commitCaptureDay(day, owner, generation);
+    } else {
+      _putResident(dateStr, day);
+      _knownDates.add(dateStr);
+      unawaited(_persistDay(day));
+    }
+    }, durable: durable);
   }
 
   void _prune(DateTime today) {

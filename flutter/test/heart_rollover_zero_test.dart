@@ -109,6 +109,8 @@ class _CannedChunkedHc extends _FakeHc {
     int? fromMs,
     int? untilMs,
     bool runToCompletion = false,
+    Future<void> Function(List<HrSample> samples, int windowStartMs,
+        int coveredThroughMs)? onCaptureWindow,
   }) async {
     readCount++;
     final outcome = canned(day);

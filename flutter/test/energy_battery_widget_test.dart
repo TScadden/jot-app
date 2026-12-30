@@ -1475,6 +1475,8 @@ class _EmptyHrHealthConnect extends HealthConnectService {
     int? fromMs,
     int? untilMs,
     bool runToCompletion = false,
+    Future<void> Function(List<HrSample> samples, int windowStartMs,
+        int coveredThroughMs)? onCaptureWindow,
   }) async => const HcReadOutcome(value: []);
 }
 

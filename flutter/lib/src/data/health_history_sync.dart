@@ -409,6 +409,7 @@ class HealthHistorySync {
         _workoutSync = WorkoutSyncService.instance,
         _coverage = HcCoverageStore.instance,
         _seriesStore = HeartDaySeriesStore.instance,
+        _durableSeriesCapture = true,
         _detailStore = HeartDayDetailStore.instance,
         _batteryStore = EnergyBatteryStore.instance,
         _timingStore = SpikeCaptureTimingStore.instance,
@@ -453,6 +454,9 @@ class HealthHistorySync {
           workoutSync,
           coverageStore ?? HcCoverageStore.instance,
           seriesStore ?? HeartDaySeriesStore.instance,
+          // A synthetic history-only rig has no raw-series persistence
+          // backend. All production wiring and explicit series rigs do.
+          seriesStore != null || hc == null,
           detailStore,
           batteryStore,
           timingStore ?? (store == null || identical(store, HealthHistoryStore.instance)
@@ -468,6 +472,7 @@ class HealthHistorySync {
       this._workoutSync,
       this._coverage,
       this._seriesStore,
+      this._durableSeriesCapture,
       this._detailStore,
       this._batteryStore,
       this._timingStore);
@@ -488,6 +493,7 @@ class HealthHistorySync {
   /// open is a pure local read. Injectable like the other
   /// deps; production uses [HeartDaySeriesStore.instance].
   HeartDaySeriesStore _seriesStore;
+  final bool _durableSeriesCapture;
 
   /// The finalized-day detail store (Heart History Cache,
   /// Dec 6, 2026): the capture tail runs the backfill against
@@ -2546,9 +2552,57 @@ class HealthHistorySync {
           final day = DateTime(int.parse(parts[0]),
               int.parse(parts[1]), int.parse(parts[2]));
           HcReadOutcome<List<HrSample>> dayOutcome;
+          final isToday = dateStr == todayStr;
+          final durable = _durableSeriesCapture && historyOwner != null;
+          final startMs = day.millisecondsSinceEpoch;
+          final endMs = DateTime(day.year, day.month, day.day + 1)
+              .millisecondsSinceEpoch;
+          final targetMs = isToday ? math.min(endMs, _now().millisecondsSinceEpoch) : endMs;
+          int? resumeFrom;
+          var checkpointed = false;
+          var checkpointFailed = false;
+          Future<void> checkpoint(List<HrSample> samples, int windowStart,
+              int coveredThrough) async {
+            if (!_store.stampIsCurrent(stamp)) {
+              throw StateError('Capture owner changed');
+            }
+            final through = math.min(coveredThrough, targetMs);
+            final readFrom = through > windowStart ? windowStart : null;
+            if (samples.isEmpty && readFrom == null) return;
+            try {
+              // Direct atomic checkpoint is the merge path; no journal
+              // dependency or fallback that can silently discard samples.
+              await _seriesStore.mergeDay(
+                dateStr: dateStr, samples: samples,
+                coveredThroughMs: readFrom == null ? null : through,
+                verifiedReadFromMs: readFrom, ownerEmail: historyOwner,
+                durable: true,
+              ).timeout(const Duration(seconds: 12));
+              checkpointed = true;
+            } catch (_) {
+              checkpointFailed = true;
+              rethrow;
+            }
+          }
           try {
+            if (durable && isToday && !force && _seriesStore.captureStorageReady) {
+              // Only a persisted, owner-stamped prefix can skip old reads.
+              // Re-examine the last 15 minutes for late-arriving samples.
+              final saved = await _seriesStore.readSavedDayForSync(dateStr, historyOwner)
+                  .timeout(const Duration(seconds: 5), onTimeout: () => null);
+              final savedThrough = saved?.verifiedThroughMs;
+              if (saved?.hasVerifiedPrefix == true &&
+                  savedThrough != null && savedThrough <= targetMs) {
+                resumeFrom = math.max(startMs, savedThrough -
+                    const Duration(minutes: 15).inMilliseconds);
+              }
+            }
             dayOutcome = await _hc.readHrDayChunked(
               day: day,
+              fromMs: resumeFrom,
+              untilMs: durable && isToday ? targetMs : null,
+              onCaptureWindow: durable && isToday && _seriesStore.captureStorageReady
+                  ? checkpoint : null,
               budget: spikeSummaryDayBudget,
               clock: _now,
               // The per-window bound is the reader's 30 s in
@@ -2562,15 +2616,126 @@ class HealthHistorySync {
                   ? _readTimeout
                   : HealthConnectService.chunkedWindowTimeout,
             );
-          } catch (_) {
+          } catch (error) {
             dayOutcome = HcReadOutcome<List<HrSample>>(
                 value: const [],
-                errorCode: 'HR_SAMPLES_READ_FAILED');
+                errorCode: checkpointFailed ? 'HR_SERIES_PERSIST_FAILED' :
+                    'HR_SAMPLES_READ_FAILED',
+                errorDetails: error.runtimeType.toString());
+          }
+          if (resumeFrom != null && !checkpointed &&
+              dayOutcome.errorCode == null) {
+            // Fallback for a provider that returned the terminal result
+            // without window callbacks.
+            try {
+              await checkpoint(dayOutcome.value, resumeFrom,
+                  dayOutcome.coveredThroughMs ?? resumeFrom);
+            } catch (_) {
+              checkpointFailed = true;
+            }
+          }
+          if (checkpointFailed) {
+            // A timed-out writer may still settle. Stop this walk instead
+            // of stacking further full-day allocations behind it. No
+            // coverage or summary for this uncommitted attempt advances.
+            spikeSummaryDaysFailed++;
+            spikeWalkFailedDates.add(dateStr);
+            spikeSummaryFirstFailureCode ??= 'HR_SERIES_PERSIST_FAILED';
+            spikeSummaryFirstFailureDetails ??= dayOutcome.errorDetails;
+            break;
+          }
+          if (resumeFrom != null && resumeFrom > startMs &&
+              checkpointed && dayOutcome.errorCode == null) {
+            // A delta is not a day's count. Recompute from the merged
+            // exact checkpoint, never from only the newly read interval.
+            final merged = await _seriesStore.readDay(dateStr);
+            if (!_store.stampIsCurrent(stamp)) return false;
+            final full = merged?.hasVerifiedPrefix == true &&
+                merged!.verifiedThroughMs! >= targetMs;
+            dayOutcome = HcReadOutcome<List<HrSample>>(
+              value: merged?.samples.where((sample) => sample.timeMs < targetMs).toList()
+                  ?? const [],
+              partialCode: full ? dayOutcome.partialCode : 'HR_SAMPLES_PARTIAL',
+              errorDetails: dayOutcome.errorDetails,
+              windowsTotal: dayOutcome.windowsTotal,
+              windowsLanded: dayOutcome.windowsLanded,
+              windowsMissing: dayOutcome.windowsMissing,
+              coveredThroughMs: merged?.verifiedThroughMs,
+              elapsedMs: dayOutcome.elapsedMs,
+              budgetExhausted: dayOutcome.budgetExhausted,
+              windowUnanswered: dayOutcome.windowUnanswered,
+            );
           }
           // Clean gate, per day: every window landed (no error,
           // no partial, ledger shows zero missing).
           if (!_store.stampIsCurrent(stamp)) return false;
+          // A provider override without a checkpoint/explicit examined
+          // bound cannot turn a resumed delta into a complete day.
+          if (resumeFrom != null && resumeFrom > startMs &&
+              !checkpointed && dayOutcome.errorCode == null) {
+            dayOutcome = HcReadOutcome<List<HrSample>>(
+                value: dayOutcome.value, partialCode: 'HR_SAMPLES_PARTIAL');
+          }
           final dayClean = hrDayReadClean(dayOutcome);
+          // An unavailable raw directory is not a usable checkpoint.
+          // A true empty provider response may still settle coverage, but
+          // real samples must not be silently discarded or certified.
+          final storageUnavailable = durable && !_seriesStore.captureStorageReady;
+          if (storageUnavailable && dayOutcome.value.isNotEmpty) {
+            spikeSummaryDaysFailed++;
+            spikeWalkFailedDates.add(dateStr);
+            spikeSummaryFirstFailureCode ??= 'HR_SERIES_STORAGE_UNAVAILABLE';
+            break;
+          }
+          // Backpressure on raw storage comes before publishing the
+          // aggregate or marking coverage. No unbounded queue of dense
+          // day lists, and a failed checkpoint leaves the day due.
+          if (!storageUnavailable && (!checkpointed || (force && dayClean)) &&
+              (dayClean || (isToday && dayOutcome.value.isNotEmpty))) {
+            try {
+              final reported = dayOutcome.coveredThroughMs;
+              final through = reported == null
+                  ? (dayClean ? targetMs : null)
+                  : math.min(reported, targetMs);
+              final verifiedFrom = reported != null && through != null &&
+                  through > startMs && reported <= endMs &&
+                  (isToday || reported == endMs) &&
+                  dayOutcome.errorCode == null ? startMs : null;
+              if (dayClean) {
+                final write = _seriesStore.writeDay(
+                  dateStr: dateStr, samples: dayOutcome.value,
+                  coveredThroughMs: through ?? targetMs, complete: !isToday,
+                  ownerEmail: historyOwner, verifiedFromMs: verifiedFrom,
+                  durable: durable,
+                );
+                if (durable) {
+                  await write.timeout(const Duration(seconds: 12));
+                } else {
+                  await write;
+                }
+              } else {
+                final write = _seriesStore.mergeDay(
+                  dateStr: dateStr, samples: dayOutcome.value,
+                  coveredThroughMs: through, complete: false,
+                  ownerEmail: historyOwner, verifiedReadFromMs: verifiedFrom,
+                  durable: durable,
+                );
+                if (durable) {
+                  await write.timeout(const Duration(seconds: 12));
+                } else {
+                  await write;
+                }
+              }
+            } catch (error) {
+              if (durable) {
+                spikeSummaryDaysFailed++;
+                spikeWalkFailedDates.add(dateStr);
+                spikeSummaryFirstFailureCode ??= 'HR_SERIES_PERSIST_FAILED';
+                spikeSummaryFirstFailureDetails ??= error.runtimeType.toString();
+                break;
+              }
+            }
+          }
           if (!dayClean) {
             spikeSummaryDaysFailed++;
             spikeWalkFailedDates.add(dateStr);
@@ -2636,24 +2801,7 @@ class HealthHistorySync {
                   obtainedAtMs: nowMs,
                 );
                 if (!_store.stampIsCurrent(stamp)) return false;
-                // Keep the samples the partial read paid for, so
-                // the Heart screen and the watch push's series
-                // fallback can both read today without paying
-                // the read again. Coverage is the honest read
-                // bound, and `complete: false` keeps the next
-                // pass re-reading the day.
-                try {
-                  final readCoverage = dayOutcome.coveredThroughMs;
-                  await _seriesStore.mergeDay(
-                    dateStr: dateStr,
-                    samples: dayOutcome.value,
-                    coveredThroughMs:
-                        readCoverage == null ? null :
-                        (readCoverage < nowMs ? readCoverage : nowMs),
-                    complete: false,
-                    ownerEmail: historyOwner,
-                  );
-                } catch (_) {}
+                // The raw checkpoint has already landed above.
                 final salvagedHighMs = extractSpikeHighMs(dayOutcome.value);
                 final salvagedReadAtMs = _now().millisecondsSinceEpoch;
                 _biometricsSync?.spikeInputs.record(
@@ -2750,32 +2898,6 @@ class HealthHistorySync {
               stamp: stamp, readAtMs: spikeReadAtMs,
             ));
           }
-          // Heart Instant Load (Dec 6, 2026): the walk just
-          // paid a full clean read of this day — KEEP the
-          // series. Before this, the samples were discarded
-          // here and every later Heart-screen open re-read the
-          // day from zero (EVIDENCE.md §2). Coverage: a past
-          // day is complete at its day end; today's coverage
-          // caps at the read's own moment (samples cannot
-          // exist in the future; later same-day backfill is
-          // re-read by the next pass, as before). A persist
-          // failure loses only the speed-up, never the day.
-          try {
-            final dayEndMs = DateTime(day.year, day.month, day.day + 1)
-                .millisecondsSinceEpoch;
-            final isToday = dateStr == todayStr;
-            final readCoverage =
-                dayOutcome.coveredThroughMs ?? dayEndMs;
-            await _seriesStore.writeDay(
-              dateStr: dateStr,
-              samples: dayOutcome.value,
-              coveredThroughMs: isToday
-                  ? (readCoverage < nowMs ? readCoverage : nowMs)
-                  : dayEndMs,
-              complete: !isToday,
-              ownerEmail: historyOwner,
-            );
-          } catch (_) {}
           // Energy Battery v1 capture seam: stage each clean heart day's
           // samples here so battery start evaluation runs after the
           // score-write phase of this same pass.
