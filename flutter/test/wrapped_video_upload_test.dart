@@ -67,7 +67,8 @@ void main() {
     );
 
     final url = await api.postWrappedVideo(2026, frames);
-    expect(url,
+    expect(url.diagnostic, isNull);
+    expect(url.url,
         'https://api.jottracker.com/api/wrapped/video-download/abc123');
 
     expect(captured, hasLength(1));
@@ -113,7 +114,8 @@ void main() {
         },
       ),
     );
-    expect(url, 'https://x.invalid/v.mp4');
+    expect(url.url, 'https://x.invalid/v.mp4');
+    expect(url.diagnostic, isNull);
     expect(capturedTimeouts, contains(const Duration(seconds: 150)));
     expect(capturedTimeouts, isNot(contains(TabsBackend.requestTimeout)));
   });
@@ -126,7 +128,7 @@ void main() {
           jsonEncode({'downloadUrl': 'https://x.invalid/v.mp4'}), 200),
       captured: ok200,
     );
-    expect(await api200.postWrappedVideo(2026, frames),
+    expect((await api200.postWrappedVideo(2026, frames)).url,
         'https://x.invalid/v.mp4');
 
     final bad = <http.Request>[];
@@ -134,13 +136,74 @@ void main() {
       (_) => http.Response(jsonEncode({'error': 'invalid_frames'}), 400),
       captured: bad,
     );
-    expect(await api400.postWrappedVideo(2026, frames), isNull);
+    final invalid = await api400.postWrappedVideo(2026, frames);
+    expect(invalid.url, isNull);
+    expect(invalid.diagnostic, 'HTTP 400 · invalid_frames');
 
     final noUrl = <http.Request>[];
     final apiNoUrl = backend(
       (_) => http.Response(jsonEncode({'expiresAt': 'x'}), 201),
       captured: noUrl,
     );
-    expect(await apiNoUrl.postWrappedVideo(2026, frames), isNull);
+    final missing = await apiNoUrl.postWrappedVideo(2026, frames);
+    expect(missing.url, isNull);
+    expect(missing.diagnostic, 'HTTP 201 · missing_download_url');
   });
+
+  test('proxy HTML errors expose status and a UUID only', () async {
+    const id = 'e2da9a48-a97b-4f78-8ff3-598fa97eec42';
+    for (final status in [413, 502, 504]) {
+      final api = backend(
+        (_) => http.Response('<html>private diagnostic content</html>', status,
+          headers: {'x-request-id': id}),
+        captured: [],
+      );
+      final result = await api.postWrappedVideo(2026, frames);
+      expect(result.url, isNull);
+      expect(result.diagnostic, 'HTTP $status · Request $id');
+    }
+  });
+
+  test('known server codes are safe; free-form response content is not', () async {
+    final busy = backend(
+      (_) => http.Response(jsonEncode({'error': 'video_stitch_busy'}), 503),
+      captured: [],
+    );
+    expect((await busy.postWrappedVideo(2026, frames)).diagnostic,
+        'HTTP 503 · video_stitch_busy');
+
+    final unsafe = backend(
+      (_) => http.Response(
+        jsonEncode({'error': 'sensitive response detail', 'token': 'private'}),
+        500, headers: {'x-request-id': 'bad: secret-token'}),
+      captured: [],
+    );
+    final result = await unsafe.postWrappedVideo(2026, frames);
+    expect(result.url, isNull);
+    expect(result.diagnostic, 'HTTP 500');
+  });
+
+  test('transport timeout does not claim a server response', () async {
+    final session = FakeSessionStore()
+      ..token = 'tok'
+      ..email = 'a@x.com';
+    final api = TabsBackend(
+      sessionStore: session,
+      client: MockClient((_) async => throw TimeoutException('private detail')),
+    );
+    final result = await api.postWrappedVideo(2026, frames);
+    expect(result.url, isNull);
+    expect(result.diagnostic, 'timeout');
+  });
+
+  test('missing local frame is classified before dispatch', () async {
+    final captured = <http.Request>[];
+    final api = backend((_) => http.Response('', 500), captured: captured);
+    await frames.first.delete();
+    final result = await api.postWrappedVideo(2026, frames);
+    expect(result.url, isNull);
+    expect(result.diagnostic, 'frame_read_failed');
+    expect(captured, isEmpty);
+  });
+
 }
