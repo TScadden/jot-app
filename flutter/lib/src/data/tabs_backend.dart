@@ -260,6 +260,9 @@ class _SyncPullCacheEntry {
 class TabsBackend {
   static const String defaultBaseUrl = 'https://api.jottracker.com';
   static const Duration requestTimeout = Duration(seconds: 20);
+  // Wrapped's server-side ffmpeg runner may encode for up to 120 seconds.
+  // Allow a bounded extra 30 seconds for upload and response overhead.
+  static const Duration wrappedVideoRequestTimeout = Duration(seconds: 150);
 
   // Production full pulls have taken up to 95 seconds. The shared
   // network flight can complete in the background; individual readers
@@ -1752,8 +1755,9 @@ class TabsBackend {
   Future<({int? statusCode, Map<String, dynamic>? body})>
       _postJsonWithStatus(
     String path,
-    Map<String, dynamic> body,
-  ) async {
+    Map<String, dynamic> body, {
+    Duration timeout = requestTimeout,
+  }) async {
     final response = await _sendAuthed((token) => _client.post(
           Uri.parse('$_baseUrl$path'),
           headers: {
@@ -1761,7 +1765,7 @@ class TabsBackend {
             'Content-Type': 'application/json',
           },
           body: jsonEncode(body),
-        ));
+        ), timeout: timeout);
     if (response == null) return (statusCode: null, body: null);
     Map<String, dynamic>? decoded;
     try {
@@ -1870,6 +1874,7 @@ class TabsBackend {
     final result = await _postJsonWithStatus(
       '/api/wrapped/$year/video',
       {'frames': encoded},
+      timeout: wrappedVideoRequestTimeout,
     );
     final code = result.statusCode;
     if (code == null || code < 200 || code >= 300) return null;
