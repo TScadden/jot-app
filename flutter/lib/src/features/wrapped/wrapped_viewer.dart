@@ -241,7 +241,7 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
         store.exportGeneration == storeGeneration &&
         (uploaderOverride != null ||
             (generation != null &&
-                await backend.isMembershipSessionCurrent(generation!))) &&
+                await backend.isMembershipSessionCurrent(generation))) &&
         store.exportGeneration == storeGeneration;
 
     void notify(String message) {
@@ -294,8 +294,9 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
       overlay.insert(exportHost);
       generation = await generationFuture;
       if (!await stillCurrent()) {
-        if (mounted) setState(() => _videoError =
-            'Your session changed. Open Wrapped again.');
+        if (mounted) {
+          setState(() => _videoError = 'Your session changed. Open Wrapped again.');
+        }
         return;
       }
       workDir = await WrappedShareService.createVideoWorkDirectory();
@@ -398,8 +399,10 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
     try {
       await WrappedShareService.shareFile(file);
     } catch (_) {
-      if (mounted) setState(() => _videoError =
-          "Couldn't share your Wrapped video. Please try again.");
+      if (mounted) {
+        setState(() => _videoError =
+            "Couldn't share your Wrapped video. Please try again.");
+      }
     } finally {
       if (mounted) setState(() => _sharing = false);
     }
