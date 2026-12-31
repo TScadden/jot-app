@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:tabs_lab/src/data/streak_engine.dart';
 import 'package:tabs_lab/src/features/home/streak_celebration_screen.dart';
 
 /// Dec 31, 2026 (founder): "Make it so you can't swipe away from
