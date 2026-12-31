@@ -120,27 +120,52 @@ class BanditWelcomeScreen extends StatelessWidget {
                                 ],
                               ),
                             ),
-                            SizedBox(
-                              height: imageHeight,
-                              child: ShaderMask(
-                                blendMode: BlendMode.dstIn,
-                                shaderCallback: (bounds) =>
-                                    const LinearGradient(
-                                  begin: Alignment.topCenter,
-                                  end: Alignment.bottomCenter,
-                                  colors: [
-                                    Colors.transparent,
-                                    Colors.white,
-                                    Colors.white,
-                                    Colors.transparent,
-                                  ],
-                                  stops: [0, 0.045, 0.92, 1],
-                                ).createShader(bounds),
-                                child: Image.asset(
-                                  artworkAsset,
-                                  fit: BoxFit.contain,
-                                  cacheHeight: imageDecodeExtent(imageHeight),
-                                  excludeFromSemantics: true,
+                            // Match both alpha masks to the *painted* art,
+                            // not the wider column. Otherwise BoxFit.contain
+                            // leaves an opaque vertical edge on narrow phones.
+                            Center(
+                              child: SizedBox(
+                                height: imageHeight,
+                                width: imageHeight * 841 / 946,
+                                child: ShaderMask(
+                                  key: const ValueKey('welcome_art_vertical_fade'),
+                                  blendMode: BlendMode.dstIn,
+                                  shaderCallback: (bounds) =>
+                                      const LinearGradient(
+                                    begin: Alignment.topCenter,
+                                    end: Alignment.bottomCenter,
+                                    colors: [
+                                      Colors.transparent,
+                                      Colors.white,
+                                      Colors.white,
+                                      Colors.transparent,
+                                    ],
+                                    stops: [0, 0.06, 0.86, 1],
+                                  ).createShader(bounds),
+                                  child: ShaderMask(
+                                    key: const ValueKey('welcome_art_horizontal_fade'),
+                                    blendMode: BlendMode.dstIn,
+                                    shaderCallback: (bounds) =>
+                                        const LinearGradient(
+                                      begin: Alignment.centerLeft,
+                                      end: Alignment.centerRight,
+                                      colors: [
+                                        Colors.transparent,
+                                        Color(0x80FFFFFF),
+                                        Colors.white,
+                                        Colors.white,
+                                        Color(0x80FFFFFF),
+                                        Colors.transparent,
+                                      ],
+                                      stops: [0, .035, .10, .90, .965, 1],
+                                    ).createShader(bounds),
+                                    child: Image.asset(
+                                      artworkAsset,
+                                      fit: BoxFit.contain,
+                                      cacheHeight: imageDecodeExtent(imageHeight),
+                                      excludeFromSemantics: true,
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
