@@ -41,6 +41,7 @@ Future<void> pumpProfile(
   await tester.pumpWidget(MaterialApp(
     home: Scaffold(
       body: SettingsScreen(
+        openUserProfile: true,
         backend: backend,
         settingsStore: store(),
         notificationService: FakeReminderNotificationService(),
@@ -50,7 +51,6 @@ Future<void> pumpProfile(
     ),
   ));
   await tester.pumpAndSettle();
-  await tester.tap(find.byKey(const ValueKey('menu_user_profile')));
   await tester.pumpAndSettle();
 }
 

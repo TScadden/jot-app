@@ -98,24 +98,18 @@ void main() {
       await tester.pump();
     }
 
-    /// The Settings menu rows build only after the screen's async
-    /// load lands; pumpAndSettle alone raced it once (menu key
-    /// absent at tap time). Pump in bounded steps until the key
-    /// exists, then make sure it is on screen before tapping.
-    Future<void> tapMenuProfile() async {
-      final finder = find.byKey(const ValueKey('menu_user_profile'));
+    /// Dec 31, 2026: the Settings root no longer carries a User
+    /// Profile row, so the screen is opened straight at that page
+    /// (openUserProfile, the side-menu Profile deep link). Its cards
+    /// build only after the async load lands, so pump in bounded
+    /// steps until the avatar card exists.
+    Future<void> awaitProfilePage() async {
+      final finder = find.byKey(const ValueKey('edit_profile_picture_button'));
       for (var i = 0; i < 50 && finder.evaluate().isEmpty; i++) {
         await tester.pump(const Duration(milliseconds: 100));
       }
       expect(finder, findsOneWidget);
-      await tester.ensureVisible(finder);
       await tester.pumpAndSettle();
-      await tester.tap(finder);
-      await tester.pumpAndSettle();
-      // The Settings pages share one scrollable: ensureVisible
-      // scrolled the MENU list, and that offset carries onto the
-      // profile page, hiding its first card. Reset to the top so
-      // the profile card (avatar + button) is in frame.
       tester
           .state<ScrollableState>(find.byType(Scrollable).first)
           .position
@@ -149,6 +143,7 @@ void main() {
                 // type/position) and reopens on the profile page
                 // instead of the menu.
                 key: ValueKey('settings_$tag'),
+                openUserProfile: true,
                 backend: backend,
                 settingsStore: r29.fakeStore({}),
                 notificationService: FakeReminderNotificationService(),
@@ -159,7 +154,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tapMenuProfile();
+      await awaitProfilePage();
       await precacheAvatars();
       await capture('settings_profile_$tag');
 

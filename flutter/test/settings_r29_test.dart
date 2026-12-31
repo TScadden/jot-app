@@ -272,6 +272,7 @@ SettingsScreen screen({
   FakeReminderNotificationService? notifs,
   bool openAiKnowledge = false,
   bool openEventCounters = false,
+  bool openUserProfile = false,
 }) =>
     SettingsScreen(
       backend: backend,
@@ -280,6 +281,10 @@ SettingsScreen screen({
       onLogout: onLogout,
       openAiKnowledge: openAiKnowledge,
       openEventCounters: openEventCounters,
+      // Dec 31, 2026: the Settings root no longer has a User Profile
+      // row — the page is reached by deep link (side-menu Profile),
+      // so tests that exercise it open the screen this way.
+      openUserProfile: openUserProfile,
       // Round 30: reminder toggles now run the permission gate before
       // persisting; the fake reports notifications already granted so
       // the Round 29 persistence assertions exercise the same path a
@@ -406,7 +411,9 @@ void main() {
       // CHEST SET package (Dec 22, 2026): Personal Context moved to
       // the Profile screen, reached from the Home side menu.
       expect(find.text('Personal Context'), findsNothing);
-      expect(find.text('User Profile'), findsWidgets);
+      // Dec 31, 2026 (founder): the User Profile row is gone from
+      // the Settings root — Profile on the Home side menu owns it.
+      expect(find.text('User Profile'), findsNothing);
       expect(find.text('Customize'), findsOneWidget);
       // Round 5: no AI Advocate row in Settings — the Home
       // drawer's "AI Advocate" entry is its home now.
@@ -746,9 +753,9 @@ void main() {
           'gender': 'Male',
         });
       await pumpSettings(tester, host(screen(
+        openUserProfile: true,
           backend: backend, store: fakeStore(<String, String>{}))));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('menu_user_profile')));
       await tester.pumpAndSettle();
       expect(find.text('Tyson'), findsOneWidget);
       expect(find.text('#1234'), findsOneWidget);
@@ -895,9 +902,9 @@ void main() {
     Future<void> openEditProfile(
         WidgetTester tester, FakeSettingsBackend backend) async {
       await pumpSettings(tester, host(screen(
+        openUserProfile: true,
           backend: backend, store: fakeStore(<String, String>{}))));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('menu_user_profile')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('edit_profile_button')));
       await tester.pumpAndSettle();
@@ -1462,13 +1469,13 @@ void main() {
         clearCaches: () async {},
       );
       await pumpSettings(tester, host(screen(
+        openUserProfile: true,
         backend: backend,
         store: fakeStore(<String, String>{}),
         actions: actions,
         onLogout: () => loggedOut = true,
       )));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('menu_user_profile')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Privacy & Deletion'));
       await tester.pumpAndSettle();

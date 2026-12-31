@@ -442,6 +442,7 @@ void main() {
       // never render on this screen at all.
       await tester.pumpWidget(MaterialApp(
         home: SettingsScreen(
+          openUserProfile: true,
           email: 'founder@tabs.app',
           backend: a,
           settingsStore: SettingsStore.withStorage(
@@ -454,7 +455,6 @@ void main() {
         ),
       ));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('menu_user_profile')));
       await tester.pumpAndSettle();
       expect(find.text('Escitalopram'), findsOneWidget);
       expect(find.text('Desvenlafaxine Succinate ER'), findsNothing);

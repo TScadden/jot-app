@@ -1522,6 +1522,16 @@ class _SettingsScreenState extends State<SettingsScreen>
       Navigator.of(context).pop();
       return;
     }
+    // Dec 31, 2026 — the Settings root no longer carries a User
+    // Profile row, so a Settings pushed straight at that page (from
+    // the side-menu Profile screen) backs OUT to Profile instead of
+    // stranding the user on a menu that never showed it.
+    if (widget.openUserProfile &&
+        _page == _Page.userProfile &&
+        Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+      return;
+    }
     setState(() {
       _page = _page == _Page.progressReports ? _Page.aiKnowledge : _Page.main;
       // Round 64 — entering the AI page fresh always starts with
@@ -1550,7 +1560,8 @@ class _SettingsScreenState extends State<SettingsScreen>
         !(widget.openEventCounters && _page == _Page.eventCounters) &&
         !(widget.openAiKnowledge && _page == _Page.aiKnowledge) &&
         !(widget.openProgressReports && _page == _Page.progressReports) &&
-        !(widget.openMembership && _page == _Page.membership);
+        !(widget.openMembership && _page == _Page.membership) &&
+        !(widget.openUserProfile && _page == _Page.userProfile);
     return PopScope(
       canPop: !interceptBack,
       onPopInvokedWithResult: (didPop, _) {
@@ -2021,13 +2032,11 @@ class _SettingsScreenState extends State<SettingsScreen>
       const SizedBox(height: 16),
       // 2. Grouped menu (native :998-1113)
       _card([
-        _menuRow(
-          Icons.person,
-          'User Profile',
-          _Page.userProfile,
-          key: const ValueKey('menu_user_profile'),
-        ),
-        Divider(color: NotelColors.divider, height: 1),
+        // User Profile row REMOVED (founder, Dec 31, 2026): "we
+        // have it on the side menu". The page itself stays —
+        // Profile (Home side menu) deep-links into it with
+        // openUserProfile, so the _Page.userProfile plumbing
+        // below is unchanged; only this entry point is gone.
         _menuRow(Icons.tune, 'Customize', _Page.customize),
         Divider(color: NotelColors.divider, height: 1),
         // Home polish round 5 (founder, Nov 10, 2026): TWO rows
@@ -3461,6 +3470,12 @@ class _SettingsScreenState extends State<SettingsScreen>
           alignment: Alignment.centerRight,
           child: FloatingActionButton.small(
             key: const ValueKey('add_medication_button'),
+            // Both FABs on this page carried the default
+            // FloatingActionButton hero tag, which threw
+            // "multiple heroes share the same tag" as soon as
+            // the page took part in a route transition (it
+            // does now that Profile pushes straight at it).
+            heroTag: 'add_medication_fab',
             backgroundColor: NotelColors.primary,
             onPressed: _showAddMedicationDialog,
             child: const Icon(Icons.add, color: Colors.white, size: 20),
@@ -3510,6 +3525,12 @@ class _SettingsScreenState extends State<SettingsScreen>
           alignment: Alignment.centerRight,
           child: FloatingActionButton.small(
             key: const ValueKey('add_condition_button'),
+            // Both FABs on this page carried the default
+            // FloatingActionButton hero tag, which threw
+            // "multiple heroes share the same tag" as soon as
+            // the page took part in a route transition (it
+            // does now that Profile pushes straight at it).
+            heroTag: 'add_condition_fab',
             backgroundColor: NotelColors.primary,
             onPressed: _showAddConditionDialog,
             child: const Icon(Icons.add, color: Colors.white, size: 20),
