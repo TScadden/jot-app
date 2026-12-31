@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../../data/badge_store.dart';
 import '../../data/chest_service.dart';
+import '../../data/gem_service.dart';
 import '../../data/medications.dart';
 import '../../data/onboarding_sync_outbox.dart';
 import '../../data/settings_store.dart';
@@ -15,6 +16,7 @@ import '../../data/text_caps.dart';
 import '../../data/xp_service.dart';
 import '../../theme/notel_colors.dart';
 import '../../widgets/user_avatar.dart';
+import '../home/streak_flame.dart' show StreakFreezeDayCircle;
 
 /// The Profile screen (founder, Dec 22, 2026).
 ///
@@ -40,7 +42,10 @@ class ProfileScreen extends StatefulWidget {
     this.chestService,
     this.onboardingSyncOutbox,
     this.streakStore,
+    this.gemService,
     this.onOpenUserProfile,
+    this.onOpenStreak,
+    this.onOpenGems,
   });
 
   final TabsBackend? backend;
@@ -51,6 +56,10 @@ class ProfileScreen extends StatefulWidget {
   /// The settled streak state the two streak tiles read.
   final StreakStore? streakStore;
 
+  /// The gem balance the Gems card reads. The balance is SERVER
+  /// state; this screen only displays what the service holds.
+  final GemService? gemService;
+
   /// The onboarding outbox a landed context push supersedes against.
   /// Injectable so a test can watch the supersession.
   final OnboardingSyncOutbox? onboardingSyncOutbox;
@@ -58,6 +67,13 @@ class ProfileScreen extends StatefulWidget {
   /// Opens Settings → User Profile, which still owns the health
   /// profile, medications and conditions.
   final VoidCallback? onOpenUserProfile;
+
+  /// Opens the Streak screen (the Streak card's tap). Null hides
+  /// the card's chevron and makes it inert.
+  final VoidCallback? onOpenStreak;
+
+  /// Opens the Gem Store (the Gems card's tap).
+  final VoidCallback? onOpenGems;
 
   @override
   State<ProfileScreen> createState() => _ProfileScreenState();
@@ -67,6 +83,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   late final TabsBackend _backend = widget.backend ?? TabsBackend();
   late final SettingsStore _store = widget.settingsStore ?? SettingsStore();
   late final XpService _xp = widget.xpService ?? XpService.instance;
+  late final GemService _gems = widget.gemService ?? GemService.instance;
 
   final _contextController = TextEditingController();
   Timer? _contextDebounce;
@@ -77,6 +94,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
   String? _avatarId;
   int _currentStreak = 0;
   int _bestStreak = 0;
+  int _freezesReady = 0;
+  int _countedDaysTotal = 0;
+
+  /// The last seven Tabs days, oldest first, as the Streak screen
+  /// and the celebration draw them: counted, freeze-covered, or
+  /// open. Empty until the streak state lands.
+  List<_ProfileWeekDay> _week = const [];
   String _medicationsRaw = '[]';
   String _medHintDismissedKey = '';
   String? _saveError;
@@ -104,6 +128,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final hidden = await _store.getUserContextHidden();
     final body = await _backend.fetchSyncPull();
     unawaited(_xp.sync());
+    // The Gems card shows the SERVER balance; a failed pull leaves
+    // the card at its placeholder rather than inventing a number.
+    unawaited(_gems.refreshBalance());
     // The streak loads on its own, after this: a slow or missing
     // streak record must not hold the whole screen at its spinner.
     unawaited(_loadStreak());
@@ -137,10 +164,37 @@ class _ProfileScreenState extends State<ProfileScreen> {
   Future<void> _loadStreak() async {
     final streak = await _streakState();
     if (!mounted || streak == null) return;
+    final now = DateTime.now();
     setState(() {
-      _currentStreak = streakCurrent(streak, DateTime.now());
+      _currentStreak = streakCurrent(streak, now);
       _bestStreak = streakBest(streak);
+      _freezesReady = totalAvailableCover(streak, now);
+      _countedDaysTotal = streak.countedDays.length;
+      _week = _buildWeek(streak, now);
     });
+  }
+
+  /// The seven days ending today, in the app's own day frame
+  /// ([tabsDayAnchor]), so a day that is still "yesterday" before
+  /// the Tabs boundary never shows as missed here while the
+  /// Streak screen still counts it.
+  static List<_ProfileWeekDay> _buildWeek(StreakState s, DateTime now) {
+    const labels = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+    final today = tabsDayAnchor(now);
+    final todayStr = streakDayStr(today);
+    return [
+      for (var i = 6; i >= 0; i--)
+        () {
+          final day = today.subtract(Duration(days: i));
+          final key = streakDayStr(day);
+          return _ProfileWeekDay(
+            label: labels[day.weekday % 7],
+            counted: s.countedDays.contains(key),
+            restored: s.restoredDays.contains(key),
+            isToday: key == todayStr,
+          );
+        }(),
+    ];
   }
 
   /// The settled streak state, loaded if this is the first screen
@@ -172,9 +226,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       // replaced or cleared.
       unawaited(
         (widget.onboardingSyncOutbox ?? OnboardingSyncOutbox.instance)
-            .supersedeStagedProfileFields(const [
-          'userContext',
-        ]),
+            .supersedeStagedProfileFields(const ['userContext']),
       );
     }
     if (!mounted) return;
@@ -208,12 +260,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
         ],
       ),
       body: AnimatedBuilder(
-        animation: Listenable.merge([xp, BadgeService.instance]),
+        animation: Listenable.merge([xp, BadgeService.instance, _gems]),
         builder: (context, _) {
           return ListView(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
             children: [
               _hero(xp.state),
+              const SizedBox(height: 12),
+              _streakAndGems(),
               const SizedBox(height: 12),
               _tiles(),
               const SizedBox(height: 12),
@@ -340,16 +394,242 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
+  // ── Streak + Gems: the two cards (Tyson's option C, Dec 31) ───
+  /// The pair that brings the Streak screen and the Gem Store onto
+  /// Profile. Both are DISPLAY ONLY: the streak comes from the
+  /// settled [StreakState] (never the sync pull — it carries no
+  /// live count), the balance from [GemService]'s server value, and
+  /// neither card promises anything the app cannot hand over.
+  /// Icons are the app's own: the streak flame glyph, the bundled gem art
+  /// ([GemCopy.iconAsset]) and the blue flame freeze marker.
+  Widget _streakAndGems() {
+    // IntrinsicHeight, not stretch: inside a ListView a stretched
+    // Row is handed an infinite height and throws.
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(child: _streakCard()),
+          const SizedBox(width: 8),
+          Expanded(child: _gemsCard()),
+        ],
+      ),
+    );
+  }
+
+  bool get _todayCounted =>
+      _week.isNotEmpty && (_week.last.counted || _week.last.restored);
+
+  Widget _streakCard() {
+    return _tapCard(
+      key: const ValueKey('profile_streak_card'),
+      onTap: widget.onOpenStreak,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _cardHead(
+            // The app's own streak flame glyph, in StreakFlame's
+            // lit colour — drawn STATIC here. The animated
+            // StreakFlame flickers forever, which would spin a
+            // frame ticker on a screen that is mostly text and
+            // hang every pumpAndSettle that opens Profile.
+            icon: Icon(
+              Icons.local_fire_department,
+              size: 24,
+              color: _todayCounted
+                  ? const Color(0xFFFF6A3D)
+                  : NotelColors.textSecondary.withValues(alpha: 0.45),
+            ),
+            showChevron: widget.onOpenStreak != null,
+          ),
+          const SizedBox(height: 10),
+          _cardNumber('$_currentStreak'),
+          _cardLabel('Day streak'),
+          const SizedBox(height: 10),
+          _weekRow(),
+          _cardFooter(
+            _bestStreak == 1 ? 'Best 1 day' : 'Best $_bestStreak days',
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _gemsCard() {
+    final balance = _gems.balance;
+    return _tapCard(
+      key: const ValueKey('profile_gems_card'),
+      onTap: widget.onOpenGems,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _cardHead(
+            icon: Image.asset(
+              GemCopy.iconAsset,
+              width: 24,
+              height: 24,
+              filterQuality: FilterQuality.medium,
+            ),
+            showChevron: widget.onOpenGems != null,
+          ),
+          const SizedBox(height: 10),
+          _cardNumber(
+            balance == null ? '—' : '$balance',
+            key: const ValueKey('profile_gems_balance'),
+          ),
+          _cardLabel('Gems'),
+          const SizedBox(height: 10),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Container(
+              key: const ValueKey('profile_freeze_pill'),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: StreakFreezeDayCircle.fillColor.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.local_fire_department,
+                    size: 13,
+                    color: StreakFreezeDayCircle.fillColor,
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    _freezesReady == 1
+                        ? '1 freeze ready'
+                        : '$_freezesReady freezes ready',
+                    style: const TextStyle(
+                      color: StreakFreezeDayCircle.fillColor,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          _cardFooter('5 gems for each daily summary'),
+        ],
+      ),
+    );
+  }
+
+  /// The last seven days, drawn the way the Streak screen and the
+  /// celebration draw them: a filled circle with an orange check
+  /// for a counted day, the blue flame for a freeze-covered one,
+  /// an open purple ring for today while it is still open.
+  Widget _weekRow() {
+    if (_week.isEmpty) return const SizedBox(height: 20);
+    return Row(
+      key: const ValueKey('profile_streak_week'),
+      children: [
+        for (var i = 0; i < _week.length; i++) ...[
+          if (i > 0) const SizedBox(width: 4),
+          Expanded(child: _weekDay(_week[i])),
+        ],
+      ],
+    );
+  }
+
+  Widget _weekDay(_ProfileWeekDay day) {
+    const size = 18.0;
+    if (day.restored) {
+      return const Center(child: StreakFreezeDayCircle(size: size));
+    }
+    return Center(
+      child: Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: day.counted ? const Color(0xFF2A2A33) : Colors.transparent,
+          border: day.isToday && !day.counted
+              ? Border.all(color: NotelColors.primary, width: 1.3)
+              : null,
+        ),
+        child: day.counted
+            ? const Icon(Icons.check, size: 11, color: Color(0xFFFF6A3D))
+            : null,
+      ),
+    );
+  }
+
+  Widget _cardHead({required Widget icon, required bool showChevron}) {
+    return Row(
+      children: [
+        icon,
+        const Spacer(),
+        if (showChevron)
+          Icon(Icons.chevron_right, size: 18, color: NotelColors.textSecondary),
+      ],
+    );
+  }
+
+  Widget _cardNumber(String value, {Key? key}) => Text(
+    value,
+    key: key,
+    style: TextStyle(
+      color: NotelColors.textPrimary,
+      fontSize: 22,
+      fontWeight: FontWeight.w900,
+      height: 1.1,
+    ),
+  );
+
+  Widget _cardLabel(String label) => Padding(
+    padding: const EdgeInsets.only(top: 4),
+    child: Text(
+      label,
+      style: TextStyle(
+        color: NotelColors.textSecondary,
+        fontSize: 11,
+        fontWeight: FontWeight.w600,
+      ),
+    ),
+  );
+
+  Widget _cardFooter(String text) => Padding(
+    padding: const EdgeInsets.only(top: 10),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(height: 1, color: NotelColors.surfaceHigh),
+        const SizedBox(height: 8),
+        Text(
+          text,
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 10.5),
+        ),
+      ],
+    ),
+  );
+
+  Widget _tapCard({Key? key, VoidCallback? onTap, required Widget child}) {
+    final card = _card(
+      key: key,
+      padding: const EdgeInsets.all(12),
+      child: child,
+    );
+    if (onTap == null) return card;
+    return InkWell(
+      borderRadius: BorderRadius.circular(18),
+      onTap: onTap,
+      child: card,
+    );
+  }
+
   Widget _tiles() {
     final badges = BadgeService.instance.snapshot;
     return Row(
       children: [
-        _tile('$_currentStreak', 'Day streak'),
+        // Day streak lives on the Streak card above; repeating it
+        // here would say the same number twice (Tyson, Dec 31
+        // 2026), so this slot counts the days behind it instead.
+        _tile('$_countedDaysTotal', 'Days logged'),
         const SizedBox(width: 8),
-        _tile(
-          badges.loaded ? '${badges.earnedBadgeCount}' : '—',
-          'Badges',
-        ),
+        _tile(badges.loaded ? '${badges.earnedBadgeCount}' : '—', 'Badges'),
         const SizedBox(width: 8),
         // Not a chest count: chests present themselves the moment
         // they drop, so a number here would almost always read 0
@@ -769,4 +1049,19 @@ class _LevelRing extends CustomPainter {
 
   @override
   bool shouldRepaint(_LevelRing old) => old.progress != progress;
+}
+
+/// One day in the Profile streak card's seven-day row.
+class _ProfileWeekDay {
+  final String label;
+  final bool counted;
+  final bool restored;
+  final bool isToday;
+
+  const _ProfileWeekDay({
+    required this.label,
+    required this.counted,
+    required this.restored,
+    required this.isToday,
+  });
 }
