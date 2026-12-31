@@ -158,7 +158,7 @@ const List<ToolTile> defaultToolTiles = [
   ToolTile('lean_test', leanS1Label, Icons.accessibility, leanS1Subtitle),
 ];
 
-/// Push-Up View (restored to main, Dec 27 2026): the camera rep
+/// Push-Up View (moved into Body Info, Dec 31 2026): the camera rep
 /// counter ships on by default. The compile-time flag stays so a
 /// build can turn it off (`--dart-define=TABS_PUSH_UP_VIEW=false`)
 /// without touching code; widget tests use [ToolsScreen.pushUpEnabledOverride].
@@ -388,9 +388,9 @@ class _ToolsScreenState extends State<ToolsScreen>
   late final ToolOrderStore _store;
   late List<ToolTile> _tiles;
   bool get _pushUpEnabled => widget.pushUpEnabledOverride ?? pushUpViewEnabled;
-  List<ToolTile> get _availableTiles => [
-    ...defaultToolTiles, if (_pushUpEnabled) pushUpToolTile,
-  ];
+  // Push-Up View now lives with workouts in Body Info. Keep its
+  // search shortcut, but never promote a stale saved id into the grid.
+  List<ToolTile> get _availableTiles => [...defaultToolTiles];
 
   ClinicalEventsApi? _ownedClinicalRecords;
 
@@ -767,7 +767,10 @@ class _ToolsScreenState extends State<ToolsScreen>
       'lists' => const ListsScreen(),
       'notes' => const NotesScreen(),
       'project_focus' => const ProjectFocusScreen(),
-      'body_info' => const BodyInfoScreen(),
+      'body_info' => BodyInfoScreen(
+          pushUpEnabled: _pushUpEnabled,
+          pushUpScreenBuilder: widget.pushUpScreenBuilder,
+        ),
       'tips_and_tricks' => TipsTricksScreen(
           billingService: widget.billingService,
           revenueCatService: widget.revenueCatService,
@@ -837,7 +840,11 @@ class _ToolsScreenState extends State<ToolsScreen>
   List<ToolTile> get _searchResults {
     final q = _query.trim().toLowerCase();
     return [
-      for (final t in [..._tiles, if (widget.migraineController != null) _migraineAttackTile])
+      for (final t in [
+        ..._tiles,
+        if (widget.migraineController != null) _migraineAttackTile,
+        if (_pushUpEnabled) pushUpToolTile,
+      ])
         if (t.title.toLowerCase().contains(q) ||
             t.description.toLowerCase().contains(q))
           t,

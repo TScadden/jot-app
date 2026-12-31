@@ -12,6 +12,10 @@ import 'package:tabs_lab/src/data/workout_table.dart';
 import 'package:tabs_lab/src/data/workout_zone_ai.dart';
 import 'package:tabs_lab/src/data/workout_zone_cache.dart';
 import 'package:tabs_lab/src/features/tools/body_workout.dart';
+import 'package:tabs_lab/src/features/tools/push_up_view_screen.dart';
+import 'package:tabs_lab/src/features/tools/push_up_view_strings.dart';
+import 'package:tabs_lab/src/theme/animations.dart';
+import 'package:tabs_lab/src/theme/slide_page_route.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
 
@@ -639,12 +643,21 @@ class BodyInfoScreen extends StatefulWidget {
     required List<String> allowedZones,
   })? zoneResolver;
 
+  /// Push-Up View shares the Tools compile flag and is injected by the
+  /// Tools route so disabled builds still have no entry point.
+  final bool pushUpEnabled;
+  final Widget Function()? pushUpScreenBuilder;
+
   const BodyInfoScreen({
     super.key,
     this.backend,
     this.snapshot,
     this.zoneCache,
     this.zoneResolver,
+    this.pushUpEnabled = const bool.fromEnvironment(
+      'TABS_PUSH_UP_VIEW', defaultValue: true,
+    ),
+    this.pushUpScreenBuilder,
   });
 
   @override
@@ -1854,6 +1867,34 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
                 color: _workoutMsgIsError
                     ? NotelColors.error
                     : NotelColors.success,
+              ),
+            ),
+          ],
+          if (widget.pushUpEnabled) ...[
+            Divider(height: 24, color: NotelColors.legacyDarkHairline),
+            ListTile(
+              key: const ValueKey('body_info_push_up_view'),
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.fitness_center, color: _workoutColor),
+              title: Text(
+                'Push-Up View',
+                style: TextStyle(
+                  fontWeight: FontWeight.w600,
+                  color: NotelColors.textPrimary,
+                ),
+              ),
+              subtitle: Text(
+                PushUpViewStrings.tileDescription,
+                style: TextStyle(color: NotelColors.textSecondary),
+              ),
+              trailing: Icon(Icons.chevron_right,
+                  color: NotelColors.textSecondary),
+              onTap: () => Navigator.of(context).push<void>(
+                SlidePageRoute<void>(
+                  reducedMotion: animationsDisabled(context),
+                  builder: (_) => widget.pushUpScreenBuilder?.call() ??
+                      const PushUpViewScreen(),
+                ),
               ),
             ),
           ],

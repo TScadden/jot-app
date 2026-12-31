@@ -190,7 +190,6 @@ void main() {
       final ids = await _collectAllTileIds(tester);
       expect(ids, {
         ...defaultToolTiles.map((t) => t.id),
-        if (pushUpViewEnabled) pushUpToolTile.id,
       });
       expect(ids.contains('lean_test'), isTrue);
       expect(find.byType(LeanTestScreen), findsNothing,

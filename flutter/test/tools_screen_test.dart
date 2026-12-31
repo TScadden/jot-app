@@ -684,7 +684,26 @@ void main() {
       expect(find.text('Done'), findsOneWidget);
     });
   });
-  testWidgets('Push-Up View ships enabled; explicit off and on work', (tester) async {
+  testWidgets('Push-Up View leaves the main grid and stale saved order',
+      (tester) async {
+    final store = _memoryStore();
+    await store.saveOrder(['push_up_view', 'notes', 'habits']);
+    await _pumpTools(tester, store);
+    expect(_firstToolId(tester), 'notes');
+    for (var i = 0; i < 12; i++) {
+      final tileIds = tester
+          .widgetList<LongPressDraggable<ToolTile>>(
+              find.byType(LongPressDraggable<ToolTile>))
+          .map((tile) => tile.data?.id);
+      expect(tileIds, isNot(contains('push_up_view')));
+      expect(find.text('Push-Up View'), findsNothing);
+      await tester.drag(find.byKey(const ValueKey('tools_scroll')),
+          const Offset(0, -350));
+      await tester.pumpAndSettle();
+    }
+  });
+
+  testWidgets('Push-Up View remains discoverable in search; explicit off and on work', (tester) async {
     expect(pushUpViewEnabled, isTrue);
     await _pumpTools(tester, _memoryStore());
     await tester.enterText(find.byKey(const ValueKey('tools_search')), 'Push-Up');

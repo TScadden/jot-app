@@ -387,6 +387,59 @@ void main() {
       expect(find.text('All Body Zones Normal'), findsNothing);
     });
 
+    testWidgets('Push-Up View is beside the workout controls and opens only on tap',
+        (tester) async {
+      final pull = <String, dynamic>{
+        'profile': {'conditions': '[]'},
+        'entries': const [],
+        'categories': const [],
+      };
+      var opens = 0;
+      await tester.pumpWidget(MaterialApp(home: BodyInfoScreen(
+        backend: backendWithPull(pull),
+        pushUpEnabled: true,
+        pushUpScreenBuilder: () {
+          opens++;
+          return Scaffold(
+            body: Builder(builder: (context) => TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Return from push-up route'),
+            )),
+          );
+        },
+      )));
+      await tester.pumpAndSettle();
+      await scrollTo(tester, find.text('Log a Workout'));
+      final entry = find.byKey(const ValueKey('body_info_push_up_view'));
+      await scrollTo(tester, entry);
+      expect(find.text('Push-Up View'), findsOneWidget);
+      expect(opens, 0);
+      await tester.tap(entry);
+      await tester.pumpAndSettle();
+      expect(find.text('Return from push-up route'), findsOneWidget);
+      expect(opens, 1);
+      await tester.tap(find.text('Return from push-up route'));
+      await tester.pumpAndSettle();
+      expect(entry, findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('disabled Push-Up View stays absent in Body Info',
+        (tester) async {
+      final pull = <String, dynamic>{
+        'profile': {'conditions': '[]'},
+        'entries': const [],
+        'categories': const [],
+      };
+      await tester.pumpWidget(MaterialApp(home: BodyInfoScreen(
+        backend: backendWithPull(pull),
+        pushUpEnabled: false,
+      )));
+      await tester.pumpAndSettle();
+      await scrollTo(tester, find.text('Log a Workout'));
+      expect(find.byKey(const ValueKey('body_info_push_up_view')), findsNothing);
+    });
+
     testWidgets('chip tap logs a Workout entry via the entries upsert', (
       tester,
     ) async {

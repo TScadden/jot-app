@@ -200,7 +200,7 @@ Future<void> driveToCounting(
 }
 
 void main() {
-  test('the restored tile is tester-enabled and founder-named', () {
+  test('the search shortcut is tester-enabled and founder-named', () {
     expect(defaultToolTiles.any((t) => t.id == 'push_up_view'), isFalse);
     expect(pushUpViewEnabled, isTrue);
     final tile = pushUpToolTile;
