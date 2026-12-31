@@ -843,6 +843,13 @@ class MainActivity : FlutterFragmentActivity() {
                         result
                     )
                     "getUpcomingEvents" -> getUpcomingCalendarEvents(result)
+                    "queryEventsInRange" -> queryCalendarEventsInRange(
+                        result,
+                        call.argument<String>("title"),
+                        call.argument<String>("calendarName"),
+                        (call.argument<Number>("startMs") ?: 0L).toLong(),
+                        (call.argument<Number>("endMs") ?: 0L).toLong()
+                    )
                     else -> result.notImplemented()
                 }
             }
@@ -1965,6 +1972,242 @@ class MainActivity : FlutterFragmentActivity() {
                 // Native's outer catch returns the "unavailable"
                 // string; the bridge signals that with an error code
                 // and Dart substitutes native's exact string.
+                runOnUiThread {
+                    try {
+                        result.error(
+                            "CALENDAR_READ_FAILED",
+                            "Could not read calendar events.",
+                            null
+                        )
+                    } catch (_: Exception) {
+                    }
+                }
+                return@Thread
+            }
+            if (permissionDenied) {
+                runOnUiThread {
+                    try {
+                        result.error(
+                            "PERMISSION_DENIED",
+                            "Calendar permission is not granted.",
+                            null
+                        )
+                    } catch (_: Exception) {
+                    }
+                }
+                return@Thread
+            }
+            runOnUiThread {
+                try {
+                    result.success(events)
+                } catch (_: Exception) {
+                }
+            }
+        }.start()
+    }
+
+    /// Appointment backfill (Dec 2026): reads events in an explicit
+    /// time window whose title matches EXACTLY (case-insensitively),
+    /// optionally on one named calendar.
+    ///
+    /// This is a narrow, user-driven read, not the coach's ambient
+    /// context: it runs only from an approved backfill proposal, it
+    /// returns ONLY rows whose title equals the one the user named,
+    /// and it reads the named calendar even when that calendar is the
+    /// family one (which `getUpcomingCalendarEvents` excludes by the
+    /// founder standing rule), because the user asked for that
+    /// calendar by name. With no calendarName the family exclusion
+    /// still applies, so a careless read cannot widen into family
+    /// events.
+    ///
+    /// Failure discipline matches the upcoming read: a SecurityException
+    /// is PERMISSION_DENIED and any other failure is
+    /// CALENDAR_READ_FAILED. Neither ever falls through to an empty
+    /// list, which would read as "no appointments found".
+    private fun queryCalendarEventsInRange(
+        result: MethodChannel.Result,
+        title: String?,
+        calendarName: String?,
+        startMs: Long,
+        endMs: Long
+    ) {
+        val wanted = title?.trim()
+        if (wanted.isNullOrEmpty() || endMs <= startMs) {
+            runOnUiThread {
+                try {
+                    result.error(
+                        "INVALID_ARGS",
+                        "A title and a forward time window are required.",
+                        null
+                    )
+                } catch (_: Exception) {
+                }
+            }
+            return
+        }
+        Thread {
+            val events = mutableListOf<Map<String, Any?>>()
+            var permissionDenied = false
+            try {
+                val named = calendarName?.trim()
+                // When the user named a calendar, restrict to it. When
+                // they did not, keep the family exclusion.
+                val includedCalendarIds = mutableListOf<Long>()
+                val excludedCalendarIds = mutableListOf<Long>()
+                val calendarNames = mutableMapOf<Long, String?>()
+                try {
+                    (contentResolver.query(
+                        CalendarContract.Calendars.CONTENT_URI,
+                        arrayOf(
+                            CalendarContract.Calendars._ID,
+                            CalendarContract.Calendars.ACCOUNT_NAME,
+                            CalendarContract.Calendars.CALENDAR_DISPLAY_NAME
+                        ),
+                        null, null, null
+                    ) ?: throw IllegalStateException(
+                        "Calendar provider returned no Calendars cursor"
+                    )).use { cursor ->
+                        val idCol =
+                            cursor.getColumnIndex(CalendarContract.Calendars._ID)
+                        val accNameCol = cursor.getColumnIndex(
+                            CalendarContract.Calendars.ACCOUNT_NAME
+                        )
+                        val displayNameCol = cursor.getColumnIndex(
+                            CalendarContract.Calendars.CALENDAR_DISPLAY_NAME
+                        )
+                        while (cursor.moveToNext()) {
+                            if (idCol == -1) continue
+                            val id = cursor.getLong(idCol)
+                            val accName =
+                                if (accNameCol != -1) cursor.getString(accNameCol) else null
+                            val displayName = if (displayNameCol != -1) {
+                                cursor.getString(displayNameCol)
+                            } else {
+                                null
+                            }
+                            calendarNames[id] = displayName
+                            if (named != null && named.isNotEmpty()) {
+                                if (displayName != null &&
+                                    displayName.equals(named, ignoreCase = true)
+                                ) {
+                                    includedCalendarIds.add(id)
+                                }
+                            } else if (
+                                accName == "family01139464036508455009@group.calendar.google.com" ||
+                                displayName == "Family"
+                            ) {
+                                excludedCalendarIds.add(id)
+                            }
+                        }
+                    }
+                    if (named != null && named.isNotEmpty() &&
+                        includedCalendarIds.isEmpty()
+                    ) {
+                        runOnUiThread {
+                            try {
+                                result.error(
+                                    "CALENDAR_NOT_FOUND",
+                                    "No calendar is named that.",
+                                    null
+                                )
+                            } catch (_: Exception) {
+                            }
+                        }
+                        return@Thread
+                    }
+
+                    val builder = CalendarContract.Instances.CONTENT_URI.buildUpon()
+                    android.content.ContentUris.appendId(builder, startMs)
+                    android.content.ContentUris.appendId(builder, endMs)
+                    val projection = arrayOf(
+                        CalendarContract.Instances.TITLE,
+                        CalendarContract.Instances.BEGIN,
+                        CalendarContract.Instances.END,
+                        CalendarContract.Instances.ALL_DAY,
+                        CalendarContract.Instances.CALENDAR_ID
+                    )
+                    val ids = if (includedCalendarIds.isNotEmpty()) {
+                        includedCalendarIds
+                    } else {
+                        excludedCalendarIds
+                    }
+                    val selection: String?
+                    val selectionArgs: Array<String>?
+                    if (ids.isEmpty()) {
+                        selection = null
+                        selectionArgs = null
+                    } else {
+                        val placeholders = ids.joinToString(", ") { "?" }
+                        val op = if (includedCalendarIds.isNotEmpty()) "IN" else "NOT IN"
+                        selection =
+                            "${CalendarContract.Instances.CALENDAR_ID} $op ($placeholders)"
+                        selectionArgs = ids.map { it.toString() }.toTypedArray()
+                    }
+                    (contentResolver.query(
+                        builder.build(),
+                        projection,
+                        selection,
+                        selectionArgs,
+                        "${CalendarContract.Instances.BEGIN} ASC"
+                    ) ?: throw IllegalStateException(
+                        "Calendar provider returned no Instances cursor"
+                    )).use { cursor ->
+                        val titleCol =
+                            cursor.getColumnIndex(CalendarContract.Instances.TITLE)
+                        val beginCol =
+                            cursor.getColumnIndex(CalendarContract.Instances.BEGIN)
+                        val endCol =
+                            cursor.getColumnIndex(CalendarContract.Instances.END)
+                        val allDayCol =
+                            cursor.getColumnIndex(CalendarContract.Instances.ALL_DAY)
+                        val calendarCol = cursor.getColumnIndex(
+                            CalendarContract.Instances.CALENDAR_ID
+                        )
+                        if (titleCol != -1 && beginCol != -1) {
+                            while (cursor.moveToNext()) {
+                                val rowTitle = cursor.getString(titleCol)
+                                // Exact title match only: the user named
+                                // the event, and a looser match would pull
+                                // in events they did not ask about.
+                                if (rowTitle == null ||
+                                    !rowTitle.trim().equals(wanted, ignoreCase = true)
+                                ) {
+                                    continue
+                                }
+                                val calendarId =
+                                    if (calendarCol != -1) cursor.getLong(calendarCol) else -1L
+                                events.add(
+                                    mapOf(
+                                        "title" to rowTitle,
+                                        "dtstart" to cursor.getLong(beginCol),
+                                        "dtend" to if (endCol != -1 && !cursor.isNull(endCol)) {
+                                            cursor.getLong(endCol)
+                                        } else {
+                                            null
+                                        },
+                                        "allDay" to (allDayCol != -1 && cursor.getInt(allDayCol) == 1),
+                                        "calendarName" to calendarNames[calendarId]
+                                    )
+                                )
+                            }
+                        }
+                    }
+                } catch (_: SecurityException) {
+                    permissionDenied = true
+                } catch (_: Exception) {
+                    runOnUiThread {
+                        try {
+                            result.error(
+                                "CALENDAR_READ_FAILED",
+                                "Could not read calendar events.",
+                                null
+                            )
+                        } catch (_: Exception) {
+                        }
+                    }
+                    return@Thread
+                }
+            } catch (_: Exception) {
                 runOnUiThread {
                     try {
                         result.error(

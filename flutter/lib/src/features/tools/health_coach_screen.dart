@@ -20,7 +20,10 @@ import 'package:tabs_lab/src/data/billing_service.dart';
 import 'package:tabs_lab/src/data/revenuecat_service.dart';
 import 'package:tabs_lab/src/features/settings/settings_screen.dart';
 import 'package:tabs_lab/src/data/analytics.dart';
+import 'package:tabs_lab/src/data/appointment_backfill.dart';
 import 'package:tabs_lab/src/data/calendar_service.dart';
+import 'package:tabs_lab/src/data/clinical_events_api.dart';
+import 'package:tabs_lab/src/data/health_records_repository.dart';
 import 'package:tabs_lab/src/data/coach_memory_store.dart';
 import 'package:tabs_lab/src/data/knowledge_documents.dart';
 import 'package:tabs_lab/src/data/hc_availability.dart';
@@ -378,6 +381,15 @@ class CoachParsedContent {
   final String? counterDate;
   final CoachProposalStatus counterStatus;
 
+  /// Past-appointment backfill (Dec 2026): the exact calendar event
+  /// title to look for, the calendar to look on, how far back, and
+  /// the provider every match belongs to.
+  final String? backfillTitle;
+  final String? backfillCalendar;
+  final int? backfillMonths;
+  final String? backfillProvider;
+  final CoachProposalStatus backfillStatus;
+
   const CoachParsedContent({
     required this.cleanContent,
     this.noteText,
@@ -406,6 +418,11 @@ class CoachParsedContent {
     this.counterName,
     this.counterDate,
     this.counterStatus = CoachProposalStatus.none,
+    this.backfillTitle,
+    this.backfillCalendar,
+    this.backfillMonths,
+    this.backfillProvider,
+    this.backfillStatus = CoachProposalStatus.none,
   });
 }
 
@@ -638,6 +655,25 @@ CoachParsedContent parseCoachMessageContent(String rawContent) {
     if (counterName.isEmpty) counterName = null;
   }
 
+  String? backfillTitle;
+  String? backfillCalendar;
+  int? backfillMonths;
+  String? backfillProvider;
+  var backfillStatus = CoachProposalStatus.none;
+  String? backfillRaw;
+  (clean, backfillRaw, backfillStatus) =
+      _takeTag(clean, 'APPOINTMENT_BACKFILL');
+  if (backfillRaw != null) {
+    final parts = backfillRaw.split('|');
+    backfillTitle = parts.first.trim();
+    if (backfillTitle.isEmpty) backfillTitle = null;
+    final calendar = parts.length > 1 ? parts[1].trim() : '';
+    backfillCalendar = calendar.isEmpty ? null : calendar;
+    backfillMonths = parts.length > 2 ? int.tryParse(parts[2].trim()) : null;
+    final provider = parts.length > 3 ? parts[3].trim() : '';
+    backfillProvider = provider.isEmpty ? null : provider;
+  }
+
   return CoachParsedContent(
     cleanContent: clean,
     noteText: noteText,
@@ -666,6 +702,11 @@ CoachParsedContent parseCoachMessageContent(String rawContent) {
     counterName: counterName,
     counterDate: counterDate,
     counterStatus: counterStatus,
+    backfillTitle: backfillTitle,
+    backfillCalendar: backfillCalendar,
+    backfillMonths: backfillMonths,
+    backfillProvider: backfillProvider,
+    backfillStatus: backfillStatus,
   );
 }
 
@@ -768,6 +809,11 @@ If the user wants changes, simply generate a new revised [PROPOSE_CALENDAR_EVENT
 
 Format for Deleting Event: [PROPOSE_DELETE_CALENDAR_EVENT:Event Title|YYYY-MM-DD]
 If the user wants to cancel or delete an event, propose it using this tag.
+
+PAST APPOINTMENTS: If the user wants past appointments filled into their health records from their calendar, propose a backfill. Format: [PROPOSE_APPOINTMENT_BACKFILL:Exact Event Title|Calendar Name|MonthsBack|Provider]
+Use the event title EXACTLY as the user gave it — only events with that exact title are read, so a paraphrase finds nothing. Leave the calendar name empty if they did not name one. MonthsBack is a whole number of months to look back (12 for "the last year"); if they did not say, use 12. Leave the provider empty if they did not name a doctor or clinic.
+Example: the user says their appointments are all titled "Tyson's appointment" on their family calendar and are all with Dr. Brad, so propose [PROPOSE_APPOINTMENT_BACKFILL:Tyson's appointment|Family|12|Dr. Brad]
+Only events that have already happened are filled in, and each one is recorded once, so it is safe to propose this again later for newer appointments. Do NOT list or invent the individual appointments yourself — the app reads them from the calendar after the user approves. If the user has not said what the events are titled, ask for the exact title before proposing.
 
 CRITICAL RULES FOR READING & SCHEDULING EVENTS:
 1. When discussing or listing read-only calendar events (like those in the context above), DO NOT ALTER THEIR TITLES OR APPEND APP-SPECIFIC PHRASES. Use their exact names (e.g. if the event is "Physical therapy", call it "Physical therapy", not "Physical therapy for ehlers danlos syndrome").
@@ -1536,6 +1582,17 @@ String? coachTextShortcut(String kind, String text) {
       if (saveApprove.contains(lower)) return 'approve';
       if (saveDeny.contains(lower)) return 'deny';
       return null;
+    case 'backfill':
+      // Mirrors the medication shortcuts (it adds records in bulk).
+      if ({'yes', 'add', 'add them', 'approve', 'save', 'sure', 'ok',
+              'fill them in', 'do it'}
+          .contains(lower)) {
+        return 'approve';
+      }
+      if ({'no', 'cancel', "don't", "don't add"}.contains(lower)) {
+        return 'deny';
+      }
+      return null;
     case 'counter':
       // Mirrors the list shortcuts (it creates a named thing).
       if (saveApprove.contains(lower) ||
@@ -1585,6 +1642,10 @@ String? pendingProposalKind(CoachParsedContent parsed) {
   if (parsed.counterStatus == CoachProposalStatus.pending &&
       parsed.counterName != null) {
     return 'counter';
+  }
+  if (parsed.backfillStatus == CoachProposalStatus.pending &&
+      parsed.backfillTitle != null) {
+    return 'backfill';
   }
   return null;
 }
@@ -2601,6 +2662,13 @@ class CoachChatScreen extends StatefulWidget {
   /// empty set.
   final Future<Set<String>> Function()? counterTombstoneIds;
 
+  /// Resolves the health-records store an approved appointment
+  /// backfill writes to. Null in production, where the chat connects
+  /// one itself at approve time for the signed-in owner. A null
+  /// result means the route is unavailable, and the approval fails
+  /// honestly rather than silently dropping the records.
+  final Future<HealthRecordsRepository?> Function()? healthRecordsBuilder;
+
   /// Native's sign-in-based Google Calendar flag (SettingsStore).
   /// False (the default) keeps Round 48's not-connected treatment
   /// exactly; true enables the connected prompt branch, live
@@ -2637,6 +2705,7 @@ class CoachChatScreen extends StatefulWidget {
     this.urlLauncher,
     this.preferenceStore,
     this.counterTombstoneIds,
+    this.healthRecordsBuilder,
     this.calendarConnected = false,
     this.calendarEmail = '',
     this.sessionId,
@@ -3635,6 +3704,7 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
     'counter': 'COUNTER',
     'calendar': 'CALENDAR_EVENT',
     'calendarDelete': 'DELETE_CALENDAR_EVENT',
+    'backfill': 'APPOINTMENT_BACKFILL',
   };
 
   /// Approves or denies the [kind] proposal on [message], mirroring
@@ -3707,7 +3777,9 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
         // Missing permission runs the disclosure-then-request gate;
         // denial leaves the proposal pending with native's message
         // and performs zero writes.
-        if (kind == 'calendar' || kind == 'calendarDelete') {
+        if (kind == 'calendar' ||
+            kind == 'calendarDelete' ||
+            kind == 'backfill') {
           bool granted;
           try {
             granted = await _runCalendarPermissionGate();
@@ -3733,6 +3805,7 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
           'counter' => await _approveCounter(parsed),
           'calendar' => await _approveCalendarEvent(parsed),
           'calendarDelete' => await _approveCalendarDelete(parsed),
+          'backfill' => await _approveAppointmentBackfill(parsed),
           _ => const CoachApprovalOutcome.failure(),
         };
         if (!outcome.ok) {
@@ -3781,6 +3854,7 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
             'Great! I\'ve logged that entry${parsed.logEntryCategory != null ? ' in ${parsed.logEntryCategory}' : ''}.',
           'counter' =>
             'Done! I\'ve created the event counter "${parsed.counterName}".',
+          'backfill' => _backfillConfirmation,
           'calendar' => coachCalendarAddedConfirmation(
               parsed.calendarTitle!,
               parsed.calendarDate,
@@ -3797,6 +3871,7 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
         };
       } else {
         confirmation = switch (kind) {
+          'backfill' => "Okay, I won't fill those in.",
           'note' => "Okay, I won't save that note.",
           'file' => "Okay, I won't save that file to the database.",
           'list' => "Okay, I won't create that list.",
@@ -4120,6 +4195,133 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
   /// push. Without that, approving a counter while a tombstone is
   /// active would re-push the deleted id server-side and cement
   /// the resurrection the tombstone exists to prevent.
+  /// The confirmation for the last approved backfill, built from
+  /// what actually landed. Never a promise made before the write.
+  String _backfillConfirmation = '';
+
+  /// Approves an APPOINTMENT_BACKFILL proposal: reads the calendar
+  /// window for the exact title the user named, turns every match
+  /// that has already happened into a completed health record, and
+  /// files them.
+  ///
+  /// Honest-failure rules, in the order they bite:
+  /// - No health-records route (undeployed, signed out, unverified
+  ///   owner): fails with a visible reason. Nothing is read.
+  /// - Permission missing or a bridge failure: fails with a reason
+  ///   that says so. It is NEVER reported as "no appointments found",
+  ///   which would tell the user their calendar is empty when the
+  ///   read simply did not happen.
+  /// - Nothing to add (no match, or everything already recorded):
+  ///   succeeds, and the confirmation says plainly that nothing was
+  ///   added, so an approval never implies records that do not exist.
+  /// - A partial write: succeeds for what landed and the
+  ///   confirmation names the shortfall.
+  Future<CoachApprovalOutcome> _approveAppointmentBackfill(
+      CoachParsedContent parsed) async {
+    final title = (parsed.backfillTitle ?? '').trim();
+    if (title.isEmpty) {
+      return const CoachApprovalOutcome.failure(
+          'I need the exact event title before I can fill these in.');
+    }
+    HealthRecordsRepository? repository;
+    var ownsRepository = false;
+    try {
+      final builder = widget.healthRecordsBuilder;
+      if (builder != null) {
+        repository = await builder();
+      } else {
+        final owner = widget.accountEmail;
+        if (owner != null && owner.trim().isNotEmpty) {
+          repository = await ClinicalEventsApi.connect(expectedOwner: owner);
+          ownsRepository = repository != null;
+        }
+      }
+      if (repository == null || !repository.active) {
+        return const CoachApprovalOutcome.failure(
+            'I could not reach your health records just now, so I have '
+            'not added anything. Try again in a moment.');
+      }
+      final backfill = AppointmentBackfill(
+        repository: repository,
+        calendar: _calendar,
+        timezoneName: () async {
+          try {
+            final info = await FlutterTimezone.getLocalTimezone();
+            return info.identifier.isEmpty ? null : info.identifier;
+          } catch (_) {
+            return null;
+          }
+        },
+      );
+      final plan = await backfill.plan(AppointmentBackfillRequest(
+        title: title,
+        calendarName: parsed.backfillCalendar,
+        monthsBack: parsed.backfillMonths ?? 12,
+        providerLabel: parsed.backfillProvider,
+      ));
+      switch (plan.status) {
+        case AppointmentBackfillStatus.permissionMissing:
+          return const CoachApprovalOutcome.failure(
+              'I do not have permission to read your calendar yet, so I '
+              'have not checked it. Grant Calendar permission and ask me '
+              'again.');
+        case AppointmentBackfillStatus.calendarNotFound:
+          return CoachApprovalOutcome.failure(
+              'I could not find a calendar named '
+              '"${parsed.backfillCalendar ?? ''}" on this phone, so I have '
+              'not checked it.');
+        case AppointmentBackfillStatus.unavailable:
+          return const CoachApprovalOutcome.failure(
+              'I could not read your calendar just now, so I have not '
+              'added anything. We can try again.');
+        case AppointmentBackfillStatus.writeFailed:
+          return const CoachApprovalOutcome.failure(
+              'I could not reach your health records just now, so I have '
+              'not added anything. Try again in a moment.');
+        case AppointmentBackfillStatus.invalid:
+          return const CoachApprovalOutcome.failure(
+              'I need the exact event title before I can fill these in.');
+        case AppointmentBackfillStatus.ready:
+          break;
+      }
+      if (!plan.hasWork) {
+        _backfillConfirmation = plan.matched == 0
+            ? 'I checked, and nothing titled "$title" has happened in that '
+                'window, so there was nothing to add.'
+            : 'Those are already in your health records, so I did not add '
+                'anything new.';
+        return const CoachApprovalOutcome.success();
+      }
+      final outcome = await backfill.apply(plan);
+      if (outcome.created == 0) {
+        return const CoachApprovalOutcome.failure(
+            'I could not save those to your health records, so nothing '
+            'was added. Try again in a moment.');
+      }
+      final provider = parsed.backfillProvider;
+      final added = outcome.created == 1
+          ? 'Added 1 past appointment'
+          : 'Added ${outcome.created} past appointments';
+      _backfillConfirmation = [
+        '$added to your health records',
+        if (provider != null) ' under $provider',
+        '.',
+        if (!outcome.complete)
+          ' ${plan.drafts.length - outcome.created} did not save — ask me '
+              'again and I will pick up the rest.',
+        if (plan.skipped > 0 && outcome.complete)
+          ' ${plan.skipped} were already there.',
+      ].join();
+      return const CoachApprovalOutcome.success();
+    } catch (_) {
+      return const CoachApprovalOutcome.failure(
+          'Something went wrong filling those in, so I have stopped. Check '
+          'your health records before asking me again.');
+    } finally {
+      if (ownsRepository) repository?.dispose();
+    }
+  }
+
   Future<CoachApprovalOutcome> _approveCounter(
       CoachParsedContent parsed) async {
     try {
@@ -5501,6 +5703,64 @@ class _ChatBubble extends StatelessWidget {
         case CoachProposalStatus.denied:
           addCard(_ProposalBadge(
               text: '✗ Counter Dismissed',
+              color: NotelColors.textSecondary));
+        case CoachProposalStatus.none:
+          break;
+      }
+    }
+
+    // Past-appointment backfill (Dec 2026). The card states the whole
+    // scope before anything is read: which title, which calendar, how
+    // far back, and whose records they become.
+    if (parsed.backfillTitle != null) {
+      final months = (parsed.backfillMonths ?? 12).clamp(
+        AppointmentBackfill.minMonths,
+        AppointmentBackfill.maxMonths,
+      );
+      switch (parsed.backfillStatus) {
+        case CoachProposalStatus.pending:
+          addCard(_ProposalCard(
+            emoji: '🗓️',
+            title: 'Fill in past appointments',
+            approveLabel: simpleApprovalLabels ? 'Approve' : 'Approve & Add',
+            denyLabel: simpleApprovalLabels ? 'Deny' : 'Dismiss',
+            busy: actionBusy,
+            onApprove: () => onProposal('backfill', true),
+            onDeny: () => onProposal('backfill', false),
+            children: [
+              Text('"${parsed.backfillTitle!}"',
+                  style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.bold,
+                      color: NotelColors.textPrimary)),
+              const SizedBox(height: 4),
+              Text(
+                  [
+                    parsed.backfillCalendar == null
+                        ? 'Every calendar'
+                        : '${parsed.backfillCalendar} calendar',
+                    months == 12
+                        ? 'the last year'
+                        : 'the last $months months',
+                    if (parsed.backfillProvider != null)
+                      'recorded under ${parsed.backfillProvider}',
+                  ].join(' · '),
+                  style: TextStyle(
+                      fontSize: 13, color: NotelColors.textSecondary)),
+              const SizedBox(height: 4),
+              Text(
+                  'Only events with that exact title, and only ones that '
+                  'already happened, are added to your health records.',
+                  style: TextStyle(
+                      fontSize: 12, color: NotelColors.textSecondary)),
+            ],
+          ));
+        case CoachProposalStatus.approved:
+          addCard(_ProposalBadge(
+              text: '✓ Appointments Added', color: NotelColors.success));
+        case CoachProposalStatus.denied:
+          addCard(_ProposalBadge(
+              text: '✗ Backfill Dismissed',
               color: NotelColors.textSecondary));
         case CoachProposalStatus.none:
           break;
