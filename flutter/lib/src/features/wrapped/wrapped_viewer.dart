@@ -270,7 +270,10 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
       // Root overlay, not a page subtree. The 1x1 clipped hosts are
       // noninteractive; they keep the render boundaries alive if the
       // user immediately closes Wrapped while frames are being made.
+      if (payload.cards.isEmpty) throw StateError('empty deck');
       final keys = [for (final _ in payload.cards) GlobalKey()];
+      final closingRows = payload.closingSummaryRows;
+      var exportIndex = 0;
       exportHost = OverlayEntry(
         maintainState: true,
         builder: (_) => Positioned(
@@ -278,20 +281,11 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
           left: 0,
           child: IgnorePointer(
             child: ExcludeSemantics(
-              child: SizedBox(
-                width: 1,
-                height: 1,
-                child: Stack(
-                  children: [
-                    for (var i = 0; i < payload.cards.length; i++)
-                      WrappedShareCardHost(
-                        boundaryKey: keys[i],
-                        card: payload.cards[i],
-                        year: payload.year,
-                        closingRows: payload.closingSummaryRows,
-                      ),
-                  ],
-                ),
+              child: WrappedShareCardHost(
+                boundaryKey: keys[exportIndex],
+                card: payload.cards[exportIndex],
+                year: payload.year,
+                closingRows: closingRows,
               ),
             ),
           ),
@@ -310,6 +304,13 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
       final frames = <File>[];
       for (var i = 0; i < payload.cards.length; i++) {
         if (!await stillCurrent()) return;
+        if (i != exportIndex) {
+          // Only one extra full-resolution render host at a time; a large
+          // deck must not double the viewer's retained artwork memory.
+          exportIndex = i;
+          exportHost.markNeedsBuild();
+          await WidgetsBinding.instance.endOfFrame;
+        }
         final file = await WrappedShareService.renderCardPng(
           keys[i],
           card: payload.cards[i],
