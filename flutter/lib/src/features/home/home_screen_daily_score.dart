@@ -14,6 +14,52 @@ extension _HomeDailyScore on _HomeScreenState {
     _update(() => _ringMetrics = parseHomeRingMetrics(keys));
   }
 
+  /// The Total cal ring's reference: the cached value paints first
+  /// (it is the same user and the same body), then the live profile
+  /// refreshes and re-stores it. A profile that cannot answer —
+  /// offline, or missing age/weight/height — leaves the cached value
+  /// alone, and with no cache the ring gauges against the average
+  /// adult's day.
+  Future<void> _loadEnergyReference() async {
+    final cached = await _settingsStore.getDailyEnergyReference();
+    if (!mounted) return;
+    if (cached != null) _update(() => _energyReference = cached);
+    Map<String, dynamic>? profile;
+    try {
+      profile = await _backend.fetchProfile();
+    } catch (_) {
+      profile = null;
+    }
+    if (!mounted || profile == null) return;
+    final rawAge = profile['age'];
+    final age = rawAge is num
+        ? rawAge.toInt()
+        : int.tryParse('${rawAge ?? ''}'.trim());
+    double? asDouble(dynamic v) =>
+        v is num ? v.toDouble() : double.tryParse('${v ?? ''}'.trim());
+    String nameOf(Map<String, dynamic> row) => '${row['name'] ?? ''}';
+    final sex = resolveBodyFigure(
+      profileGender: profile['gender']?.toString(),
+      conditions: [
+        for (final row in TabsBackend.decodeProfileList(profile['conditions']))
+          nameOf(row),
+      ],
+      medications: [
+        for (final row in TabsBackend.decodeProfileList(profile['medications']))
+          nameOf(row),
+      ],
+    );
+    final personal = personalDailyTotalEnergyKcal(
+      age: age,
+      weightKg: asDouble(profile['weightKg']),
+      heightCm: asDouble(profile['heightCm']),
+      sex: sex,
+    );
+    if (personal == null) return;
+    _update(() => _energyReference = personal);
+    unawaited(_settingsStore.setDailyEnergyReference(personal));
+  }
+
   Future<void> _refreshEnergyBattery({
     Map<String, DailyBiometrics>? historyRows,
     EnergyBatteryStoreStamp? expectedBatteryStamp,

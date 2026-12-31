@@ -191,6 +191,12 @@ class SettingsStore extends ChangeNotifier {
   // defaults (Calories, Sleep, Resting HR) apply when unset.
   static const homeRingMetricsKey = 'settings_home_ring_metrics';
 
+  /// The Home Total cal ring's whole-day burn reference in kcal,
+  /// worked out from the profile (Dec 31 2026). Cached so the ring
+  /// gauges against the user's own day on the first frame and while
+  /// offline, instead of starting on the adult average and jumping.
+  static const dailyEnergyReferenceKey = 'settings_daily_energy_reference';
+
   // Research redesign (Dec 23, 2026): the ids of research library
   // entries the user has opened, comma-separated. Drives the
   // "Read 2 of 3" progress line and the read check on each row.
@@ -245,6 +251,24 @@ class SettingsStore extends ChangeNotifier {
     } catch (_) {
       return null;
     }
+  }
+
+  /// The cached Total cal reference, or null when never stored or
+  /// unreadable — callers fall back to the adult average.
+  Future<double?> getDailyEnergyReference() async {
+    try {
+      final v = await _read(dailyEnergyReferenceKey);
+      if (v == null || v.isEmpty) return null;
+      return double.tryParse(v);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> setDailyEnergyReference(double kcal) async {
+    try {
+      await _write(dailyEnergyReferenceKey, kcal.toString());
+    } catch (_) {}
   }
 
   Future<void> setHomeRingMetricKeys(List<String> keys) async {

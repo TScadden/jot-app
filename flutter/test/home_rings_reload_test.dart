@@ -241,7 +241,7 @@ void main() {
     },
   );
 
-  testWidgets('exact Total Cal is a plain accessible total on narrow Home',
+  testWidgets('exact Total Cal gauges against a typical day on narrow Home',
       (tester) async {
     tester.view.physicalSize = const Size(320, 720);
     tester.view.devicePixelRatio = 1;
@@ -280,20 +280,25 @@ void main() {
         findsOneWidget,
       );
 
-      total.complete(2559);
+      total.complete(1125);
       await tester.pumpAndSettle();
       expect(find.text('TOTAL CAL'), findsOneWidget);
-      expect(find.text('2,559'), findsOneWidget);
-      expect(paint, findsNothing);
+      expect(find.text('1,125'), findsOneWidget);
+      // The outline gives way to a gauge filled against a typical
+      // adult's whole-day burn — half of 2,250 is half a ring.
+      final ring = find.byKey(const ValueKey('home_total_calorie_ring'));
+      expect(outline, findsNothing);
+      expect(ring, findsOneWidget);
+      expect(paint, findsOneWidget);
       expect(
         find.bySemanticsLabel(
-          'Total Calories Burned, 2,559 kilocalories today. Tap to change',
+          'Total Calories Burned, 1,125 kilocalories today. Tap to change',
         ),
         findsOneWidget,
       );
       expect(tester.takeException(), isNull);
 
-      await tester.tap(outline);
+      await tester.tap(ring);
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(
         ValueKey('home_ring_option_${SnapshotMetric.sleepHours.stableKey}'),
@@ -303,6 +308,35 @@ void main() {
     } finally {
       semantics.dispose();
     }
+  });
+
+  testWidgets('the Total cal ring gauges against the personal reference',
+      (tester) async {
+    // 1,500 of a 3,000 kcal personal day is half a ring, where the
+    // adult average (2,250) would have made it two thirds.
+    await tester.pumpWidget(MaterialApp(
+      theme: notelDarkTheme(),
+      home: Scaffold(
+        body: HomeVitalsRings(
+          metrics: const [
+            SnapshotMetric.calories,
+            SnapshotMetric.sleepHours,
+            SnapshotMetric.logs,
+          ],
+          vitals: null,
+          totalEnergyReference: 3000,
+          readTodayHealth: (_, _) async => 1500,
+          onMetricChanged: (_, _) {},
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    final ring = find.byKey(const ValueKey('home_total_calorie_ring'));
+    expect(ring, findsOneWidget);
+    final painter =
+        (tester.widget<CustomPaint>(ring)).painter as dynamic;
+    expect(painter.fraction, closeTo(0.5, 0.0001));
   });
 
   testWidgets('disposing Home cancels exact health deadlines', (tester) async {

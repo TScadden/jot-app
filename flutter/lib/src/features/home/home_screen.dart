@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatf
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:tabs_lab/src/data/billing_service.dart';
+import 'package:tabs_lab/src/data/body_figure_store.dart';
+import 'package:tabs_lab/src/data/daily_energy_reference.dart';
 import 'package:tabs_lab/src/data/revenuecat_service.dart';
 import 'package:tabs_lab/src/data/correlation_engine.dart'
     show energyDayLabel;
@@ -441,6 +443,12 @@ class _HomeScreenState extends State<HomeScreen>
   /// [SettingsStore.homeRingMetricsKey].
   List<SnapshotMetric> _ringMetrics = kDefaultHomeRingMetrics;
 
+  /// The Total cal ring's whole-day burn reference, from the user's
+  /// own age, weight, height and sex. Null until the cache or the
+  /// profile resolves — the ring then gauges against the average
+  /// adult's day.
+  double? _energyReference;
+
   void _onRingMetricChanged(int index, SnapshotMetric metric) {
     final next = List<SnapshotMetric>.of(_ringMetrics);
     next[index] = metric;
@@ -721,6 +729,7 @@ class _HomeScreenState extends State<HomeScreen>
     unawaited(_refreshCosmeticsOnOpen());
     _loadHealthData();
     unawaited(_loadRingMetrics());
+    unawaited(_loadEnergyReference());
     _loadCheckInState();
     _loadCounters();
     _loadDailyScore();
@@ -872,6 +881,7 @@ class _HomeScreenState extends State<HomeScreen>
     unawaited(_refreshCosmeticsOnOpen());
     _loadHealthData();
     unawaited(_loadRingMetrics());
+    unawaited(_loadEnergyReference());
     _loadCheckInState();
     _outbox.addListener(_onCheckInOutboxChanged);
     _loadCounters();

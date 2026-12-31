@@ -246,6 +246,7 @@ extension _HomeLayout on _HomeScreenState {
                   : null,
               metrics: _ringMetrics,
               vitals: _vitals,
+              totalEnergyReference: _energyReference,
               localHealthRevision: _localHealthRevision,
               onMetricChanged: _onRingMetricChanged,
               loadData: (metric) => _healthRepo.loadSnapshot(metric),

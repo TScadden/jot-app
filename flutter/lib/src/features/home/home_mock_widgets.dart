@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_repository.dart';
+import 'package:tabs_lab/src/data/daily_energy_reference.dart';
 import 'package:tabs_lab/src/data/home_data_cache.dart';
 import 'package:tabs_lab/src/data/weekly_snapshot.dart';
 import 'package:tabs_lab/src/features/home/energy_battery_stack.dart';
@@ -140,6 +141,8 @@ Color homeRingColor(SnapshotMetric m) => switch (m) {
 
 /// Visual reference that sets how full a ring is drawn. These are not
 /// goals and are never shown as text — the ring is a gauge only.
+/// Calories here is ACTIVE calories; the total-energy ring uses
+/// [kTypicalDailyTotalEnergyKcal] instead.
 double homeRingReference(SnapshotMetric m) => switch (m) {
       SnapshotMetric.calories => 1800,
       SnapshotMetric.sleepHours => 8, // hours
@@ -209,6 +212,13 @@ class HomeVitalsRings extends StatefulWidget {
       saveRing;
   final void Function(int index, SnapshotMetric metric) onMetricChanged;
 
+  /// The whole-day burn the Total cal ring fills toward: the user's
+  /// own, worked out from their profile, when Home has it. Null
+  /// until it resolves (and for a profile that cannot say), and the
+  /// ring then gauges against [kTypicalDailyTotalEnergyKcal], the
+  /// average adult's day.
+  final double? totalEnergyReference;
+
   const HomeVitalsRings({
     super.key,
     required this.metrics,
@@ -221,6 +231,7 @@ class HomeVitalsRings extends StatefulWidget {
     this.peekTodaySpikes,
     this.cachedRing,
     this.saveRing,
+    this.totalEnergyReference,
     this.localHealthRevision = 0,
   });
 
@@ -533,6 +544,7 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings>
                 totalEnergy: widget.metrics[i] == SnapshotMetric.calories &&
                     _usesExactHealth(widget.metrics[i]),
                 value: _valueFor(widget.metrics[i]),
+                totalEnergyReference: widget.totalEnergyReference,
                 onTap: () => unawaited(_pick(i)),
               ),
             ),
@@ -547,6 +559,7 @@ class _Ring extends StatelessWidget {
   final String metricName;
   final bool totalEnergy;
   final HomeRingValue value;
+  final double? totalEnergyReference;
   final VoidCallback onTap;
 
   const _Ring({
@@ -555,6 +568,7 @@ class _Ring extends StatelessWidget {
     required this.metricName,
     required this.totalEnergy,
     required this.value,
+    required this.totalEnergyReference,
     required this.onTap,
   });
 
@@ -602,36 +616,49 @@ class _Ring extends StatelessWidget {
                       ),
                     ),
                   );
+                  // With no total to show, the ring stays a bare
+                  // outline rather than an empty gauge.
+                  if (totalEnergy && x == null) {
+                    return SizedBox(
+                      width: size,
+                      height: size,
+                      child: DecoratedBox(
+                        key: const ValueKey('home_total_calorie_outline'),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            width: 1.5,
+                            color: NotelColors.textSecondary
+                                .withValues(alpha: 0.25),
+                          ),
+                        ),
+                        child: reading,
+                      ),
+                    );
+                  }
+                  // Health Connect supplies the total but not the user's
+                  // Google Health goal, so the total-energy ring gauges
+                  // against a typical adult's whole-day burn.
+                  final reference = totalEnergy
+                      ? (totalEnergyReference ??
+                          kTypicalDailyTotalEnergyKcal)
+                      : homeRingReference(metric);
                   return SizedBox(
                     width: size,
                     height: size,
-                    // Health Connect supplies the total but not the user's
-                    // Google Health goal. This outline isn't a progress track.
-                    child: totalEnergy
-                        ? DecoratedBox(
-                            key: const ValueKey('home_total_calorie_outline'),
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                width: 1.5,
-                                color: NotelColors.textSecondary.withValues(
-                                  alpha: x == null ? 0.25 : 0.45,
-                                ),
-                              ),
-                            ),
-                            child: reading,
-                          )
-                        : CustomPaint(
-                            painter: _RingPainter(
-                              fraction: x == null
-                                  ? 0.0
-                                  : (x / homeRingReference(metric))
-                                      .clamp(0.0, 1.0),
-                              color: homeRingColor(metric),
-                              stroke: size * 0.085,
-                            ),
-                            child: reading,
-                          ),
+                    child: CustomPaint(
+                      key: totalEnergy
+                          ? const ValueKey('home_total_calorie_ring')
+                          : null,
+                      painter: _RingPainter(
+                        fraction: x == null
+                          ? 0.0
+                          : (x / reference).clamp(0.0, 1.0),
+                        color: homeRingColor(metric),
+                        stroke: size * 0.085,
+                      ),
+                      child: reading,
+                    ),
                   );
                 },
               ),
