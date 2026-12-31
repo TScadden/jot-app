@@ -1,5 +1,5 @@
-Your Energy Battery counts today's heart readings again. It was waiting on a coverage mark that can sit hours behind readings already saved, so it showed 0% spent and no zone minutes on a day Home was counting spikes. It now reads every reading saved for today, and Pace no longer says "Behind" when you have spent less than your budget.
+Your Energy Battery counts today's heart readings again, instead of waiting on a coverage mark that lags hours behind, and Pace no longer says "Behind" when you've spent less than your budget.
 
-The streak celebration waits for you. Swiping it away is gone; the button is the way out, so a streak day can't be dismissed by accident.
+The streak celebration can't be swiped away by accident any more. The button is the way out.
 
-When Android stops the app, Tabs now records why. A kill for memory, a crash and a freeze used to look identical from the outside, which made them slow to fix. Codes and counters only, never anything you logged.
+When Android stops the app, Tabs now records why, so a stop for memory, a crash and a freeze stop looking alike. Codes only, never anything you logged.
