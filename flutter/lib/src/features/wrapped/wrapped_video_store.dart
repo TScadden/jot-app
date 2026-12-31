@@ -63,6 +63,10 @@ class WrappedVideoStore {
 
   int _clearGeneration = 0;
 
+  /// A generation job captures this before its first await. A logout or
+  /// account deletion invalidates the lease even before the save starts.
+  int get exportGeneration => _clearGeneration;
+
   WrappedVideoStore({
     Future<Directory> Function()? directoryProvider,
     http.Client Function()? httpClientFactory,
@@ -129,9 +133,11 @@ class WrappedVideoStore {
     required int year,
     required List<int> bytes,
     String? owner,
+    int? expectedClearGeneration,
   }) async {
     if (bytes.isEmpty) return null;
-    final generation = _clearGeneration;
+    final generation = expectedClearGeneration ?? _clearGeneration;
+    if (_clearGeneration != generation) return null;
     File? tempFile;
     try {
       final target = await _targetFile(year: year, owner: owner);
@@ -167,15 +173,21 @@ class WrappedVideoStore {
     required int year,
     required File source,
     String? owner,
+    int? expectedClearGeneration,
   }) async {
+    final generation = expectedClearGeneration ?? _clearGeneration;
+    if (_clearGeneration != generation) return null;
     try {
       if (!await source.exists()) return null;
       final target = await _targetFile(year: year, owner: owner);
+      if (_clearGeneration != generation) return null;
       if (source.path == target.path) {
-        return (await source.length() > 0) ? source : null;
+        final length = await source.length();
+        return _clearGeneration == generation && length > 0 ? source : null;
       }
       final bytes = await source.readAsBytes();
-      return await saveBytes(year: year, bytes: bytes, owner: owner);
+      return await saveBytes(year: year, bytes: bytes, owner: owner,
+          expectedClearGeneration: generation);
     } catch (_) {
       return null;
     }
