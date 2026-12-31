@@ -1027,10 +1027,16 @@ void main() {
       samplesByDate: {today: samples}, cachedHeartDays: {today},
       unavailableHeartDays: {today}, baselineDays: 18, todayCacheLag: lag,
     );
+    // Dec 30, 2026: an older prefix is not current, but it is real.
+    // Battery counts the minutes it evidences rather than throwing
+    // the morning away for not being this minute.
     final incomplete = await build(const Duration(hours: 3));
     await incomplete.captureInBackground();
-    expect(battery.peekDay(today), isNull,
-        reason: 'An older contiguous prefix cannot masquerade as current.');
+    final morning = battery.peekDay(today);
+    expect(morning, isNotNull,
+        reason: 'an older contiguous prefix still evidences its own minutes');
+    expect(morning!.zoneMinutesRest + morning.zoneMinutesSteady +
+        morning.zoneMinutesHigh + morning.zoneMinutesPeak, greaterThan(0));
     final recovered = await build(const Duration(minutes: 1));
     await recovered.captureInBackground();
     final summary = battery.peekDay(today);
@@ -1176,7 +1182,13 @@ void main() {
         summary.zoneMinutesHigh + summary.zoneMinutesPeak, greaterThan(0));
   });
 
-  test('coverage from hours ago is still refused', () async {
+  /// Dec 30, 2026 — this used to assert the opposite. At 6:16 PM the
+  /// founder's Battery read 0m in every zone while Home counted 34 HR
+  /// spikes for the same day, because a partial spike pass stores the
+  /// day's readings without advancing the coverage watermark, and the
+  /// recovery refused everything behind a 45-minute lag. Counting the
+  /// time we can account for beats counting none of it.
+  test('coverage from hours ago is counted, not refused', () async {
     final clock = DateTime.now();
     final now = DateTime(clock.year, clock.month, clock.day, 12);
     final today = historyDateStr(now);
@@ -1200,8 +1212,11 @@ void main() {
       todayCacheLag: const Duration(hours: 3),
     );
     await sync.captureInBackground();
-    expect(battery.peekDay(today), isNull,
-        reason: 'the zones are a picture of today, not of this morning');
+    final summary = battery.peekDay(today);
+    expect(summary, isNotNull,
+        reason: 'this morning is part of today, and it really happened');
+    expect(summary!.zoneMinutesRest + summary.zoneMinutesSteady +
+        summary.zoneMinutesHigh + summary.zoneMinutesPeak, greaterThan(0));
   });
 
   test(
