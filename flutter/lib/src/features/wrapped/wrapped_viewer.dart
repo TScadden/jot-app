@@ -121,7 +121,7 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
     _exportBackend = widget._backendOrDefault;
     _presentedGeneration = widget.videoUploader != null
         ? Future<int?>.value(null)
-        : _exportBackend.captureMembershipSessionGeneration();
+        : _exportBackend.captureWrappedExportSession(_payload.userId);
     _activeExports.addListener(_exportStateChanged);
     unawaited(_loadLocalVideo());
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -245,7 +245,12 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
 
     void notify(String message) {
       if (messenger != null && messenger.mounted) {
-        messenger.showSnackBar(SnackBar(content: Text(message)));
+        try {
+          messenger.showSnackBar(SnackBar(content: Text(message)));
+        } catch (_) {
+          // A root navigation transition can temporarily have no Scaffold.
+          // The saved video remains available in Wrapped.
+        }
       }
     }
 
@@ -291,7 +296,11 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
       );
       overlay.insert(exportHost);
       generation = await generationFuture;
-      if (!await stillCurrent()) return;
+      if (!await stillCurrent()) {
+        if (mounted) setState(() => _videoError =
+            'Your session changed. Open Wrapped again.');
+        return;
+      }
       workDir = await WrappedShareService.createVideoWorkDirectory();
       await WidgetsBinding.instance.endOfFrame;
       final frames = <File>[];
