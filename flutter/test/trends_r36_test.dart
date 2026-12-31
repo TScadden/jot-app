@@ -186,7 +186,11 @@ void main() {
       // Real rendered dates — never the epoch-zero "Dec 31, 1969".
       expect(find.textContaining('AM,'), findsWidgets);
       expect(find.textContaining('1969'), findsNothing);
-      expect(find.textContaining('Dec 31'), findsNothing);
+      // The epoch date itself, not the bare day: a bare 'Dec 31'
+      // guard fails every Dec 31, when the entries this test
+      // builds really are stamped Dec 31 (hit Dec 31, 2026).
+      expect(find.textContaining('Dec 31, 1969'), findsNothing);
+      expect(find.textContaining('Jan 1, 1970'), findsNothing);
       // Newest first (native selectHour sorts by timestamp desc):
       // the 9:30 entry renders above the 9:00 entry.
       final noteDy = tester.getTopLeft(find.text('morning note')).dy;
