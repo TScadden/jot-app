@@ -16,6 +16,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:tabs_lab/src/features/tools/coach_mascot.dart';
 import 'package:tabs_lab/src/features/tools/coach_chat_design.dart';
 import 'package:tabs_lab/src/features/tools/bandit_premium_gate.dart';
+import 'package:tabs_lab/src/features/tools/bandit_voice_screen.dart';
 import 'package:tabs_lab/src/data/billing_service.dart';
 import 'package:tabs_lab/src/data/revenuecat_service.dart';
 import 'package:tabs_lab/src/features/settings/settings_screen.dart';
@@ -3401,6 +3402,21 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
     await _runSend(turn, retry: true);
   }
 
+  Future<void> _openBanditVoice() async {
+    if (_sending || _actionBusy || _loadingChatMetadata) return;
+    final session = await _captureActionSession();
+    if (session == null || !mounted) return;
+    FocusScope.of(context).unfocus();
+    final draft = await Navigator.of(context).push<String>(MaterialPageRoute(
+      builder: (_) => BanditVoiceScreen(backend: _backend),
+    ));
+    if (!mounted || draft == null || draft.trim().isEmpty ||
+        !await _matchesPreferenceSession(session)) {
+      return;
+    }
+    if (mounted) setState(() => _input.text = draft);
+  }
+
   Future<void> _send() async {
     final text = _input.text.trim();
     if (text.isEmpty || _sending || _actionBusy || _loadingChatMetadata ||
@@ -3665,7 +3681,9 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
           : switch (detailed?.statusCode) {
               401 => 'Your session expired. Sign back in to use Bandit.',
               403 => 'Bandit is not available for this account, or AI permission is off.',
-              429 => 'Bandit is busy. Wait a moment and try again.',
+              429 => detailed?.body?['code'] == 'BANDIT_BUDGET_EXHAUSTED'
+                  ? banditVoiceBudgetMessage
+                  : 'Bandit is busy. Wait a moment and try again.',
               504 => 'Bandit took too long to reply. Try again.',
               503 => 'Bandit is temporarily unavailable. Try again in a moment.',
               _ => detailed?.transportFailure == AiTransportFailure.timeout
@@ -4784,6 +4802,14 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
               FocusScope.of(context).unfocus();
               _showCoachSupport(context, onLaunch: _launchCrisisResource);
             }),
+          if (_pilot && BanditVoiceScreen.isSupported)
+            IconButton(
+              key: const ValueKey('bandit_voice_call'),
+              tooltip: 'Call Bandit',
+              onPressed: _sending || _actionBusy || _loadingChatMetadata
+                  ? null : _openBanditVoice,
+              icon: Icon(Icons.call, color: NotelColors.primary),
+            ),
           if (widget.onHistory != null)
             IconButton(
               tooltip: 'Chat history',
