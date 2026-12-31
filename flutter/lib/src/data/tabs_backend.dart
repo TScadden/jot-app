@@ -2287,7 +2287,8 @@ class TabsBackend {
     serverError ??= response.body.isEmpty ? null : response.body;
     return (
       statusCode: response.statusCode,
-      body: null,
+      body: path == '/api/ai/coach' && decoded?['code'] == 'BANDIT_BUDGET_EXHAUSTED'
+          ? const {'code': 'BANDIT_BUDGET_EXHAUSTED'} : null,
       serverError: serverError,
       transportFailure: null,
     );
@@ -4317,6 +4318,31 @@ class TabsBackend {
       if (d is Map<String, dynamic>) decoded = d;
     } catch (_) {}
     return (status: response.statusCode, body: decoded);
+  }
+
+  /// Fixed Bandit voice ticket endpoints; never put any token in a URL.
+  Uri get banditVoiceEndpoint {
+    final uri = Uri.parse('$_baseUrl/api/bandit-voice/stream');
+    if (uri.scheme != 'https') throw StateError('Voice requires HTTPS');
+    return uri.replace(scheme: 'wss');
+  }
+
+  Future<({int status, Map<String, dynamic>? body})?> banditVoiceRequest({
+    required bool start, required int generation,
+  }) async {
+    final uri = Uri.parse('$_baseUrl/api/bandit-voice/${start ? 'session' : 'availability'}');
+    final response = await _sendAuthed((token) => start
+      ? _client.post(uri, headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json'},
+        body: jsonEncode({'consentVersion': 'bandit-voice-meta-v1'}))
+      : _client.get(uri, headers: {'Authorization': 'Bearer $token'}),
+      expectedGeneration: generation);
+    if (response == null) return null;
+    Map<String, dynamic>? body;
+    try {
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map<String, dynamic>) body = decoded;
+    } catch (_) {}
+    return (status: response.statusCode, body: body);
   }
 
   /// Clinical records transport: fixed own-account route family only.

@@ -47,6 +47,7 @@ import io.flutter.plugin.common.MethodChannel
 /// - Stuck-request guard: an in-flight request older than the timeout is
 ///   superseded, never stacked; Dart can also explicitly cancel.
 class MainActivity : FlutterFragmentActivity() {
+    private var banditVoiceAudio: BanditVoiceAudio? = null
 
     companion object {
         const val VOICE_CHANNEL = "com.notel.notel.playground.flutter/voice"
@@ -726,7 +727,14 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    override fun onStop() {
+        banditVoiceAudio?.stopForBackground()
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        banditVoiceAudio?.stop()
+        banditVoiceAudio = null
         // Dec 2026 speak screen: never leave the microphone open behind a
         // dead Activity.
         endVoiceSession(emitDone = false)
@@ -747,6 +755,9 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        banditVoiceAudio = BanditVoiceAudio(this).also {
+            it.install(flutterEngine.dartExecutor.binaryMessenger)
+        }
         // The wear channel (com.notel.notel.playground.flutter/wear)
         // is NOT wired here: it is registered by WearBridgePlugin, a
         // local FlutterPlugin (plugins/wear_bridge), so the generated
