@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -80,6 +81,41 @@ void main() {
       base64Encode(pngBytes(0)),
       base64Encode(pngBytes(1)),
     ]);
+  });
+
+
+  test('video stitching can exceed the ordinary request timeout', () async {
+    final session = FakeSessionStore()
+      ..token = 'tok'
+      ..email = 'a@x.com';
+    final capturedTimeouts = <Duration>[];
+    final api = TabsBackend(
+      sessionStore: session,
+      client: MockClient((request) async {
+        // Model a response arriving after a normal request would time out.
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        return http.Response(
+          jsonEncode({'downloadUrl': 'https://x.invalid/v.mp4'}),
+          201,
+        );
+      }),
+    );
+    final url = await runZoned(
+      () => api.postWrappedVideo(2026, frames),
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, duration, callback) {
+          capturedTimeouts.add(duration);
+          // Accelerate only the ordinary 20-second network timeout.
+          final delay = duration == TabsBackend.requestTimeout
+              ? Duration.zero
+              : duration;
+          return parent.createTimer(zone, delay, callback);
+        },
+      ),
+    );
+    expect(url, 'https://x.invalid/v.mp4');
+    expect(capturedTimeouts, contains(const Duration(seconds: 150)));
+    expect(capturedTimeouts, isNot(contains(TabsBackend.requestTimeout)));
   });
 
   test('any 2xx succeeds (200 included), non-2xx fails closed',
