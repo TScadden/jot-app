@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'package:tabs_lab/src/features/onboarding/onboarding_header.dart';
+import 'package:tabs_lab/src/features/onboarding/bandit_onboarding_style.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 /// Round 32 — port of native `ConsentScreen.kt` (route `consent`),
@@ -62,7 +63,7 @@ class OnboardingConsentScreen extends StatelessWidget {
     await showDialog<void>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        backgroundColor: NotelColors.surface,
+        backgroundColor: BanditOnboardingStyle.surface(context),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(20),
         ),
@@ -115,7 +116,7 @@ class OnboardingConsentScreen extends StatelessWidget {
     await showDialog<void>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        backgroundColor: NotelColors.surface,
+        backgroundColor: BanditOnboardingStyle.surface(context),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(20),
         ),
@@ -166,7 +167,7 @@ class OnboardingConsentScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return BanditOnboardingScaffold(
       backgroundColor: NotelColors.palette.background,
       body: SafeArea(
         child: Padding(
@@ -189,9 +190,9 @@ class OnboardingConsentScreen extends StatelessWidget {
                   child: Container(
                     width: double.infinity,
                     decoration: BoxDecoration(
-                      color: NotelColors.surface,
+                      color: BanditOnboardingStyle.surface(context),
                       borderRadius: BorderRadius.circular(28),
-                      border: Border.all(color: NotelColors.cardBorder),
+                      border: Border.all(color: BanditOnboardingStyle.border(context)),
                       boxShadow: const [
                         BoxShadow(
                           color: Color(0x33000000),
@@ -320,11 +321,9 @@ class OnboardingConsentScreen extends StatelessWidget {
                         child: FilledButton(
                           onPressed: () => _showDeclineDialog(context),
                           style: FilledButton.styleFrom(
-                            backgroundColor: NotelColors.surfaceHigh,
+                            backgroundColor: BanditOnboardingStyle.surfaceHigh(context),
                             foregroundColor: NotelColors.textPrimary,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(24),
-                            ),
+                            shape: BanditOnboardingStyle.buttonShape(context, 24),
                           ),
                           child: const Text(
                             'Decline',
@@ -345,9 +344,7 @@ class OnboardingConsentScreen extends StatelessWidget {
                           style: FilledButton.styleFrom(
                             backgroundColor: NotelColors.primary,
                             foregroundColor: Colors.white,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(24),
-                            ),
+                            shape: BanditOnboardingStyle.buttonShape(context, 24),
                           ),
                           child: const Text(
                             'I consent',

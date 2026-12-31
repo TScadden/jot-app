@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'package:tabs_lab/src/features/onboarding/onboarding_header.dart';
+import 'package:tabs_lab/src/features/onboarding/bandit_onboarding_style.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 /// Round 32 — port of native `ConsultationIntroScreen.kt` (route
@@ -21,7 +22,7 @@ class ConsultationIntroScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return BanditOnboardingScaffold(
       backgroundColor: NotelColors.palette.background,
       body: SafeArea(
         // SCORECARD-5 #1: the fixed content (300dp orb stage + copy +

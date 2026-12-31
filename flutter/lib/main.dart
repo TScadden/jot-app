@@ -79,6 +79,7 @@ import 'package:tabs_lab/src/data/device_diagnostics_upload.dart';
 import 'package:tabs_lab/src/data/widget_sync.dart';
 import 'package:tabs_lab/src/features/auth/email_verification_screen.dart';
 import 'package:tabs_lab/src/features/auth/login_screen.dart';
+import 'package:tabs_lab/src/features/onboarding/bandit_onboarding_style.dart';
 import 'package:tabs_lab/src/features/settings/report_generation_presenter.dart';
 import 'package:tabs_lab/src/features/home/chest_drop_presenter.dart';
 import 'package:tabs_lab/src/features/home/intake_logging.dart'
@@ -776,6 +777,9 @@ class AppFlow extends StatefulWidget {
 
   final bool universalOnboarding;
 
+  /// Release-controlled visual entry; does not change onboarding policy.
+  final bool banditWelcome;
+
   /// Injectable for tests; defaults to flutter_secure_storage.
   final SessionStore? sessionStore;
 
@@ -819,6 +823,10 @@ class AppFlow extends StatefulWidget {
       this.authApi,
       this.universalOnboarding =
           const bool.fromEnvironment('TABS_UNIVERSAL_ONBOARDING'),
+      this.banditWelcome = const bool.fromEnvironment(
+        'TABS_BANDIT_WELCOME',
+        defaultValue: bool.fromEnvironment('dart.vm.product'),
+      ),
       this.sessionStore,
       this.bootstrapSession,
       this.weatherApi,
@@ -3440,7 +3448,10 @@ class _AppFlowState extends State<AppFlow>
   @override
   Widget build(BuildContext context) {
     final screenHeight = MediaQuery.sizeOf(context).height;
-    return Stack(
+    final useBanditWelcome = widget.banditWelcome &&
+        defaultTargetPlatform == TargetPlatform.android;
+    final preHomeTheme = useBanditWelcome && _stage != _FlowStage.home;
+    final stack = Stack(
       children: [
         if (_stage == _FlowStage.welcome &&
             (_restoringStoredSession || _storedSessionReadFailed))
@@ -3473,7 +3484,8 @@ class _AppFlowState extends State<AppFlow>
               ),
             ),
           )
-        else if (_stage == _FlowStage.welcome && !widget.universalOnboarding)
+        else if (_stage == _FlowStage.welcome &&
+            !widget.universalOnboarding && !useBanditWelcome)
           WelcomeScreen(
             // "Get started" enters the pre-account value flow;
             // "Log In" is unchanged (plain login entry).
@@ -3484,6 +3496,13 @@ class _AppFlowState extends State<AppFlow>
           LoginScreen(
             key: ValueKey(_stage),
             initialRegisterMode: _stage == _FlowStage.login && _loginIsRegister,
+            showWelcomeInitially: _stage == _FlowStage.welcome &&
+                useBanditWelcome,
+            onWelcomeRegister: useBanditWelcome &&
+                    _stage == _FlowStage.welcome &&
+                    !widget.universalOnboarding
+                ? _enterPreAccountFlow
+                : null,
             isPreAccountRegister: _loginPreAccountOrigin,
             registrationTermsGate: widget.universalOnboarding,
             onProviderSignupSuccess: widget.universalOnboarding
@@ -3584,6 +3603,13 @@ class _AppFlowState extends State<AppFlow>
             child: const SplashScreen(),
           ),
       ],
+    );
+    if (!useBanditWelcome) return stack;
+    return Theme(
+      data: preHomeTheme
+          ? BanditOnboardingStyle.apply(Theme.of(context))
+          : Theme.of(context),
+      child: stack,
     );
   }
 }

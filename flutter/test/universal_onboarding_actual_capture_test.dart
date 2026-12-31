@@ -9,11 +9,15 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:tabs_lab/main.dart';
 import 'package:tabs_lab/src/data/auth_api.dart';
+import 'package:tabs_lab/src/data/daily_score_background.dart';
+import 'package:tabs_lab/src/data/weekly_report_background.dart';
+import 'package:workmanager/workmanager.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/onboarding_store.dart';
 import 'package:tabs_lab/src/data/onboarding_sync_outbox.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/auth/email_verification_screen.dart';
+import 'package:tabs_lab/src/features/onboarding/bandit_onboarding_style.dart';
 import 'package:tabs_lab/src/features/home/home_screen.dart';
 import 'package:tabs_lab/src/features/shell/main_shell.dart';
 import 'package:tabs_lab/src/theme/notel_theme.dart';
@@ -76,6 +80,29 @@ class _PreviewOutbox extends Fake implements OnboardingSyncOutbox {
 void main() {
   testWidgets('actual onboarding route through real Home, with optional PNG captures',
       (tester) async {
+    // This is an isolated UI journey, not an OS scheduling or health
+    // capture test. Avoid native Linux process launches and unavailable
+    // test-platform bridge timeouts, without bypassing the actual flow.
+    mockHealthConnectUnavailable();
+    mockHcPersistedGrantUnset();
+    DailyScoreBackgroundScheduler.debugSetWorkmanagerBridge(
+      initialize: () async {},
+      registerPeriodic: (_, _, {frequency, existingWorkPolicy}) async {},
+    );
+    DailyScoreBackgroundScheduler.debugSetWorkStateProbe(
+      readState: () async => 'ENQUEUED',
+      recordState: (_) async {},
+    );
+    WeeklyReportBackgroundScheduler.debugRegisterPeriodic = (
+      _, _, {
+      Duration frequency = const Duration(hours: 1),
+      ExistingPeriodicWorkPolicy existingWorkPolicy =
+          ExistingPeriodicWorkPolicy.update,
+    }) async {};
+    addTearDown(() {
+      DailyScoreBackgroundScheduler.debugResetWorkmanagerBridge();
+      WeeklyReportBackgroundScheduler.debugRegisterPeriodic = null;
+    });
     final captureDir = Platform.environment['ONBOARDING_CAPTURE_OUT'];
     final boundaryKey = GlobalKey();
     final storage = <String, String>{};
@@ -130,6 +157,16 @@ void main() {
 
     Future<void> capture(String label) async {
       if (captureDir == null) return;
+      // Decode the actual on-screen AssetImages before recording. A fake
+      // elapsed pump alone does not wait for the image codec's real IO.
+      final images = find.byType(Image).evaluate().toList();
+      await tester.runAsync(() async {
+        for (final element in images) {
+          final image = element.widget as Image;
+          await precacheImage(image.image, element);
+        }
+      });
+      await tester.pump(const Duration(milliseconds: 300));
       final boundary = boundaryKey.currentContext!.findRenderObject()! as RenderRepaintBoundary;
       await tester.runAsync(() async {
         final image = await boundary.toImage(pixelRatio: 2.5);
@@ -157,6 +194,7 @@ void main() {
         debugShowCheckedModeBanner: false,
         home: AppFlow(
           universalOnboarding: true,
+          banditWelcome: true,
           bootstrapSession: (email: null),
           authApi: auth,
           sessionStore: session,
@@ -171,6 +209,13 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(seconds: 5));
     await tester.pump(const Duration(seconds: 1));
+    await pumpUntil(find.text('Welcome\nto Tabs'));
+    noHomeYet();
+    await capture('00-welcome');
+    await tap(find.byKey(const ValueKey('welcome_email')));
+    await pumpUntil(find.byKey(const ValueKey('welcome_choose_login')));
+    await capture('00b-account-choice');
+    await tap(find.byKey(const ValueKey('welcome_choose_login')));
     await pumpUntil(find.text('Welcome Back'));
     noHomeYet();
     await capture('01-login');
@@ -230,6 +275,7 @@ void main() {
     await tap(find.text('Skip for now'));
     await pumpUntil(find.byType(HomeScreen));
     expect(find.byType(MainShell), findsOneWidget);
+    expect(BanditOnboardingStyle.enabled(tester.element(find.byType(HomeScreen))), isFalse);
     expect(notifications.requestCount, 0);
     expect(outbox.staged?.containsKey('conditions'), false);
     expect(outbox.staged?['userContext'],

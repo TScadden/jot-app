@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'package:tabs_lab/src/theme/animations.dart';
+import 'package:tabs_lab/src/features/onboarding/bandit_onboarding_style.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 /// Round 32 — port of native `TopLogoHeader` (`TopLogoHeader.kt:28-75`),
@@ -62,7 +63,7 @@ class OnboardingHeader extends StatelessWidget {
               child: onBack == null
                   ? null
                   : Material(
-                      color: NotelColors.surfaceHigh,
+                      color: BanditOnboardingStyle.surfaceHigh(context),
                       shape: const CircleBorder(),
                       child: InkWell(
                         customBorder: const CircleBorder(),
@@ -134,12 +135,12 @@ class _TabsLogoMark extends StatelessWidget {
           height: 28,
         ),
         const SizedBox(width: 8),
-        const Text(
+        Text(
           'Tabs',
           style: TextStyle(
             fontSize: 26,
             fontWeight: FontWeight.w900,
-            color: NotelColors.primary,
+            color: BanditOnboardingStyle.brandText(context),
             letterSpacing: 1,
           ),
         ),
@@ -161,7 +162,7 @@ class _TabsLogoMark extends StatelessWidget {
 /// 250 ms. The bar renders its final state instantly on first
 /// build and whenever the OS reduced-motion setting is on (the
 /// animations.dart gate), so a settled bar's segment colors are
-/// exactly NotelColors.primary / NotelColors.surfaceHigh as
+/// exactly NotelColors.primary / NotelColors.surfaceHigh without the themed scope, as
 /// before.
 class OnboardingProgressBar extends StatefulWidget {
   static const int totalSegments = 6;
@@ -235,7 +236,7 @@ class _OnboardingProgressBarState extends State<OnboardingProgressBar>
                   height: 6,
                   decoration: BoxDecoration(
                     color: Color.lerp(
-                      NotelColors.surfaceHigh,
+                      BanditOnboardingStyle.surfaceHigh(context),
                       NotelColors.primary,
                       (position - (i - 1)).clamp(0.0, 1.0),
                     ),
@@ -282,9 +283,7 @@ class OnboardingPrimaryButton extends StatelessWidget {
           foregroundColor: Colors.white,
           disabledBackgroundColor:
               NotelColors.primary.withValues(alpha: 0.4),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(24),
-          ),
+          shape: BanditOnboardingStyle.buttonShape(context, 24),
         ),
         // The label carries its own style (the pattern the app's
         // other filled buttons use): a textStyle passed through

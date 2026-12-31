@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:tabs_lab/src/features/onboarding/bandit_onboarding_style.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 /// Port of the native `TopLogoHeader`: circular back button on the
@@ -26,7 +27,7 @@ class AuthTopLogoHeader extends StatelessWidget {
               width: 40,
               height: 40,
               decoration: BoxDecoration(
-                color: NotelColors.surfaceHigh,
+                color: BanditOnboardingStyle.surfaceHigh(context),
                 shape: BoxShape.circle,
               ),
               child: IconButton(
@@ -50,12 +51,12 @@ class AuthTopLogoHeader extends StatelessWidget {
                   height: 28,
                 ),
                 const SizedBox(width: 8),
-                const Text(
+                Text(
                   'Tabs',
                   style: TextStyle(
                     fontSize: 26,
                     fontWeight: FontWeight.w900,
-                    color: NotelColors.primary,
+                    color: BanditOnboardingStyle.brandText(context),
                     letterSpacing: 1,
                   ),
                 ),

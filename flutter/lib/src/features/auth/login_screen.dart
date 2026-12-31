@@ -10,6 +10,8 @@ import 'package:tabs_lab/src/data/google_sign_in_service.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/features/auth/auth_top_logo_header.dart';
+import 'package:tabs_lab/src/features/auth/bandit_welcome_screen.dart';
+import 'package:tabs_lab/src/features/onboarding/bandit_onboarding_style.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/widgets/image_decode_bounds.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -129,6 +131,9 @@ typedef AuthSuccess = ({String email, bool emailVerified});
 
 class LoginScreen extends StatefulWidget {
   final bool initialRegisterMode;
+  /// Only set for the universal Android signed-out entry.
+  final bool showWelcomeInitially;
+  final VoidCallback? onWelcomeRegister;
   final bool registrationTermsGate;
   final ValueChanged<AuthSuccess>? onProviderSignupSuccess;
   final VoidCallback? onBack;
@@ -169,6 +174,8 @@ class LoginScreen extends StatefulWidget {
   const LoginScreen({
     super.key,
     this.initialRegisterMode = true,
+    this.showWelcomeInitially = false,
+    this.onWelcomeRegister,
     this.registrationTermsGate = false,
     this.onProviderSignupSuccess,
     this.onBack,
@@ -188,7 +195,10 @@ class LoginScreen extends StatefulWidget {
 
 class _LoginScreenState extends State<LoginScreen> {
   // Native default: initialMode = "register".
-  late bool _isRegisterMode = widget.initialRegisterMode;
+  late bool _showWelcome = widget.showWelcomeInitially;
+  late bool _isRegisterMode =
+      widget.showWelcomeInitially ? false : widget.initialRegisterMode;
+  bool _welcomeChoiceOpen = false;
   bool _isForgotPasswordMode = false;
   bool _passwordVisible = false;
   bool _ageConfirmed = false;
@@ -399,14 +409,18 @@ class _LoginScreenState extends State<LoginScreen> {
     _termsOpening = true;
     FocusManager.instance.primaryFocus?.unfocus();
     try {
+      final authTheme = Theme.of(context);
       final agreed = await Navigator.of(context).push<bool>(
         MaterialPageRoute<bool>(
           fullscreenDialog: true,
-          builder: (routeContext) => _RegistrationTermsScreen(
-            openTerms: () => _openLegalPage(
-              'https://api.jottracker.com/terms.html'),
-            openPrivacy: () => _openLegalPage(
-              'https://api.jottracker.com/privacy.html'),
+          builder: (routeContext) => Theme(
+            data: authTheme,
+            child: _RegistrationTermsScreen(
+              openTerms: () => _openLegalPage(
+                'https://api.jottracker.com/terms.html'),
+              openPrivacy: () => _openLegalPage(
+                'https://api.jottracker.com/privacy.html'),
+            ),
           ),
         ),
       );
@@ -768,6 +782,14 @@ class _LoginScreenState extends State<LoginScreen> {
   bool get _isApplePlatform => defaultTargetPlatform == TargetPlatform.iOS;
 
   void _onToggleMode() {
+    if (!_isForgotPasswordMode && !_isRegisterMode &&
+        widget.showWelcomeInitially && widget.onWelcomeRegister != null) {
+      if (!_isLoading && !_termsOpening) {
+        setState(() => _isLoading = true);
+        widget.onWelcomeRegister!();
+      }
+      return;
+    }
     setState(() {
       _errorMessage = null;
       _resetSent = false;
@@ -780,8 +802,115 @@ class _LoginScreenState extends State<LoginScreen> {
     });
   }
 
+  // Google login and registration have separate server contracts.
+  // Let the person choose before the provider opens; a new account must
+  // still use the existing age attestation and terms/consent gate.
+  Future<void> _openWelcomeGoogle() => _chooseWelcomeAccount(google: true);
+
+  Future<void> _openWelcomeEmail() => _chooseWelcomeAccount(google: false);
+
+  Future<void> _chooseWelcomeAccount({required bool google}) async {
+    if (_isLoading || _welcomeChoiceOpen) return;
+    _welcomeChoiceOpen = true;
+    final register = await showModalBottomSheet<bool>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (context) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: Text(
+                  google ? 'Continue with Google' : 'Log in / Sign up',
+                  style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                ),
+              ),
+              ListTile(
+                key: const ValueKey('welcome_choose_login'),
+                title: const Text('Log in to an existing account'),
+                leading: const Icon(Icons.login),
+                onTap: () => Navigator.pop(context, false),
+              ),
+              ListTile(
+                key: const ValueKey('welcome_choose_register'),
+                title: const Text('Create a new account'),
+                leading: const Icon(Icons.person_add_outlined),
+                onTap: () => Navigator.pop(context, true),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    _welcomeChoiceOpen = false;
+    if (register == true) {
+      // Legacy and universal builds keep their respective existing account
+      // creation routes. Never bypass the pre-account consent flow.
+      final onRegister = widget.onWelcomeRegister;
+      if (onRegister != null) {
+        setState(() => _isLoading = true);
+        onRegister();
+      } else {
+        _openWelcomeForm(register: true);
+      }
+    } else if (register == false) {
+      if (google) {
+        // The login-only API never creates a new account.
+        // Reuse the same provider handler, busy state and session routing.
+        await _onGooglePressed();
+      } else {
+        _openWelcomeForm();
+      }
+    }
+  }
+
+  void _openWelcomeForm({bool register = false}) {
+    if (_isLoading || _welcomeChoiceOpen) return;
+    setState(() {
+      _showWelcome = false;
+      _isRegisterMode = register;
+      _isForgotPasswordMode = false;
+      _ageConfirmed = false;
+      _errorMessage = null;
+      _resetSent = false;
+    });
+  }
+
+  void _returnToWelcome() {
+    if (_isLoading || _termsOpening) return;
+    FocusScope.of(context).unfocus();
+    _emailController.clear();
+    _passwordController.clear();
+    setState(() {
+      _showWelcome = true;
+      _isRegisterMode = false;
+      _isForgotPasswordMode = false;
+      _passwordVisible = false;
+      _ageConfirmed = false;
+      _errorMessage = null;
+      _resetSent = false;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (_showWelcome) {
+      return PopScope(
+        canPop: !_isLoading,
+        child: BanditWelcomeScreen(
+          busy: _isLoading,
+          error: _errorMessage,
+          onGoogle: _openWelcomeGoogle,
+          onEmail: _openWelcomeEmail,
+        ),
+      );
+    }
     // System-back parity with the header back arrow (founder fix,
     // Oct 27, 2026): in the pre-shell flow this screen is a stage
     // swap inside AppFlow's single root route (see main.dart's
@@ -792,14 +921,16 @@ class _LoginScreenState extends State<LoginScreen> {
     // that SAME callback, in every mode (register, login, forgot
     // password — the arrow goes to welcome from all three).
     // Standalone uses with no [onBack] keep the default pop.
-    final onBack = widget.onBack;
+    final onBack = widget.showWelcomeInitially
+        ? _returnToWelcome
+        : widget.onBack;
     return PopScope(
       canPop: onBack == null,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
         onBack?.call();
       },
-      child: Scaffold(
+      child: BanditOnboardingScaffold(
       backgroundColor: NotelColors.palette.background,
       body: SafeArea(
         child: LayoutBuilder(
@@ -844,7 +975,7 @@ class _LoginScreenState extends State<LoginScreen> {
                         horizontal: 20, vertical: 16),
                     child: Padding(
                       padding: const EdgeInsets.only(top: 8),
-                      child: AuthTopLogoHeader(onBack: widget.onBack),
+                      child: AuthTopLogoHeader(onBack: onBack),
                     ),
                   ),
                 ),
@@ -862,9 +993,9 @@ class _LoginScreenState extends State<LoginScreen> {
       key: const ValueKey('login_card'),
       width: double.infinity,
       decoration: BoxDecoration(
-        color: NotelColors.surface,
+        color: BanditOnboardingStyle.surface(context),
         borderRadius: BorderRadius.circular(28),
-        border: Border.all(color: NotelColors.cardBorder, width: 1),
+        border: Border.all(color: BanditOnboardingStyle.border(context), width: 1),
         boxShadow: const [
           BoxShadow(
             color: Color(0x4D000000),
@@ -878,10 +1009,15 @@ class _LoginScreenState extends State<LoginScreen> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
+          if (BanditOnboardingStyle.enabled(context) &&
+              !_isForgotPasswordMode) ...[
+            const BanditOnboardingAccent(height: 86),
+            const SizedBox(height: 8),
+          ],
           Text(
             _title,
             style: TextStyle(
-              fontSize: 22,
+              fontSize: BanditOnboardingStyle.enabled(context) ? 26 : 22,
               fontWeight: FontWeight.bold,
               color: NotelColors.textPrimary,
             ),
@@ -1030,9 +1166,7 @@ class _LoginScreenState extends State<LoginScreen> {
               style: ElevatedButton.styleFrom(
                 backgroundColor: NotelColors.primary,
                 foregroundColor: NotelColors.background,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                ),
+                shape: BanditOnboardingStyle.buttonShape(context, 16),
                 elevation: 0,
               ),
               child: _isLoading
@@ -1123,11 +1257,13 @@ class _LoginScreenState extends State<LoginScreen> {
             child: ElevatedButton(
               onPressed: _isLoading ? null : _onGooglePressed,
               style: ElevatedButton.styleFrom(
-                backgroundColor: NotelColors.surfaceHigh,
-                foregroundColor: NotelColors.textPrimary,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                ),
+                backgroundColor: BanditOnboardingStyle.enabled(context)
+                    ? Colors.white
+                    : NotelColors.surfaceHigh,
+                foregroundColor: BanditOnboardingStyle.enabled(context)
+                    ? const Color(0xFF180D32)
+                    : NotelColors.textPrimary,
+                shape: BanditOnboardingStyle.buttonShape(context, 16),
                 elevation: 0,
               ),
               child: Row(
@@ -1334,7 +1470,7 @@ class _RegistrationTermsScreenState extends State<_RegistrationTermsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return BanditOnboardingScaffold(
       backgroundColor: NotelColors.palette.background,
       appBar: AppBar(title: const Text('Terms and privacy')),
       body: SafeArea(

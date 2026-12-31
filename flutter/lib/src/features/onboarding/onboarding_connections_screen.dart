@@ -5,6 +5,7 @@ import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/features/connections/tracker_setup_button.dart';
 import 'package:tabs_lab/src/features/connections/health_connect_disclosure.dart';
 import 'package:tabs_lab/src/features/onboarding/onboarding_header.dart';
+import 'package:tabs_lab/src/features/onboarding/bandit_onboarding_style.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 /// Round 32 — port of native's onboarding `ConnectionsScreen.kt`
@@ -240,7 +241,7 @@ class _OnboardingConnectionsScreenState
       context: context,
       builder: (dialogContext) => AlertDialog(
         key: const ValueKey('connections_skip_warning'),
-        backgroundColor: NotelColors.surface,
+        backgroundColor: BanditOnboardingStyle.surface(context),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(24),
         ),
@@ -325,9 +326,7 @@ class _OnboardingConnectionsScreenState
                   style: FilledButton.styleFrom(
                     backgroundColor: NotelColors.primary,
                     foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(24),
-                    ),
+                    shape: BanditOnboardingStyle.buttonShape(context, 24),
                   ),
                   child: const Text(
                     'Connect instead',
@@ -389,7 +388,7 @@ class _OnboardingConnectionsScreenState
     }
   }
 
-  Widget _universalPicker() => Scaffold(
+  Widget _universalPicker({bool themedLegacy = false}) => BanditOnboardingScaffold(
         backgroundColor: NotelColors.palette.background,
         body: SafeArea(
           child: Padding(
@@ -399,7 +398,7 @@ class _OnboardingConnectionsScreenState
               children: [
                 OnboardingHeader(onBack: widget.onBack, trailingLabel: 'OPTIONAL'),
                 const SizedBox(height: 12),
-                const OnboardingProgressBar(currentSegment: 5),
+                OnboardingProgressBar(currentSegment: themedLegacy ? 4 : 5),
                 if (_error != null)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 8),
@@ -409,12 +408,22 @@ class _OnboardingConnectionsScreenState
                   child: UniversalHealthPicker(
                     isIOS: _service.isIOS,
                     canRequest: !_connected && !_requesting,
-                    isConnected: _canVerifyTrackerData,
+                    isConnected: themedLegacy ? _connected : _canVerifyTrackerData,
                     unavailable: _iosUnavailable ||
                         _status == HealthConnectStatus.unavailable,
                     onContinue: _onConnectTap,
-                    onSkip: widget.onNavigateNext,
-                    verifySource: _verifyTracker,
+                    // Preserve the existing legacy skip warning and the
+                    // Android settings handoff; this is a visual picker only.
+                    onSkip: themedLegacy && !_connected && !_iosUnavailable
+                        ? _onSkipTap
+                        : widget.onNavigateNext,
+                    skipLabel: themedLegacy && (_connected || _iosUnavailable)
+                        ? 'Next'
+                        : null,
+                    onManageAccess: themedLegacy && !_service.isIOS && !_connected
+                        ? _onManageInSettings
+                        : null,
+                    verifySource: widget.preAccount ? null : _verifyTracker,
                   ),
                 ),
               ],
@@ -426,7 +435,13 @@ class _OnboardingConnectionsScreenState
   @override
   Widget build(BuildContext context) {
     if (widget.universalPicker) return _universalPicker();
-    return Scaffold(
+    // Use the real provider icons in the approved branded entry, even when
+    // the legacy pre-account route remains active. Grant-only behavior and
+    // skip-warning semantics are preserved by _onConnectTap / _onSkipTap.
+    if (BanditOnboardingStyle.enabled(context)) {
+      return _universalPicker(themedLegacy: true);
+    }
+    return BanditOnboardingScaffold(
       backgroundColor: NotelColors.palette.background,
       body: SafeArea(
         child: Padding(
@@ -532,7 +547,7 @@ class _OnboardingConnectionsScreenState
                   decoration: BoxDecoration(
                     color: NotelColors.success.withValues(alpha: 0.15),
                     borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: NotelColors.cardBorder),
+                    border: Border.all(color: BanditOnboardingStyle.border(context)),
                   ),
                   padding: const EdgeInsets.all(16),
                   child: Text(

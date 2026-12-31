@@ -9,6 +9,7 @@ import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/uuid_v4.dart';
 import 'package:tabs_lab/src/features/onboarding/onboarding_header.dart';
 import 'package:tabs_lab/src/features/tools/coach_mascot.dart';
+import 'package:tabs_lab/src/features/onboarding/bandit_onboarding_style.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 /// Round 32 — port of native `SetupLoadingScreen.kt` (route
@@ -347,7 +348,7 @@ class _SetupLoadingScreenState extends State<SetupLoadingScreen> {
   @override
   Widget build(BuildContext context) {
     final dots = '.' * _dotCount;
-    return Scaffold(
+    return BanditOnboardingScaffold(
       backgroundColor: NotelColors.palette.background,
       body: SafeArea(
         child: Padding(
