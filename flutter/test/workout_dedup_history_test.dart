@@ -208,7 +208,7 @@ void main() {
         find.text('15 push-ups · 3 sets · 20 min'),
         findsWidgets,
       );
-      expect(find.text('Edit'), findsOneWidget);
+      expect(find.byTooltip('Edit'), findsOneWidget);
       expect(find.textContaining('"reps"'), findsNothing);
     });
 

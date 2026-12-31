@@ -534,7 +534,13 @@ void main() {
         tester,
         () => find.byType(Dialog).evaluate().isNotEmpty,
       );
+      await tester.tap(find.byTooltip('Edit'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const ValueKey('history_category_search_field')), 'General');
+      await tester.pumpAndSettle();
       await tester.tap(pickerChip('General'));
+      await tester.pump();
+      await tester.tap(find.byTooltip('Save'));
       for (var i = 0; i < 5; i++) {
         await tester.pump(const Duration(milliseconds: 50));
       }
@@ -565,7 +571,7 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(server.capturedPosts.single['categoryId'], 7);
-      await tester.tap(find.text('Close'));
+      await tester.tap(find.byTooltip('Close'));
       await _pumpUntil(
         tester,
         () => find.byType(Dialog).evaluate().isEmpty,
@@ -645,7 +651,13 @@ void main() {
         tester,
         () => find.byType(Dialog).evaluate().isNotEmpty,
       );
+      await tester.tap(find.byTooltip('Edit'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const ValueKey('history_category_search_field')), 'General');
+      await tester.pumpAndSettle();
       await tester.tap(pickerChip('General'));
+      await tester.pump();
+      await tester.tap(find.byTooltip('Save'));
       await _pumpUntil(
         tester,
         () => LogEntryOutbox.instance.failedIds.contains('42'),
@@ -660,7 +672,7 @@ void main() {
         findsWidgets,
       );
       expect(find.text("Couldn't save that change — try again."), findsNothing);
-      await tester.tap(find.text('Close'));
+      await tester.tap(find.byTooltip('Close'));
       await _pumpUntil(
         tester,
         () => find.byType(Dialog).evaluate().isEmpty,

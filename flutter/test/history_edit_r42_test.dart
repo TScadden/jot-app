@@ -307,16 +307,17 @@ void main() {
       await tester.tap(find.text('Brain fog all morning'));
       await tester.pumpAndSettle();
       // Detail shows the category picker + Edit affordance.
-      expect(find.text('CHANGE CATEGORY'), findsOneWidget);
-      expect(find.text('Edit'), findsOneWidget);
+      expect(find.text('CHANGE CATEGORY'), findsNothing);
+      expect(find.byTooltip('Edit'), findsOneWidget);
 
-      await tester.tap(find.text('Edit'));
+      await tester.tap(find.byTooltip('Edit'));
       await tester.pumpAndSettle();
-      expect(find.text('Edit Entry Text'), findsOneWidget);
+      expect(find.text('CHANGE CATEGORY'), findsOneWidget);
+      expect(find.byTooltip('Edit'), findsNothing);
       await tester.enterText(
           find.byKey(const ValueKey('entry_text_editor')),
           'Edited note text');
-      await tester.tap(find.text('Save'));
+      await tester.tap(find.byTooltip('Save'));
       await tester.pumpAndSettle();
 
       // Exactly one upsert, carrying the EXISTING id + new body.
@@ -331,7 +332,7 @@ void main() {
       // Detail adopted the new text AND the list row behind it
       // already updated in place (old body gone, no reload spinner).
       expect(find.text('Edited note text'), findsWidgets);
-      await tester.tap(find.text('Close'));
+      await tester.tap(find.byTooltip('Close'));
       await tester.pumpAndSettle();
       expect(find.text('Edited note text'), findsOneWidget);
       expect(find.text('Brain fog all morning'), findsNothing);
@@ -345,7 +346,13 @@ void main() {
       await tester.tap(find.text('Brain fog all morning'));
       await tester.pumpAndSettle();
       // Picker chips are the uppercase native-style labels.
+      await tester.tap(find.byTooltip('Edit'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const ValueKey('history_category_search_field')), 'General');
+      await tester.pumpAndSettle();
       await tester.tap(pickerChip('General'));
+      await tester.pump();
+      await tester.tap(find.byTooltip('Save'));
       await tester.pumpAndSettle();
 
       expect(server.capturedPosts, hasLength(1));
@@ -360,7 +367,7 @@ void main() {
       // the list row behind it now carries the General chip as well
       // (filter row + card + dialog title).
       expect(find.text('General'), findsWidgets);
-      await tester.tap(find.text('Close'));
+      await tester.tap(find.byTooltip('Close'));
       await tester.pumpAndSettle();
       expect(find.text('Brain fog all morning'), findsOneWidget);
     });
@@ -374,7 +381,7 @@ void main() {
       await tester.tap(find.text('Feeling: 4/5 Today'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Edit'), findsNothing);
+      expect(find.byTooltip('Edit'), findsNothing);
       expect(find.byIcon(Icons.edit), findsNothing);
       expect(find.text('CHANGE CATEGORY'), findsNothing);
       expect(
@@ -424,11 +431,11 @@ void main() {
 
       await tester.tap(find.text('Brain fog all morning'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Edit'));
+      await tester.tap(find.byTooltip('Edit'));
       await tester.pumpAndSettle();
       await tester.enterText(
           find.byKey(const ValueKey('entry_text_editor')), 'Phantom edit');
-      await tester.tap(find.text('Save'));
+      await tester.tap(find.byTooltip('Save'));
       await tester.pumpAndSettle();
 
       // Optimistic semantics: the edit was durably saved LOCALLY, so
@@ -438,7 +445,7 @@ void main() {
       expect(find.text("Couldn't save that edit — try again."),
           findsNothing);
       expect(find.text('Phantom edit'), findsWidgets);
-      await tester.tap(find.text('Close'));
+      await tester.tap(find.byTooltip('Close'));
       await tester.pumpAndSettle();
       expect(find.text('Phantom edit'), findsOneWidget);
       expect(find.text('Brain fog all morning'), findsNothing);
@@ -456,7 +463,13 @@ void main() {
 
       await tester.tap(find.text('Brain fog all morning'));
       await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Edit'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const ValueKey('history_category_search_field')), 'General');
+      await tester.pumpAndSettle();
       await tester.tap(pickerChip('General'));
+      await tester.pump();
+      await tester.tap(find.byTooltip('Save'));
       await tester.pumpAndSettle();
 
       // No inline error: the change saved locally. The dialog title
@@ -467,7 +480,7 @@ void main() {
       expect(find.text('General'), findsWidgets);
       expect(server.entries.single['categoryId'], 3);
       expect(LogEntryOutbox.instance.failedIds, contains('42'));
-      await tester.tap(find.text('Close'));
+      await tester.tap(find.byTooltip('Close'));
       await tester.pumpAndSettle();
       expect(find.text('Not synced'), findsOneWidget);
     });
