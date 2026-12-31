@@ -165,6 +165,13 @@ void main() {
     final button = tester.widget<FilledButton>(
         find.byKey(const ValueKey('registration_terms_continue')));
     expect(button.onPressed, isNull);
+    // The terms ListView lazily builds the final action on short screens.
+    // Scroll as a real user would; keep the actual decline assertion.
+    await tester.scrollUntilVisible(
+      find.text('Decline'),
+      160,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.tap(find.text('Decline'));
     await tester.pumpAndSettle();
     expect(service.calls, 0);
