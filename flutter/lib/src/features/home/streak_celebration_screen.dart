@@ -169,6 +169,13 @@ class StreakCelebrationData {
 /// MediaQuery.disableAnimations renders the final state from the
 /// first frame.
 ///
+/// The screen cannot be swiped or backed away from (Dec 31, 2026,
+/// founder): it is wrapped in a `PopScope(canPop: false)`, so the
+/// Android back button and the predictive-back / edge-swipe
+/// gesture are swallowed and the only way out is the button —
+/// which pops explicitly. Pinned by
+/// test/streak_celebration_modal_test.dart.
+///
 /// Buttons: NORMAL days — a share icon button + "LET'S GO!"
 /// (founder-dictated, Juno copy update §1 — no name), which
 /// dismisses. MILESTONE days — the primary button is
@@ -374,116 +381,127 @@ class _StreakCelebrationScreenState extends State<StreakCelebrationScreen>
       fontWeight: FontWeight.w700,
       color: Color(0xFFD2D2DA),
     );
-    return Scaffold(
-      backgroundColor: LabBlackColors.background,
-      body: Stack(
-        children: [
-          StreakShareCardHost(boundaryKey: _cardKey, count: data.count),
-          // A tap anywhere during the sequence skips to the final
-          // state (after it, _skip is a no-op and buttons take
-          // their own taps).
-          GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: _skip,
-            child: SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(24, 60, 24, 24),
-                child: AnimatedBuilder(
-                  animation: _seq,
-                  builder: (context, _) {
-                    final t = _ms;
-                    final milestoneP = _phase(
-                      t,
-                      _ignitionAt + 500,
-                      _ignitionAt + 740,
-                    );
-                    final noticeP = _phase(
-                      t,
-                      _ignitionAt + 520,
-                      _ignitionAt + 760,
-                    );
-                    return Column(
-                      children: [
-                        _hero(data, t),
-                        const SizedBox(height: 40),
-                        _weekRow(data, t),
-                        const SizedBox(height: 16),
-                        if (data.isMilestoneDay)
-                          _fadeUp(
-                            milestoneP,
-                            Text(
-                              'You reached a milestone today: ${data.count} days.',
-                              key: const Key('celebrationMilestoneLine'),
-                              textAlign: TextAlign.center,
-                              style: lineStyle,
-                            ),
-                          )
-                        else if (distance > 0)
-                          _fadeUp(
-                            milestoneP,
-                            Text(
-                              distance == 1
-                                  ? '1 day to your next milestone'
-                                  : '$distance days to your next milestone',
-                              key: const Key('celebrationMilestoneLine'),
-                              textAlign: TextAlign.center,
-                              style: lineStyle,
-                            ),
-                          ),
-                        if (data.freezeUsedNotice != null) ...[
+    // Dec 31, 2026 (founder): the celebration is a takeover the
+    // user must acknowledge — it cannot be swiped or backed away
+    // from. The only way out is the button ("LET'S GO!" on normal
+    // days, "Continue" on milestone days), which pops explicitly.
+    // canPop: false swallows the Android back button and the
+    // predictive-back / edge-swipe gesture on this route; the
+    // route itself is an InPlacePageRoute, which has no
+    // swipe-to-pop transition of its own.
+    return PopScope(
+      canPop: false,
+      child: Scaffold(
+        backgroundColor: LabBlackColors.background,
+        body: Stack(
+          children: [
+            StreakShareCardHost(boundaryKey: _cardKey, count: data.count),
+            // A tap anywhere during the sequence skips to the final
+            // state (after it, _skip is a no-op and buttons take
+            // their own taps).
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: _skip,
+              child: SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 60, 24, 24),
+                  child: AnimatedBuilder(
+                    animation: _seq,
+                    builder: (context, _) {
+                      final t = _ms;
+                      final milestoneP = _phase(
+                        t,
+                        _ignitionAt + 500,
+                        _ignitionAt + 740,
+                      );
+                      final noticeP = _phase(
+                        t,
+                        _ignitionAt + 520,
+                        _ignitionAt + 760,
+                      );
+                      return Column(
+                        children: [
+                          _hero(data, t),
+                          const SizedBox(height: 40),
+                          _weekRow(data, t),
                           const SizedBox(height: 16),
-                          _fadeUp(
-                            noticeP,
-                            Text(
-                              data.freezeUsedNotice!,
-                              key: const Key('celebrationFreezeNotice'),
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                fontSize: 14,
-                                height: 1.4,
-                                color: LabBlackColors.textSecondary,
+                          if (data.isMilestoneDay)
+                            _fadeUp(
+                              milestoneP,
+                              Text(
+                                'You reached a milestone today: ${data.count} days.',
+                                key: const Key('celebrationMilestoneLine'),
+                                textAlign: TextAlign.center,
+                                style: lineStyle,
+                              ),
+                            )
+                          else if (distance > 0)
+                            _fadeUp(
+                              milestoneP,
+                              Text(
+                                distance == 1
+                                    ? '1 day to your next milestone'
+                                    : '$distance days to your next milestone',
+                                key: const Key('celebrationMilestoneLine'),
+                                textAlign: TextAlign.center,
+                                style: lineStyle,
                               ),
                             ),
-                          ),
-                        ],
-                        if (data.earnedLandedNotice != null) ...[
-                          const SizedBox(height: 12),
-                          _fadeUp(
-                            noticeP,
-                            Text(
-                              data.earnedLandedNotice!,
-                              key: const Key('celebrationEarnedNotice'),
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                fontSize: 14,
-                                height: 1.4,
-                                color: LabBlackColors.textSecondary,
+                          if (data.freezeUsedNotice != null) ...[
+                            const SizedBox(height: 16),
+                            _fadeUp(
+                              noticeP,
+                              Text(
+                                data.freezeUsedNotice!,
+                                key: const Key('celebrationFreezeNotice'),
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  height: 1.4,
+                                  color: LabBlackColors.textSecondary,
+                                ),
                               ),
                             ),
+                          ],
+                          if (data.earnedLandedNotice != null) ...[
+                            const SizedBox(height: 12),
+                            _fadeUp(
+                              noticeP,
+                              Text(
+                                data.earnedLandedNotice!,
+                                key: const Key('celebrationEarnedNotice'),
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  height: 1.4,
+                                  color: LabBlackColors.textSecondary,
+                                ),
+                              ),
+                            ),
+                          ],
+                          const Spacer(),
+                          // Buttons fade in LAST and are tappable
+                          // only once the sequence is done (a tap
+                          // before then skips the sequence instead —
+                          // the GestureDetector above gets it because
+                          // the buttons ignore pointers until done).
+                          _fadeUp(
+                            _phase(t, _ignitionAt + 600, _ignitionAt + 860),
+                            IgnorePointer(
+                              ignoring: !_done,
+                              child: _buttons(context, data),
+                            ),
+                            dy: 24,
                           ),
                         ],
-                        const Spacer(),
-                        // Buttons fade in LAST and are tappable
-                        // only once the sequence is done (a tap
-                        // before then skips the sequence instead —
-                        // the GestureDetector above gets it because
-                        // the buttons ignore pointers until done).
-                        _fadeUp(
-                          _phase(t, _ignitionAt + 600, _ignitionAt + 860),
-                          IgnorePointer(
-                            ignoring: !_done,
-                            child: _buttons(context, data),
-                          ),
-                          dy: 24,
-                        ),
-                      ],
-                    );
-                  },
+                      );
+                    },
+                  ),
                 ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
