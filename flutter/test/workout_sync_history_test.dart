@@ -441,13 +441,13 @@ void main() {
       await tester.tap(find.text('Felt tired after lunch'));
       await tester.pumpAndSettle();
       // Log polish (Dec 19): the sheet names the category above the
-      // entry text as well as in the picker.
+      // entry text; the picker is only available in edit mode.
       expect(
         find.descendant(
           of: find.byType(Dialog),
           matching: find.text('General'),
         ),
-        findsNWidgets(2),
+        findsOneWidget,
       );
       expect(find.text('SYNCED FROM HEALTH CONNECT'), findsNothing);
     });

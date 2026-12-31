@@ -129,12 +129,12 @@ void main() {
         findsOneWidget,
       );
       // Log polish (Dec 19): the sheet names the category above the
-      // entry text as well as in the picker below.
+      // entry text; the picker is only available in edit mode.
       expect(
         find.descendant(
             of: dialog,
             matching: find.text('Migraine Symptoms & Triggers')),
-        findsNWidgets(2),
+        findsOneWidget,
       );
     });
 

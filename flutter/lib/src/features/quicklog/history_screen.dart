@@ -2458,7 +2458,7 @@ class _HistoryHealthTiles extends StatelessWidget {
           Text(value, textAlign: TextAlign.center, style: TextStyle(
             color: NotelColors.textPrimary, fontWeight: FontWeight.w700, fontSize: 16,
           )),
-          const SizedBox(height: 5),
+          const SizedBox(height: 4),
           Text(label, textAlign: TextAlign.center, style: TextStyle(
             color: NotelColors.textPrimary, fontSize: 12,
           )),
