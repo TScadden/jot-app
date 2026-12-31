@@ -386,6 +386,64 @@ void main() {
       expect(launched.single.file!.path, persisted!.path);
     });
 
+    testWidgets('export shows bounded upload error from the real backend',
+        (tester) async {
+      await _loadWrappedFonts(tester);
+      tester.view.physicalSize = const Size(540, 960);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final store = WrappedVideoStore(directoryProvider: () async => storeDir);
+      final session = FakeSessionStore()
+        ..token = 'tok'
+        ..email = 'fixture@example.com'
+        ..userId = 'u1';
+      const requestId = 'e2da9a48-a97b-4f78-8ff3-598fa97eec42';
+      var uploads = 0;
+      final backend = TabsBackend(
+        sessionStore: session,
+        client: MockClient((request) async {
+          expect(request.method, 'POST');
+          expect(request.url.path, '/api/wrapped/2026/video');
+          expect(request.headers['authorization'], 'Bearer tok');
+          uploads++;
+          return http.Response('<html>private proxy content</html>', 413,
+              headers: {'x-request-id': requestId});
+        }),
+      );
+
+      await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(fontFamily: 'Roboto'),
+        home: WrappedViewerScreen(
+          payload: _payload(userId: 'u1', year: 2026),
+          backend: backend,
+          videoStore: store,
+          videoDownloader: (_) async {
+            fail('Failed upload must never attempt a video download');
+          },
+        ),
+      ));
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      });
+      await tester.pump();
+      await tester.runAsync(() async {
+        await tester.tap(find.byKey(const ValueKey('wrappedExportVideoButton')));
+      });
+
+      final diagnostic = find.textContaining('HTTP 413 · Request $requestId');
+      for (var i = 0; i < 50 && diagnostic.evaluate().isEmpty; i++) {
+        await tester.runAsync(() async {
+          await tester.pump();
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        });
+      }
+      expect(uploads, 1);
+      expect(diagnostic, findsOneWidget);
+      expect(find.textContaining('private proxy content'), findsNothing);
+      expect(shared, isEmpty);
+    });
+
     testWidgets(
         'viewer still streams remote video when local persistence fails',
         (tester) async {
