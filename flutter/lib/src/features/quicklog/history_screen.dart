@@ -28,6 +28,8 @@ import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
 import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 import 'log_polish.dart';
+import 'history_log_health.dart';
+import 'package:tabs_lab/src/data/health_history_store.dart';
 
 // ── Round 42 — entry editing (pure helpers, ports of native
 // `EntryDetailViewModel` in EntryDetailScreen.kt) ────────────────────
@@ -1150,6 +1152,15 @@ class _HistoryScreenState extends State<HistoryScreen> {
         formatDateTime: _formatDateTime,
         onSave: _saveEntryEdit,
         onDeleteEntry: _deleteEntry,
+        loadHealth: (timestamp) async {
+          final session = await _repeatScreenSession;
+          if (session == null || !mounted) return const HistoryLogHealth();
+          return HistoryLogHealth.read(
+            logMs: timestamp,
+            owner: session.owner,
+            isCurrent: () async => mounted && await _captureRepeatSession() == session,
+          );
+        },
       ),
     );
   }
@@ -1776,29 +1787,13 @@ extension<T> on Iterable<T> {
   T? get firstOrNull => isEmpty ? null : first;
 }
 
-/// Round 42 — entry detail dialog. Port of native `EntryDetailScreen`:
-/// - NORMAL entries: a "CHANGE CATEGORY" row (account categories in
-///   native sortOrder order; a tap saves IMMEDIATELY, exactly like
-///   native — there is no category save button) and an Edit affordance
-///   opening the text editor. Chips render as parsed tiles, never raw
-///   JSON; the only chips mutation native allows is the category
-///   change replacing them with `[newCategoryName]`.
-/// - Check-in entries (Round 21 identity): NO edit affordance and NO
-///   category row — the native lock note stands in their place, and
-///   the "Daily Ranking" tile carries its lock icon + note.
-/// - Medication-tab entries: the native banner replaces the category
-///   row (category locked); text editing stays available.
-/// Saves go through [onSave], which now reports LOCAL acceptance:
-/// the dialog adopts a category the moment it is tapped, and only a
-/// local persistence failure (onSave false) restores the old values
-/// with an honest inline error. A later server-push failure does not
-/// revert anything — the History card's badge reads Not synced while
-/// the outbox keeps retrying.
+/// History details have a compact view and an explicit edit state.
 class _EntryDetailDialog extends StatefulWidget {
   final QuickLogEntry entry;
   final List<QuickLogCategory> categories;
   final String Function(int timestamp) formatDateTime;
   final Future<bool> Function(QuickLogEntry updated) onSave;
+  final Future<HistoryLogHealth> Function(int timestamp) loadHealth;
 
   /// Phase 1 item 4 — the History delete flow (outbox-aware
   /// delete, no confirmation dialog — Undo is offered instead;
@@ -1811,6 +1806,7 @@ class _EntryDetailDialog extends StatefulWidget {
     required this.categories,
     required this.formatDateTime,
     required this.onSave,
+    required this.loadHealth,
     this.onDeleteEntry,
   });
 
@@ -1821,7 +1817,11 @@ class _EntryDetailDialog extends StatefulWidget {
 class _EntryDetailDialogState extends State<_EntryDetailDialog> {
   late QuickLogEntry _entry;
   bool _saving = false;
+  bool _editing = false;
   String? _error;
+  late Future<HistoryLogHealth> _health;
+  final TextEditingController _textController = TextEditingController();
+  QuickLogCategory? _draftCategory;
 
   /// Category-picker search (approved mock, Nov 12, 2026): filters
   /// the picker chips as the user types via [filterCategoriesForPicker].
@@ -1833,6 +1833,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
   @override
   void dispose() {
     _categorySearchController.dispose();
+    _textController.dispose();
     super.dispose();
   }
 
@@ -1840,6 +1841,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
   void initState() {
     super.initState();
     _entry = widget.entry;
+    _health = widget.loadHealth(_entry.timestamp).catchError((_) => const HistoryLogHealth());
   }
 
   bool get _isCheckIn => isLockedCheckInEntry(_entry, widget.categories);
@@ -1866,49 +1868,67 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
 
   QuickLogCategory? get _category =>
       widget.categories.where((c) => c.id == _entry.categoryId).firstOrNull;
+  QuickLogCategory? get _displayCategory => _editing ? _draftCategory : _category;
 
-  Future<void> _changeCategory(QuickLogCategory cat) async {
-    if (_saving || cat.id == _entry.categoryId) return;
-    final previous = _entry;
-    final updated = editedEntryCategory(_entry, cat);
-    // Optimistic: the tapped category is adopted on this frame,
-    // before any persistence or network future can complete. The
-    // founder's dead-tap ("click it, nothing happens, takes a
-    // minute, then it switches") was the old success-gated adoption.
+  void _beginEdit() {
+    if (_saving || _isCheckIn || _isWaterMirror) return;
+    _textController.text = entryCombinedText(_entry);
+    _categorySearchController.clear();
     setState(() {
-      _saving = true;
+      _editing = true;
+      _draftCategory = _category;
+      _categoryQuery = '';
       _error = null;
-      _entry = updated;
-    });
-    final ok = await widget.onSave(updated);
-    if (!mounted) return;
-    setState(() {
-      _saving = false;
-      if (!ok) {
-        _entry = previous;
-        _error = "Couldn't save that change — try again.";
-      }
     });
   }
 
-  Future<void> _editText() async {
-    if (_isIntake) {
-      await _editIntake();
+  void _cancelOrClose() {
+    if (_saving) return;
+    if (!_editing) {
+      Navigator.pop(context);
       return;
     }
-    // Water log mirror (Dec 5, 2026; Vera F3): defense in depth —
-    // the Edit button is already hidden for mirrors, and the
-    // handler itself refuses too, so a mirrored entry can never
-    // reach the free-text editor that would clear its payload.
-    if (_isWaterMirror) return;
-    final updated = await showDialog<QuickLogEntry>(
-      context: context,
-      builder: (context) =>
-          _EditEntryTextDialog(entry: _entry, onSave: widget.onSave),
-    );
-    if (updated != null && mounted) {
-      setState(() => _entry = updated);
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _editing = false;
+      _error = null;
+      _draftCategory = null;
+    });
+  }
+
+  Future<void> _saveDraft() async {
+    if (_saving || !_editing || _isCheckIn || _isWaterMirror) return;
+    final cat = _draftCategory;
+    var updated = _entry;
+    if (!_isIntake && _textController.text != entryCombinedText(_entry)) {
+      updated = editedEntryText(updated, _textController.text);
     }
+    if (!_isMedTab && cat != null && cat.id != _entry.categoryId) {
+      updated = editedEntryCategory(updated, cat);
+    }
+    if (identical(updated, _entry)) {
+      _cancelOrClose();
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() { _saving = true; _error = null; });
+    var ok = false;
+    try {
+      ok = await widget.onSave(updated);
+    } catch (_) {
+      // Keep the unchanged persisted entry and editable draft on failure.
+    }
+    if (!mounted) return;
+    setState(() {
+      _saving = false;
+      if (ok) {
+        _entry = updated;
+        _editing = false;
+        _draftCategory = null;
+      } else {
+        _error = "Couldn't save that edit — try again.";
+      }
+    });
   }
 
   /// Phase 1 item 4 — the intake editor route: the sheet is
@@ -1939,7 +1959,13 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
             },
     );
     if (updated != null && mounted) {
-      setState(() => _entry = updated!);
+      setState(() {
+        _entry = updated!;
+        _draftCategory = _category;
+        _health = widget.loadHealth(_entry.timestamp).catchError(
+          (_) => const HistoryLogHealth(),
+        );
+      });
     }
   }
 
@@ -1957,12 +1983,12 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
       sortedCategoriesForPicker(widget.categories),
       _categoryQuery,
     );
-    // Approved mock (founder, Nov 12, 2026): a sheet-style dialog —
-    // drag handle, 28dp corners, category colour dot beside the
-    // title, wrapping picker chips under a search field, a divider
-    // before the entry body, and filled Edit / ghost Close actions
-    // side by side. Layout only: sections, labels, the category
-    // save-on-tap path and Edit behaviour are unchanged.
+    final selectedCategory = _category;
+    final visibleCats = [
+      if (selectedCategory != null && pickerCats.any((c) => c.id == selectedCategory.id))
+        selectedCategory,
+      ...pickerCats.where((c) => c.id != selectedCategory?.id),
+    ];
     final sectionLabelStyle = TextStyle(
       color: NotelColors.textSecondary,
       fontSize: 12,
@@ -1996,19 +2022,41 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
                 ),
               ),
               const SizedBox(height: 16),
-              // Log polish (Dec 19): the entry itself leads the sheet
-              // (category tag, text, time), with Edit / Close right
-              // under it — no more scrolling past every category to
-              // reach Edit. The picker follows.
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  IconButton(
+                    key: const ValueKey('history_detail_close'),
+                    tooltip: _editing ? 'Cancel edit' : 'Close',
+                    onPressed: _saving ? null : _cancelOrClose,
+                    icon: Icon(Icons.close, color: NotelColors.textPrimary),
+                  ),
+                  if (_editing)
+                    IconButton(
+                      key: const ValueKey('history_detail_save'),
+                      tooltip: 'Save',
+                      onPressed: _saving ? null : _saveDraft,
+                      icon: Icon(Icons.check, color: NotelColors.primary),
+                    )
+                  else if (!_isCheckIn && !_isWaterMirror)
+                    IconButton(
+                      key: const ValueKey('history_detail_edit'),
+                      tooltip: 'Edit',
+                      onPressed: _saving ? null : _beginEdit,
+                      icon: Icon(Icons.edit, color: NotelColors.textPrimary),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
               Row(
                 children: [
-                  if (_category != null) ...[
+                  if (_displayCategory != null) ...[
                     Container(
                       width: 9,
                       height: 9,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        color: _category!.color,
+                        color: _displayCategory!.color,
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -2021,7 +2069,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
                       // below keeps the real category.
                       _isSyncedWorkout
                           ? kWorkoutChip
-                          : _category?.name ?? 'Entry',
+                          : _displayCategory?.name ?? 'Entry',
                       style: TextStyle(
                         color: NotelColors.textSecondary,
                         fontSize: 14,
@@ -2032,6 +2080,33 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
                 ],
               ),
               const SizedBox(height: 8),
+              if (_editing && !_isIntake) ...[
+                TextField(
+                  key: const ValueKey('entry_text_editor'),
+                  controller: _textController,
+                  enabled: !_saving,
+                  minLines: 2,
+                  maxLines: 5,
+                  maxLength: TextCaps.logEntryBody,
+                  inputFormatters: [
+                    LengthLimitingTextInputFormatter(TextCaps.logEntryBody),
+                  ],
+                  style: TextStyle(color: NotelColors.textPrimary),
+                  decoration: InputDecoration(
+                    labelText: 'Note Content',
+                    counterText: '',
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide(color: NotelColors.cardBorder),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: const BorderSide(color: NotelColors.primary),
+                    ),
+                  ),
+                ),
+                CapCounter(controller: _textController, cap: TextCaps.logEntryBody),
+              ] else ...[
               Text(
                 mergedPushUpDisplayBody(_entry) ?? entryCombinedText(_entry),
                 style: TextStyle(
@@ -2041,6 +2116,12 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
                   fontWeight: FontWeight.w700,
                 ),
               ),
+                if (_editing && _isIntake)
+                  TextButton(
+                    onPressed: _saving ? null : _editIntake,
+                    child: const Text('Edit intake'),
+                  ),
+              ],
               const SizedBox(height: 8),
               Row(
                 children: [
@@ -2068,80 +2149,26 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
                 style: TextStyle(color: NotelColors.error, fontSize: 13),
               ),
             ],
-            // Actions (approved mock): filled purple Edit + quiet
-            // ghost Close, side by side, equal width. Same handlers
-            // as before — Edit opens the text editor (or the intake
-            // sheet), Close pops the dialog.
+            if (!_editing) ...[
+              const SizedBox(height: 20),
+              Divider(height: 1, color: NotelColors.legacyDarkHairlineFaint),
+              const SizedBox(height: 16),
+              Text('HEALTH CONTEXT', style: sectionLabelStyle),
+              const SizedBox(height: 12),
+              FutureBuilder<HistoryLogHealth>(
+                future: _health,
+                builder: (context, snapshot) {
+                  final value = snapshot.data;
+                  final stamp = value?.stamp;
+                  final data = stamp != null &&
+                          HealthHistoryStore.instance.stampIsCurrent(stamp)
+                      ? value!
+                      : const HistoryLogHealth();
+                  return _HistoryHealthTiles(data: data, logMs: _entry.timestamp);
+                },
+              ),
+            ],
             const SizedBox(height: 16),
-            Row(
-              children: [
-                if (!_isCheckIn && !_isWaterMirror) ...[
-                  Expanded(
-                    child: ElevatedButton(
-                      onPressed: _saving ? null : _editText,
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: NotelColors.primary,
-                        disabledBackgroundColor:
-                            NotelColors.primary.withValues(alpha: 0.5),
-                        foregroundColor: Colors.white,
-                        elevation: 0,
-                        minimumSize: const Size(0, 52),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(16),
-                        ),
-                      ),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.edit, size: 16, color: Colors.white),
-                          SizedBox(width: 6),
-                          Text(
-                            'Edit',
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  // 10, not 12: the Edit/Close action row overflows the
-                  // dialog by a fraction of a pixel at 360dp with 12.
-                  const SizedBox(width: 10),
-                ],
-                Expanded(
-                  child: TextButton(
-                    onPressed: () => Navigator.pop(context),
-                    style: TextButton.styleFrom(
-                      backgroundColor: NotelColors.legacyDarkHairlineFaint,
-                      foregroundColor: NotelColors.textPrimary,
-                      minimumSize: const Size(0, 52),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(16),
-                        side: BorderSide(
-                          color: NotelColors.legacyDarkHairline,
-                        ),
-                      ),
-                    ),
-                    child: const Text(
-                      'Close',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 20),
-            Divider(
-              height: 1,
-              thickness: 1,
-              color: NotelColors.legacyDarkHairlineFaint,
-            ),
-            const SizedBox(height: 20),
             if (_isCheckIn)
               // Native locked note in place of every edit affordance.
               Row(
@@ -2210,6 +2237,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
                 ),
                 const SizedBox(height: 20),
               ],
+              if (_editing) ...[
               Text('CHANGE CATEGORY', style: sectionLabelStyle),
               const SizedBox(height: 12),
               // Search field (approved mock): directly under the
@@ -2270,38 +2298,40 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
                 ),
               ),
               const SizedBox(height: 16),
-              // Approved mock: chips WRAP to new rows inside the
-              // dialog — the old horizontal scroll row clipped the
-              // third chip at the dialog's right edge (founder
-              // screenshot, Nov 12, 2026). The current category is
-              // filled Tabs purple with a check mark; the rest keep
-              // their subtle per-category tinted borders. A tap still
-              // saves immediately via _changeCategory — unchanged.
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final cat in pickerCats)
-                    Builder(
-                      builder: (context) {
-                        final selected = cat.id == _entry.categoryId;
-                        final color = cat.color;
-                        return GestureDetector(
-                          onTap: _saving ? null : () => _changeCategory(cat),
-                          child: LogPill(
-                            label: cat.name,
-                            dotColor: color,
-                            selected: selected,
-                            icon: selected ? Icons.check : null,
-                            height: 38,
+              SingleChildScrollView(
+                key: const ValueKey('history_category_scroll'),
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final cat in visibleCats) ...[
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: Semantics(
+                          button: true,
+                          selected: cat.id == _draftCategory?.id,
+                          child: GestureDetector(
+                            onTap: _saving ? null : () => setState(() {
+                              _draftCategory = cat;
+                            }),
+                            child: LogPill(
+                              label: cat.name,
+                              dotColor: cat.color,
+                              selected: cat.id == _draftCategory?.id,
+                              icon: cat.id == _draftCategory?.id ? Icons.check : null,
+                              height: 44,
+                            ),
                           ),
-                        );
-                      },
-                    ),
-                ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
               ),
+              if (pickerCats.isEmpty)
+                Text('No matching categories', style: TextStyle(color: NotelColors.textSecondary)),
+              ],
             ],
-            if (chips.isNotEmpty) ...[
+            if (!_editing && chips.isNotEmpty) ...[
               SizedBox(height: 24),
               Text('ASSOCIATED TILES', style: sectionLabelStyle),
               const SizedBox(height: 12),
@@ -2366,144 +2396,78 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
   }
 }
 
-/// Native "Edit Entry Text" dialog: one field labelled "Note Content"
-/// holding the combined text (no empty-text validation — native has
-/// none), Save / Cancel. GAP-9 (Juno §1c1): the combined text is
-/// capped at the log-entry body cap of 10,000 with the prose
-/// counter + at-cap line. Save calls
-/// [onSave] with `updateText(edited, "")` semantics; on a LOCAL
-/// persistence failure the dialog stays open with the error shown
-/// and nothing is adopted. On local acceptance the dialog closes at
-/// once and the server push continues in the background.
-class _EditEntryTextDialog extends StatefulWidget {
-  final QuickLogEntry entry;
-  final Future<bool> Function(QuickLogEntry updated) onSave;
-
-  const _EditEntryTextDialog({required this.entry, required this.onSave});
-
-  @override
-  State<_EditEntryTextDialog> createState() => _EditEntryTextDialogState();
-}
-
-class _EditEntryTextDialogState extends State<_EditEntryTextDialog> {
-  late final TextEditingController _controller;
-  bool _saving = false;
-  String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = TextEditingController(text: entryCombinedText(widget.entry));
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  Future<void> _save() async {
-    if (_saving) return;
-    setState(() {
-      _saving = true;
-      _error = null;
-    });
-    final updated = editedEntryText(widget.entry, _controller.text);
-    final ok = await widget.onSave(updated);
-    if (!mounted) return;
-    if (ok) {
-      Navigator.pop(context, updated);
-    } else {
-      setState(() {
-        _saving = false;
-        _error = "Couldn't save that edit — try again.";
-      });
-    }
-  }
+/// Three compact, read-only health tiles. At larger text sizes the
+/// metrics can stack rather than squeezing or clipping their labels.
+class _HistoryHealthTiles extends StatelessWidget {
+  final HistoryLogHealth data;
+  final int logMs;
+  const _HistoryHealthTiles({required this.data, required this.logMs});
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      backgroundColor: NotelColors.surface,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      title: Text(
-        'Edit Entry Text',
-        style: TextStyle(
-          color: NotelColors.textPrimary,
-          fontWeight: FontWeight.bold,
-        ),
-      ),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SizedBox(
-              height: 250,
-              child: TextField(
-                key: const ValueKey('entry_text_editor'),
-                controller: _controller,
-                maxLines: null,
-                expands: true,
-                maxLength: TextCaps.logEntryBody,
-                inputFormatters: [
-                  LengthLimitingTextInputFormatter(TextCaps.logEntryBody),
-                ],
-                textAlignVertical: TextAlignVertical.top,
-                style: TextStyle(color: NotelColors.textPrimary),
-                decoration: InputDecoration(
-                  counterText: '',
-                  labelText: 'Note Content',
-                  labelStyle: TextStyle(color: NotelColors.textSecondary),
-                  enabledBorder: OutlineInputBorder(
-                    borderSide: BorderSide(
-                      color: NotelColors.primary.withValues(alpha: 0.5),
-                    ),
-                  ),
-                  focusedBorder: const OutlineInputBorder(
-                    borderSide: BorderSide(color: NotelColors.primary),
-                  ),
-                ),
-              ),
-            ),
-            CapCounter(
-              controller: _controller,
-              cap: TextCaps.logEntryBody,
-            ),
-            if (_error != null) ...[
-              const SizedBox(height: 12),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  _error!,
-                  style: TextStyle(
-                    color: NotelColors.error,
-                    fontSize: 13,
-                  ),
-                ),
-              ),
-            ],
+    final sample = data.heartRate;
+    final time = sample == null ? null : DateTime.fromMillisecondsSinceEpoch(sample.timeMs);
+    final timeLabel = time == null
+        ? 'At log time'
+        : sample!.timeMs == logMs
+            ? 'At log time'
+            : 'At ${TimeOfDay.fromDateTime(time).format(context)}';
+    final tiles = [
+      _tile(Icons.favorite_border, const Color(0xFFFF656F),
+          sample == null ? '—' : '${sample.bpm} bpm', 'Heart rate', timeLabel),
+      _tile(Icons.local_fire_department_outlined, const Color(0xFFFF9F43),
+          data.calories == null ? '—' : '${data.calories} cal', 'Calories', 'Day total'),
+      _tile(Icons.trending_up, NotelColors.primary,
+          data.spikes == null ? '—' : '${data.spikes}', 'HR spikes', 'Day total'),
+    ];
+    return LayoutBuilder(builder: (context, constraints) {
+      if (constraints.maxWidth < 235 ||
+          MediaQuery.textScalerOf(context).scale(14) > 20) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [for (final tile in tiles) Padding(
+            padding: const EdgeInsets.only(bottom: 8), child: tile,
+          )],
+        );
+      }
+      return IntrinsicHeight(child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (var i = 0; i < tiles.length; i++) ...[
+            if (i != 0) const SizedBox(width: 8),
+            Expanded(child: tiles[i]),
           ],
-        ),
+        ],
+      ));
+    });
+  }
+
+  Widget _tile(IconData icon, Color color, String value, String label, String detail) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 12),
+      decoration: BoxDecoration(
+        color: NotelColors.surfaceHigh,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: NotelColors.cardBorder),
       ),
-      actions: [
-        TextButton(
-          onPressed: _saving ? null : () => Navigator.pop(context),
-          child: Text(
-            'Cancel',
-            style: TextStyle(color: NotelColors.textSecondary),
-          ),
-        ),
-        TextButton(
-          onPressed: _saving ? null : _save,
-          child: const Text(
-            'Save',
-            style: TextStyle(
-              color: NotelColors.primary,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-        ),
-      ],
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, color: color, size: 22),
+          const SizedBox(height: 8),
+          Text(value, textAlign: TextAlign.center, style: TextStyle(
+            color: NotelColors.textPrimary, fontWeight: FontWeight.w700, fontSize: 16,
+          )),
+          const SizedBox(height: 5),
+          Text(label, textAlign: TextAlign.center, style: TextStyle(
+            color: NotelColors.textPrimary, fontSize: 12,
+          )),
+          const SizedBox(height: 4),
+          Text(detail, textAlign: TextAlign.center, style: TextStyle(
+            color: NotelColors.textSecondary, fontSize: 11,
+          )),
+        ],
+      ),
     );
   }
 }

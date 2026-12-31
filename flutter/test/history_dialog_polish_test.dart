@@ -221,63 +221,40 @@ void main() {
   });
 
   group('entry detail dialog (approved mock, 360dp)', () {
-    testWidgets(
-        'renders all chips wrapped inside the dialog — nothing clips, '
-        'no overflow at 360dp', (tester) async {
+    testWidgets('read-only details then one horizontally scrolling edit row',
+        (tester) async {
       final server = _FakeServer([_entry()]);
       await _openDialogAt360(tester, server);
-
-      // Mock chrome: drag handle, search field with the Juno-pending
-      // hint, divider, clock icon, actions.
-      expect(
-        find.byKey(const ValueKey('history_detail_drag_handle')),
-        findsOneWidget,
-      );
+      expect(find.byKey(const ValueKey('history_detail_drag_handle')), findsOneWidget);
+      expect(find.byTooltip('Edit'), findsOneWidget);
+      expect(find.byTooltip('Close'), findsOneWidget);
+      expect(find.text('HEALTH CONTEXT'), findsOneWidget);
+      expect(find.text('Heart rate'), findsOneWidget);
+      expect(find.text('Calories'), findsOneWidget);
+      expect(find.text('HR spikes'), findsOneWidget);
+      expect(find.byKey(const ValueKey('history_category_search_field')), findsNothing);
+      expect(find.byType(Divider), findsOneWidget);
+      expect(find.byIcon(Icons.access_time), findsOneWidget);
+      await tester.tap(find.byTooltip('Edit'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Edit'), findsNothing);
+      expect(find.byTooltip('Save'), findsOneWidget);
+      expect(find.byTooltip('Cancel edit'), findsOneWidget);
+      expect(find.text('HEALTH CONTEXT'), findsNothing);
       final searchField = tester.widget<TextField>(
         find.byKey(const ValueKey('history_category_search_field')),
       );
-      expect(
-        searchField.decoration?.hintText,
-        TODO_JUNO_HISTORY_CATEGORY_SEARCH_HINT,
+      expect(searchField.decoration?.hintText, TODO_JUNO_HISTORY_CATEGORY_SEARCH_HINT);
+      final scroll = tester.widget<SingleChildScrollView>(
+        find.byKey(const ValueKey('history_category_scroll')),
       );
-      expect(TODO_JUNO_HISTORY_CATEGORY_SEARCH_HINT, 'Search categories');
-      expect(find.byType(Divider), findsOneWidget);
-      expect(find.byIcon(Icons.access_time), findsOneWidget);
-      expect(find.text('Edit'), findsOneWidget);
-      expect(find.text('Close'), findsOneWidget);
-      // Entry text renders once (PR #70 dedupe path untouched).
-      expect(find.text('feeling very tired today'), findsWidgets);
-
-      // Every category chip is present…
-      const labels = [
-        'General',
-        'Symptoms',
-        'Food & Eating',
-        'Medications',
-        'Sleep & Recovery',
-        'Mood & Energy',
-      ];
-      for (final label in labels) {
-        expect(pickerChip(label), findsOneWidget, reason: label);
-      }
-      // …inside the dialog's bounds (no chip clipped at its edge)…
-      final dialogRect = tester.getRect(find.byType(Dialog));
-      for (final label in labels) {
-        final rect = tester.getRect(pickerChip(label));
-        expect(rect.left, greaterThanOrEqualTo(dialogRect.left),
-            reason: '$label left');
-        expect(rect.right, lessThanOrEqualTo(dialogRect.right),
-            reason: '$label right');
-        expect(rect.bottom, lessThanOrEqualTo(dialogRect.bottom),
-            reason: '$label bottom');
-      }
-      // …wrapped onto more than one row…
+      expect(scroll.scrollDirection, Axis.horizontal);
+      const labels = ['General', 'Symptoms', 'Food & Eating',
+        'Medications', 'Sleep & Recovery', 'Mood & Energy'];
       final rowTops = {
         for (final label in labels) tester.getTopLeft(pickerChip(label)).dy,
       };
-      expect(rowTops.length, greaterThan(1));
-      // …and the current category carries the check mark.
-      expect(find.byIcon(Icons.check), findsOneWidget);
+      expect(rowTops, hasLength(1));
       expect(tester.takeException(), isNull);
     });
 
@@ -285,6 +262,8 @@ void main() {
         (tester) async {
       final server = _FakeServer([_entry()]);
       await _openDialogAt360(tester, server);
+      await tester.tap(find.byTooltip('Edit'));
+      await tester.pumpAndSettle();
 
       await tester.enterText(
         find.byKey(const ValueKey('history_category_search_field')),
@@ -307,17 +286,38 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('tapping a wrapped chip still saves the category change',
+    testWidgets('save changes both fields together; cancel changes neither',
         (tester) async {
       final server = _FakeServer([_entry()]);
       await _openDialogAt360(tester, server);
-
+      await tester.tap(find.byTooltip('Edit'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const ValueKey('entry_text_editor')), 'Updated log');
+      await tester.enterText(find.byKey(const ValueKey('history_category_search_field')), 'General');
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(pickerChip('General'));
       await tester.tap(pickerChip('General'));
       await tester.pumpAndSettle();
-
+      expect(server.capturedPosts, isEmpty);
+      await tester.tap(find.byTooltip('Cancel edit'));
+      await tester.pumpAndSettle();
+      expect(server.capturedPosts, isEmpty);
+      expect(find.byTooltip('Edit'), findsOneWidget);
+      await tester.tap(find.byTooltip('Edit'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const ValueKey('entry_text_editor')), 'Updated log');
+      await tester.enterText(find.byKey(const ValueKey('history_category_search_field')), 'General');
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(pickerChip('General'));
+      await tester.tap(pickerChip('General'));
+      await tester.pump();
+      await tester.tap(find.byTooltip('Save'));
+      await tester.pumpAndSettle();
       expect(server.capturedPosts, hasLength(1));
       expect(server.capturedPosts.single['categoryId'], 7);
+      expect(server.capturedPosts.single['body'], 'Updated log');
       expect(server.capturedPosts.single['chips'], '["General"]');
+      expect(server.capturedPosts.single['timestamp'], _entry()['timestamp']);
       expect(tester.takeException(), isNull);
     });
   });

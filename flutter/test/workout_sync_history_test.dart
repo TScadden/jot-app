@@ -212,8 +212,8 @@ void main() {
       // Provenance only — NOT the locked treatment: the category
       // picker and Edit affordance render, and the check-in
       // locked note never appears on a synced entry.
-      expect(find.text('CHANGE CATEGORY'), findsOneWidget);
-      expect(find.text('Edit'), findsOneWidget);
+      expect(find.text('CHANGE CATEGORY'), findsNothing);
+      expect(find.byTooltip('Edit'), findsOneWidget);
       expect(
         find.text(
             'This entry was logged automatically and cannot be edited.'),
@@ -395,6 +395,8 @@ void main() {
       expect(find.text('SYNCED FROM HEALTH CONNECT'), findsOneWidget);
       // The category picker keeps the REAL category: Symptoms is
       // listed (and selected) in the picker.
+      await tester.tap(find.byTooltip('Edit'));
+      await tester.pumpAndSettle();
       expect(pickerChip('Symptoms'), findsOneWidget);
       expect(pickerChip('General'), findsOneWidget);
       expect(pickerChip('Exercise'), findsOneWidget);
@@ -417,6 +419,8 @@ void main() {
         findsOneWidget,
       );
       // Real category (General, id 7) is the picker's selection.
+      await tester.tap(find.byTooltip('Edit'));
+      await tester.pumpAndSettle();
       expect(pickerChip('General'), findsOneWidget);
       expect(pickerChip('Symptoms'), findsOneWidget);
     });
@@ -457,7 +461,13 @@ void main() {
 
       await tester.tap(find.text('Walking · 34 min'));
       await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Edit'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const ValueKey('history_category_search_field')), 'Symptoms');
+      await tester.pumpAndSettle();
       await tester.tap(pickerChip('Symptoms'));
+      await tester.pump();
+      await tester.tap(find.byTooltip('Save'));
       await tester.pumpAndSettle();
 
       // The shipped category-edit semantics apply (chips replaced
@@ -465,7 +475,7 @@ void main() {
       expect(server.capturedPosts, hasLength(1));
       expect(server.capturedPosts.single['categoryId'], 3);
       expect(server.capturedPosts.single['chips'], '["Symptoms"]');
-      await tester.tap(find.text('Close'));
+      await tester.tap(find.byTooltip('Close'));
       await tester.pumpAndSettle();
       // …the entry survives in the list…
       expect(find.text('Walking · 34 min'), findsOneWidget);

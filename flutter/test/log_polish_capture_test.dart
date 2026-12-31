@@ -188,7 +188,7 @@ void main() {
     await tester.pumpAndSettle();
     await shot('history_entry_sheet');
 
-    await tester.tap(find.text('Close'));
+    await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
 
     await pump(TrendsScreen(backend: _backend()), dock: false);

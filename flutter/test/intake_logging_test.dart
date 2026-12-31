@@ -1082,11 +1082,13 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.textContaining('fluidMl'), findsNothing);
-      expect(find.text('Edit'), findsOneWidget);
+      expect(find.byTooltip('Edit'), findsOneWidget);
 
       // Edit routes to the intake editor sheet (not free text):
       // changing the amount rewrites body + payload together.
-      await tester.tap(find.text('Edit'));
+      await tester.tap(find.byTooltip('Edit'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Edit intake'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('Log intake'), findsWidgets);
@@ -1122,7 +1124,11 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
       }
+      await tester.enterText(find.byKey(const ValueKey('history_category_search_field')), 'Symptoms');
+      await tester.pumpAndSettle();
       await tester.tap(pickerChip('Symptoms'));
+      await tester.pump();
+      await tester.tap(find.byTooltip('Save'));
       await _pumpUntil(
         tester,
         () => server.entries.single['categoryId'] == 3,
