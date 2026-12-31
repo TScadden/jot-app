@@ -9,6 +9,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'hc_coverage_store.dart';
 import 'health_history_store.dart';
 import 'health_history_sync.dart';
+import 'process_exit_reasons.dart';
 import 'tabs_backend.dart';
 
 /// Device diagnostics upload (Dec 19, 2026).
@@ -83,6 +84,7 @@ class DeviceDiagnosticsUpload {
     } catch (_) {}
     final now = DateTime.now();
     final startedAt = HealthHistorySync.captureStartedAtMs;
+    final exits = await ProcessExitReasons.instance.read();
     return {
       'v': 1,
       'trigger': trigger,
@@ -112,6 +114,20 @@ class DeviceDiagnosticsUpload {
       // nothing for any handler to catch.
       'lastFatal': CrashBreadcrumbStore.instance.lastFatal,
       'uncleanExitAtMs': CrashBreadcrumbStore.instance.uncleanExitAtMs,
+      // And what Android says killed it (Dec 31, 2026). `uncleanExitAtMs`
+      // alone cannot tell a low-memory kill from a native crash, an ANR
+      // or the user swiping the app away, and those need different
+      // fixes. Codes and counters only; never the system's free-text
+      // description. Empty off Android or when the read fails.
+      'exits': [
+        for (final exit in exits)
+          {
+            ...exit,
+            if (exit['reason'] is int)
+              'reasonName':
+                  ProcessExitReasons.reasonName(exit['reason'] as int),
+          },
+      ],
     };
   }
 }

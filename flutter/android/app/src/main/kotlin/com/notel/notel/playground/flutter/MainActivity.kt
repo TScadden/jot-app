@@ -68,6 +68,10 @@ class MainActivity : FlutterFragmentActivity() {
         // gate stays closed there — that is the point) and
         // com.notel.notel in the prod build.
         const val APP_INFO_CHANNEL = "com.notel.notel/app_info"
+        // How many historical process exits to carry. Android keeps far
+        // more; the diagnostics payload is capped at 16 KB server-side
+        // and the newest few are what names a crash the user just saw.
+        const val EXIT_REASON_LIMIT = 5
         // Round 48: BP CSV import cap, same as native MAX_CSV_FILE_BYTES.
         private const val MAX_CSV_FILE_BYTES = 5 * 1024 * 1024
         // Round 65: knowledge-document pick cap (see doc picker).
@@ -864,6 +868,22 @@ class MainActivity : FlutterFragmentActivity() {
                             result.error("PACKAGE_NAME_FAILED", e.message, null)
                         }
                     }
+                    // Crash breadcrumb, Dec 31 2026: a process the system
+                    // kills throws nothing, so Dart's own breadcrumb can
+                    // only say "this run never said goodbye" and never WHY.
+                    // Android itself keeps the answer — ActivityManager's
+                    // historical exit reasons name a low-memory kill, a
+                    // native crash, an ANR or a plain user stop. Codes,
+                    // counters and times only: the system's `description`
+                    // string is free text and is never read, so nothing
+                    // here can carry health data.
+                    "getExitReasons" -> {
+                        try {
+                            result.success(recentExitReasons())
+                        } catch (e: Exception) {
+                            result.error("EXIT_REASONS_FAILED", e.javaClass.simpleName, null)
+                        }
+                    }
                     "setKeepScreenOn" -> {
                         val on = call.argument<Boolean>("on") == true
                         if (on) {
@@ -876,6 +896,37 @@ class MainActivity : FlutterFragmentActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    /// The most recent process exits Android recorded for this app,
+    /// newest first, at most [EXIT_REASON_LIMIT]. Empty below API 30,
+    /// where the system keeps no such history.
+    ///
+    /// Reason and importance are the platform's own integer codes
+    /// (ApplicationExitInfo.REASON_* / RunningAppProcessInfo.IMPORTANCE_*),
+    /// `pssKb`/`rssKb` are the memory the process held when it went, and
+    /// `atMs` is wall-clock. The system's human-readable `description` is
+    /// deliberately NOT read: it is free text that could quote anything
+    /// the process was doing, and the codes already say what died.
+    private fun recentExitReasons(): List<Map<String, Any?>> {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) {
+            return emptyList()
+        }
+        val am = getSystemService(android.content.Context.ACTIVITY_SERVICE)
+            as? android.app.ActivityManager ?: return emptyList()
+        val exits = am.getHistoricalProcessExitReasons(
+            packageName, 0, EXIT_REASON_LIMIT,
+        )
+        return exits.map { info ->
+            mapOf(
+                "reason" to info.reason,
+                "status" to info.status,
+                "importance" to info.importance,
+                "pssKb" to info.pss,
+                "rssKb" to info.rss,
+                "atMs" to info.timestamp,
+            )
+        }
     }
 
     /// Round 48: launches the system file picker and returns the

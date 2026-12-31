@@ -1,10 +1,12 @@
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:tabs_lab/src/data/device_diagnostics_upload.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/process_exit_reasons.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 
 import 'test_helpers.dart';
@@ -68,6 +70,41 @@ void main() {
     expect(run['capture'], 'foreground');
     expect(run['elapsedMs'], 4000);
     // Encodes as JSON, and well under the server's 16 KB cap.
+    expect(utf8.encode(jsonEncode(snap)).length, lessThan(16 * 1024));
+  });
+
+  test('Android exit reasons ride along, named, and stay small', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const channel = MethodChannel('com.notel.notel/app_info');
+    ProcessExitReasons.debugSupportedOverride = true;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method != 'getExitReasons') return null;
+      return [
+        {'reason': 3, 'pssKb': 412000, 'atMs': 1798676206632},
+      ];
+    });
+    addTearDown(() {
+      ProcessExitReasons.debugSupportedOverride = null;
+      messenger.setMockMethodCallHandler(channel, null);
+    });
+
+    final store = HealthHistoryStore.testInstance();
+    final values = <String, String>{};
+    store.debugSetStore(
+      read: (k) async => values[k],
+      write: (k, v) async => values[k] = v,
+      delete: (k) async => values.remove(k),
+    );
+    final snap = await DeviceDiagnosticsUpload.instance
+        .buildSnapshot('app-open', history: store);
+
+    final exits = snap['exits'] as List;
+    expect(exits, hasLength(1));
+    // A session reading the snapshot can tell a memory kill from a
+    // native crash without the platform docs open.
+    expect((exits.single as Map)['reasonName'], 'low-memory');
+    expect((exits.single as Map)['pssKb'], 412000);
     expect(utf8.encode(jsonEncode(snap)).length, lessThan(16 * 1024));
   });
 }
