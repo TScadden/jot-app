@@ -67,6 +67,15 @@ class WrappedShareService {
     return _defaultShare(file);
   }
 
+  /// Each video job owns its temporary frames, so a second share or
+  /// navigation cannot overwrite them. The caller removes this directory.
+  static Future<Directory> createVideoWorkDirectory() async {
+    final root = _dirOverride != null
+        ? await _dirOverride!()
+        : await getTemporaryDirectory();
+    return root.createTemp('wrapped-export-');
+  }
+
   /// Renders [boundaryKey]'s RepaintBoundary to a PNG file in the
   /// temp directory, named for [card] alone — slide N's export
   /// carries no data beyond slide N's face (D-7: image, filename
@@ -76,6 +85,7 @@ class WrappedShareService {
     GlobalKey boundaryKey, {
     required WrappedCard card,
     required int year,
+    Directory? outputDirectory,
   }) async {
     final context = boundaryKey.currentContext;
     if (context == null) return null;
@@ -91,9 +101,9 @@ class WrappedShareService {
         .whenComplete(image.dispose);
     if (byteData == null) return null;
     final bytes = byteData.buffer.asUint8List();
-    final dir = _dirOverride != null
+    final dir = outputDirectory ?? (_dirOverride != null
         ? await _dirOverride!()
-        : await getTemporaryDirectory();
+        : await getTemporaryDirectory());
     // J-5 ruled filename form: tabs-wrapped-{year}-{cardId}.png
     // (hyphens, no user identifier).
     final file = File(
