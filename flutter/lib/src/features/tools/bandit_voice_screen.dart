@@ -199,10 +199,14 @@ class _BanditVoiceScreenState extends State<BanditVoiceScreen>
           setState(() { _caption = ''; _phase = 'Speaking'; });
           break;
         case 'assistant_delta':
-          if (text is String) setState(() {
-            _caption = '$_caption$text';
-            if (_caption.length > 3000) _caption = _caption.substring(_caption.length - 3000);
-          });
+          if (text is String) {
+            setState(() {
+              _caption = '$_caption$text';
+              if (_caption.length > 3000) {
+                _caption = _caption.substring(_caption.length - 3000);
+              }
+            });
+          }
           break;
         case 'assistant_final':
           if (text is String) setState(() => _caption = text);
@@ -413,7 +417,7 @@ class _BanditVoiceScreenState extends State<BanditVoiceScreen>
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 24),
                     child: Column(children: [
-                      const Text('Your microphone audio and transcripts go through Tabs to Meta Muse for voice processing; relevant answers may also be spoken by Muse. Meta may retain content for safety and legal requirements. Tabs does not save this call or its transcript. Connected time uses your shared daily Bandit AI budget. Voice mode is read-only; continue in chat to approve actions.',
+                      const Text('Your microphone audio and transcripts go through Tabs to Meta Muse. For health questions, Google Gemini may use your permitted Tabs and Health Connect data; its answer may include health data sent to Muse for spoken playback. Meta Standard does not train on this content but may retain it for safety or legal requirements. Tabs does not save voice calls. Mute or end anytime. Voice mode is read-only.',
                         style: TextStyle(color: white, fontSize: 12), textAlign: TextAlign.center),
                       const SizedBox(height: 8),
                       FilledButton(onPressed: _start,
