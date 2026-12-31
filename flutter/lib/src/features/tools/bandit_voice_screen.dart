@@ -351,14 +351,18 @@ class _BanditVoiceScreenState extends State<BanditVoiceScreen>
         ),
         child: SafeArea(
           child: LayoutBuilder(builder: (context, constraints) {
-            final artHeight = (constraints.maxHeight * .45)
-                .clamp(80.0, constraints.maxWidth * .98).toDouble();
+            final showingConsent = _canStart && !_starting && !_live;
+            final artHeight = (constraints.maxHeight * (showingConsent ? .30 : .45))
+                .clamp(0.0, constraints.maxWidth * .98).toDouble();
             return Column(
               children: [
                 Expanded(
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(24, 24, 24, 8),
-                    child: Column(
+                    child: SingleChildScrollView(
+                      reverse: _live,
+                      child: Column(
+                      mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Container(
@@ -374,20 +378,16 @@ class _BanditVoiceScreenState extends State<BanditVoiceScreen>
                           ]),
                         ),
                         const SizedBox(height: 16),
-                        Expanded(
-                          child: SingleChildScrollView(
-                            reverse: _live,
-                            child: Text(
+                        Text(
                               _error ?? (_caption.isNotEmpty ? _caption : _live
                                 ? 'Talk to Bandit.' : _starting ? 'Connecting…' :
                                 'Talk to Bandit'),
                               key: const ValueKey('bandit_voice_caption'),
                               style: const TextStyle(color: white, fontSize: 28,
                                   fontWeight: FontWeight.w400, height: 1.18),
-                            ),
-                          ),
                         ),
                       ],
+                      ),
                     ),
                   ),
                 ),
@@ -413,12 +413,17 @@ class _BanditVoiceScreenState extends State<BanditVoiceScreen>
                     ),
                   ),
                 ),
-                if (_canStart && !_starting && !_live)
+                if (showingConsent)
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 24),
                     child: Column(children: [
-                      const Text('Your microphone audio and transcripts go through Tabs to Meta Muse. For health questions, Google Gemini may use your permitted Tabs and Health Connect data; its answer may include health data sent to Muse for spoken playback. Meta Standard does not train on this content but may retain it for safety or legal requirements. Tabs does not save voice calls. Mute or end anytime. Voice mode is read-only.',
-                        style: TextStyle(color: white, fontSize: 12), textAlign: TextAlign.center),
+                      ConstrainedBox(
+                        constraints: BoxConstraints(maxHeight: constraints.maxHeight * .24),
+                        child: const SingleChildScrollView(
+                          child: Text('Your microphone audio and transcripts go through Tabs to Meta Muse. For health questions, Google Gemini may use your permitted Tabs and Health Connect data; its answer may include health data sent to Muse for spoken playback. Meta Standard does not train on this content but may retain it for safety or legal requirements. Tabs does not save voice calls. Mute or end anytime. Voice mode is read-only.',
+                            style: TextStyle(color: white, fontSize: 12), textAlign: TextAlign.center),
+                        ),
+                      ),
                       const SizedBox(height: 8),
                       FilledButton(onPressed: _start,
                           child: const Text('Agree & start call')),
