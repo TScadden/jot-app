@@ -129,7 +129,10 @@ class _BanditVoiceScreenState extends State<BanditVoiceScreen>
         return;
       }
       if (await widget.backend.captureCoachActionSession() != owner ||
-          !mounted || gen != _generation) return;
+          !mounted || gen != _generation) {
+        if (mounted) _failed('Your account changed. Open voice again.');
+        return;
+      }
       final pending = WebSocket.connect(
         widget.backend.banditVoiceEndpoint.toString(),
         headers: {'Authorization': 'BanditVoice $ticket'},
@@ -160,7 +163,9 @@ class _BanditVoiceScreenState extends State<BanditVoiceScreen>
         _checkingOwner = true;
         try {
           if (await widget.backend.captureCoachActionSession() != owner &&
-              mounted && gen == _generation) _failed('Your account changed.');
+              mounted && gen == _generation) {
+            _failed('Your account changed.');
+          }
         } finally { _checkingOwner = false; }
       });
     } catch (_) {

@@ -3411,7 +3411,9 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
       builder: (_) => BanditVoiceScreen(backend: _backend),
     ));
     if (!mounted || draft == null || draft.trim().isEmpty ||
-        !await _matchesPreferenceSession(session)) return;
+        !await _matchesPreferenceSession(session)) {
+      return;
+    }
     if (mounted) setState(() => _input.text = draft);
   }
 

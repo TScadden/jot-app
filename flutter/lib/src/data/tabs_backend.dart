@@ -2287,7 +2287,7 @@ class TabsBackend {
     serverError ??= response.body.isEmpty ? null : response.body;
     return (
       statusCode: response.statusCode,
-      body: path == '/api/ai/coach' && decoded?['code'] == 'BANDIT_BUDGET_EXHAUSTED'
+      body: path == '/api/ai/coach' && response.headers['x-coach-error-code'] == 'BANDIT_BUDGET_EXHAUSTED'
           ? const {'code': 'BANDIT_BUDGET_EXHAUSTED'} : null,
       serverError: serverError,
       transportFailure: null,
