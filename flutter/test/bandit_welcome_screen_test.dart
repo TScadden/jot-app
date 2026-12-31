@@ -62,6 +62,37 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('welcome feather masks track the painted image on phones and tablets',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    for (final viewport in [
+      const Size(320, 560),
+      const Size(412, 915),
+      const Size(800, 1024),
+    ]) {
+      tester.view.physicalSize = viewport;
+      await tester.pumpWidget(MaterialApp(
+        home: BanditWelcomeScreen(onGoogle: () {}, onEmail: () {}),
+      ));
+      await tester.pump();
+      final art = find.byWidgetPredicate((w) =>
+          w is Image && imageAssetName(w) == BanditWelcomeScreen.artworkAsset);
+      final artSize = tester.getSize(art);
+      expect(artSize.width / artSize.height, closeTo(841 / 946, .001));
+      for (final key in [
+        'welcome_art_vertical_fade',
+        'welcome_art_horizontal_fade',
+      ]) {
+        final mask = find.byKey(ValueKey(key));
+        expect(tester.widget<ShaderMask>(mask).blendMode, BlendMode.dstIn);
+        expect(tester.getRect(mask), tester.getRect(art));
+      }
+      expect(tester.takeException(), isNull);
+    }
+  });
+
   testWidgets('email entry offers login and returns to welcome via back',
       (tester) async {
     await tester.pumpWidget(MaterialApp(
