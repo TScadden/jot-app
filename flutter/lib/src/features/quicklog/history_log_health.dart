@@ -54,7 +54,9 @@ class HistoryLogHealth {
     final h = history ?? HealthHistoryStore.instance;
     final s = heart ?? HeartDaySeriesStore.instance;
     if (owner.isEmpty || h.ownerEmail != owner || !h.isWarmed ||
-        !await isCurrent()) return const HistoryLogHealth();
+        !await isCurrent()) {
+      return const HistoryLogHealth();
+    }
     final stamp = h.ownerStamp;
     if (stamp.email != owner || !h.isWarmed) return const HistoryLogHealth();
     final key = tabsDayFormat(DateTime.fromMillisecondsSinceEpoch(logMs));
@@ -73,7 +75,9 @@ class HistoryLogHealth {
       if (s.ownerEmail != owner) series = null;
     }
     if (!h.stampIsCurrent(stamp) || !await isCurrent() ||
-        !h.stampIsCurrent(stamp)) return const HistoryLogHealth();
+        !h.stampIsCurrent(stamp)) {
+      return const HistoryLogHealth();
+    }
     final candidate = series != null && series.hasVerifiedPrefix &&
         logMs >= series.verifiedFromMs! &&
         logMs < series.verifiedThroughMs!
