@@ -699,6 +699,12 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
   /// resolving after the load still resolves against the profile.
   String? _profileGender;
 
+  /// The connection/profile text the figure can be read off when the
+  /// gender field is blank: condition names and medication names from
+  /// the same sync pull (Dec 31, 2026).
+  List<String> _figureConditions = const [];
+  List<String> _figureMedications = const [];
+
   @override
   void initState() {
     super.initState();
@@ -736,6 +742,8 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
           () => _figure = resolveBodyFigure(
             override: override,
             profileGender: _profileGender,
+            conditions: _figureConditions,
+            medications: _figureMedications,
           ),
         );
       }
@@ -779,6 +787,11 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
       );
       local = evaluateBodyImpacts(rows, nowMs);
       _profileGender = fields?['gender']?.toString();
+      _figureConditions = [for (final c in conditions) c.name];
+      _figureMedications = [
+        for (final m in TabsBackend.decodeProfileList(fields?['medications']))
+          (m['name'] ?? m['medication'] ?? m['title'] ?? '').toString(),
+      ];
       setState(() {
         _conditions = conditions;
         _impacts = local;
@@ -789,6 +802,8 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
           _figure = resolveBodyFigure(
             override: _figureOverride,
             profileGender: _profileGender,
+            conditions: _figureConditions,
+            medications: _figureMedications,
           );
         }
         _workoutTable = table;

@@ -18,18 +18,93 @@ BodyFigureVariant? figureVariantFromGender(String? gender) {
   return null;
 }
 
-/// Figure resolution order (founder ruling, Nov 20, 2026):
+/// Terms in the profile/connection data that only one sex carries.
+/// Kept deliberately narrow: a wrong guess puts the wrong body on
+/// the screen, and the manual switch is always one tap away.
+const _femaleSignals = <String>[
+  'pregnan',
+  'postpartum',
+  'menstrua',
+  'menopaus',
+  'pcos',
+  'polycystic ovar',
+  'endometrios',
+  'ovarian',
+  'ovary',
+  'uterus',
+  'uterine',
+  'fibroid',
+  'cervix',
+  'cervical cancer',
+  'vulv',
+  'vaginal',
+  'hysterectom',
+  'birth control',
+  'contracepti',
+  'mirena',
+  'estradiol',
+  'estrogen',
+];
+
+const _maleSignals = <String>[
+  'prostat',
+  'bph',
+  'testicul',
+  'testes',
+  'erectile',
+  'vasectom',
+  'testosterone',
+];
+
+bool _hits(Iterable<String> text, List<String> terms) {
+  for (final raw in text) {
+    final t = raw.toLowerCase();
+    for (final term in terms) {
+      if (t.contains(term)) return true;
+    }
+  }
+  return false;
+}
+
+/// Reads the sex off what the connected apps and the synced profile
+/// already give us — the conditions list and the medications list —
+/// for the users who never filled the gender field in. Returns null
+/// when the data says nothing, or says both things at once: the
+/// caller then falls through to the default.
+BodyFigureVariant? figureVariantFromConnections({
+  Iterable<String> conditions = const [],
+  Iterable<String> medications = const [],
+}) {
+  final text = [...conditions, ...medications];
+  if (text.isEmpty) return null;
+  final female = _hits(text, _femaleSignals);
+  final male = _hits(text, _maleSignals);
+  if (female == male) return null; // nothing, or a contradiction
+  return female ? BodyFigureVariant.female : BodyFigureVariant.male;
+}
+
+/// Figure resolution order (founder ruling, Nov 20, 2026; connection
+/// signals added Dec 31, 2026):
 /// 1. the manual switch on the Body screen (persisted override)
 ///    wins;
 /// 2. the profile gender when it resolves;
-/// 3. when the app does not know whether the user is a man or a
+/// 3. the sex the connected/synced data implies (conditions and
+///    medications);
+/// 4. when the app still cannot tell whether the user is a man or a
 ///    woman, the figure defaults to the MAN figure.
 BodyFigureVariant resolveBodyFigure({
   BodyFigureVariant? override,
   String? profileGender,
+  Iterable<String> conditions = const [],
+  Iterable<String> medications = const [],
 }) {
   if (override != null) return override;
-  return figureVariantFromGender(profileGender) ?? BodyFigureVariant.male;
+  return figureVariantFromGender(profileGender) ??
+      figureVariantFromConnections(
+        conditions: conditions,
+        medications: medications,
+      ) ??
+      BodyFigureVariant.male;
 }
 
 /// Persists the manual figure switch. Injectable storage following
