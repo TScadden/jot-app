@@ -82,9 +82,10 @@ void main() {
       final body = requests.single;
       if (premium || internal) {
         expect(body['coachEvidence'], isTrue);
+        expect(body['appointmentBackfillVersion'], 1);
         expect(body['calendarConnected'], isFalse);
       } else {
-        for (final key in ['coachEvidence', 'calendarConnected', 'timeZone']) {
+        for (final key in ['coachEvidence', 'calendarConnected', 'timeZone', 'appointmentBackfillVersion']) {
           expect(body.containsKey(key), isFalse);
         }
       }
