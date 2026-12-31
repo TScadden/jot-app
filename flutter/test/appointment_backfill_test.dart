@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
@@ -389,6 +390,15 @@ void main() {
   ]) {
     testWidgets('backfill card: connection=$connected owner changed=$ownerChanged approve=$approve', (tester) async {
       FlutterSecureStorage.setMockInitialValues({});
+      const timezoneChannel = MethodChannel('flutter_timezone');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(timezoneChannel, (call) async {
+        if (call.method == 'getLocalTimezone') {
+          return <String, Object?>{'identifier': 'America/Denver'};
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(timezoneChannel, null));
       await tester.binding.setSurfaceSize(const Size(800, 1100));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       final backend = _BackfillBackend();
@@ -419,7 +429,7 @@ void main() {
       if (approve && connected && !ownerChanged) {
         expect(calendar.lastTitle, 'Checkup');
         expect(calendar.lastCalendar, 'Household');
-        expect(repo.rows, hasLength(1));
+        expect(repo.rows, hasLength(1), reason: tester.widgetList<Text>(find.byType(Text)).map((t) => t.data).join(' | '));
         expect(repo.rows.single.event.providerLabel, 'Dr Example');
         expect(find.text('✓ Backfill Processed'), findsOneWidget);
         expect(find.textContaining('Added 1 past appointment'), findsOneWidget);
