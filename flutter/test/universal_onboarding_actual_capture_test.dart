@@ -14,6 +14,7 @@ import 'package:tabs_lab/src/data/onboarding_store.dart';
 import 'package:tabs_lab/src/data/onboarding_sync_outbox.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/auth/email_verification_screen.dart';
+import 'package:tabs_lab/src/features/onboarding/bandit_onboarding_style.dart';
 import 'package:tabs_lab/src/features/home/home_screen.dart';
 import 'package:tabs_lab/src/features/shell/main_shell.dart';
 import 'package:tabs_lab/src/theme/notel_theme.dart';
@@ -157,6 +158,7 @@ void main() {
         debugShowCheckedModeBanner: false,
         home: AppFlow(
           universalOnboarding: true,
+          banditWelcome: true,
           bootstrapSession: (email: null),
           authApi: auth,
           sessionStore: session,
@@ -171,6 +173,13 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(seconds: 5));
     await tester.pump(const Duration(seconds: 1));
+    await pumpUntil(find.text('Welcome\nto Tabs'));
+    noHomeYet();
+    await capture('00-welcome');
+    await tap(find.byKey(const ValueKey('welcome_email')));
+    await pumpUntil(find.byKey(const ValueKey('welcome_choose_login')));
+    await capture('00b-account-choice');
+    await tap(find.byKey(const ValueKey('welcome_choose_login')));
     await pumpUntil(find.text('Welcome Back'));
     noHomeYet();
     await capture('01-login');
@@ -230,6 +239,7 @@ void main() {
     await tap(find.text('Skip for now'));
     await pumpUntil(find.byType(HomeScreen));
     expect(find.byType(MainShell), findsOneWidget);
+    expect(BanditOnboardingStyle.enabled(tester.element(find.byType(HomeScreen))), isFalse);
     expect(notifications.requestCount, 0);
     expect(outbox.staged?.containsKey('conditions'), false);
     expect(outbox.staged?['userContext'],

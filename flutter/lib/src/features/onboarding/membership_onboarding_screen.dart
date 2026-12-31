@@ -12,6 +12,7 @@ import 'package:tabs_lab/src/features/billing/billing_plans_panel.dart';
 import 'package:tabs_lab/src/features/billing/revenuecat_plans_panel.dart';
 import 'package:tabs_lab/src/features/billing/tier_compare_table.dart';
 import 'package:tabs_lab/src/features/onboarding/onboarding_header.dart';
+import 'package:tabs_lab/src/features/onboarding/bandit_onboarding_style.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 /// Round 32 — port of native `MembershipOnboardingScreen.kt` (route
@@ -147,7 +148,7 @@ class _MembershipOnboardingScreenState
       showDialog<void>(
         context: context,
         builder: (dialogContext) => AlertDialog(
-          backgroundColor: NotelColors.surface,
+          backgroundColor: BanditOnboardingStyle.surface(context),
           title: Text(
             'App Store',
             style: TextStyle(
@@ -177,7 +178,7 @@ class _MembershipOnboardingScreenState
     showDialog<void>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        backgroundColor: NotelColors.surface,
+        backgroundColor: BanditOnboardingStyle.surface(context),
         title: Text(
           'Google Play',
           style: TextStyle(
@@ -214,7 +215,7 @@ class _MembershipOnboardingScreenState
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return BanditOnboardingScaffold(
       backgroundColor: NotelColors.palette.background,
       body: SafeArea(
         child: Padding(
@@ -240,7 +241,7 @@ class _MembershipOnboardingScreenState
                           gradient: RadialGradient(
                             colors: [
                               NotelColors.primary.withValues(alpha: 0.6),
-                              NotelColors.surface,
+                              BanditOnboardingStyle.surface(context),
                             ],
                           ),
                         ),
@@ -340,9 +341,7 @@ class _MembershipOnboardingScreenState
                       style: FilledButton.styleFrom(
                         backgroundColor: NotelColors.primary,
                         foregroundColor: Colors.white,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(24),
-                        ),
+                        shape: BanditOnboardingStyle.buttonShape(context, 24),
                       ),
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.center,
@@ -489,7 +488,7 @@ class _PlanCard extends StatelessWidget {
         decoration: BoxDecoration(
           color: selected
               ? NotelColors.primary.withValues(alpha: 0.08)
-              : NotelColors.surfaceHigh,
+              : BanditOnboardingStyle.surfaceHigh(context),
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
             color: selected

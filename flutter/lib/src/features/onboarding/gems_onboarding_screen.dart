@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'package:tabs_lab/src/features/onboarding/onboarding_header.dart';
+import 'package:tabs_lab/src/features/onboarding/bandit_onboarding_style.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/widgets/image_decode_bounds.dart';
 
@@ -21,7 +22,7 @@ class GemsOnboardingScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return BanditOnboardingScaffold(
       backgroundColor: NotelColors.palette.background,
       body: SafeArea(
         child: Padding(
@@ -148,9 +149,9 @@ class _GemsCard extends StatelessWidget {
       width: double.infinity,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: NotelColors.surface,
+        color: BanditOnboardingStyle.surface(context),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: NotelColors.cardBorder),
+        border: Border.all(color: BanditOnboardingStyle.border(context)),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
@@ -160,7 +161,7 @@ class _GemsCard extends StatelessWidget {
             height: 52,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              color: NotelColors.surfaceHigh,
+              color: BanditOnboardingStyle.surfaceHigh(context),
             ),
             child: customIcon != null
                 ? Center(child: customIcon)

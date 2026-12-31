@@ -20,6 +20,7 @@ import 'package:tabs_lab/src/features/onboarding/profile_setup_screen.dart';
 import 'package:tabs_lab/src/features/onboarding/setup_loading_screen.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/features/onboarding/onboarding_header.dart';
+import 'package:tabs_lab/src/features/onboarding/bandit_onboarding_style.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 /// The flow3 onboarding steps (founder, Nov 19, 2026):
@@ -348,7 +349,7 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
   }
 
   Widget _notificationStep() {
-    return Scaffold(
+    return BanditOnboardingScaffold(
       backgroundColor: NotelColors.palette.background,
       body: SafeArea(
         child: Padding(
@@ -587,7 +588,7 @@ class _TrackingGoalsStepState extends State<_TrackingGoalsStep> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) => BanditOnboardingScaffold(
     backgroundColor: NotelColors.palette.background,
     body: SafeArea(
       minimum: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
@@ -615,7 +616,7 @@ class _TrackingGoalsStepState extends State<_TrackingGoalsStep> {
                   Padding(
                     padding: const EdgeInsets.only(bottom: 8),
                     child: Material(
-                      color: NotelColors.surface,
+                      color: BanditOnboardingStyle.surface(context),
                       borderRadius: BorderRadius.circular(14),
                       child: CheckboxListTile(
                         key: ValueKey('tracking_goal_$label'),

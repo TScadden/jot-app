@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/auth/auth_top_logo_header.dart';
+import 'package:tabs_lab/src/features/onboarding/bandit_onboarding_style.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 /// VC 100134 Package C — email verification by code.
@@ -445,7 +446,7 @@ class _EmailVerificationScreenState extends State<EmailVerificationScreen> {
         if (didPop) return;
         onEscape?.call();
       },
-      child: Scaffold(
+      child: BanditOnboardingScaffold(
         backgroundColor: NotelColors.palette.background,
         body: SafeArea(
           child: LayoutBuilder(
@@ -542,9 +543,9 @@ class _EmailVerificationScreenState extends State<EmailVerificationScreen> {
       key: const ValueKey('verify_card'),
       width: double.infinity,
       decoration: BoxDecoration(
-        color: NotelColors.surface,
+        color: BanditOnboardingStyle.surface(context),
         borderRadius: BorderRadius.circular(28),
-        border: Border.all(color: NotelColors.cardBorder, width: 1),
+        border: Border.all(color: BanditOnboardingStyle.border(context), width: 1),
         boxShadow: [
           BoxShadow(
             // Same value as LoginScreen's card shadow literal,
@@ -614,9 +615,7 @@ class _EmailVerificationScreenState extends State<EmailVerificationScreen> {
               style: ElevatedButton.styleFrom(
                 backgroundColor: NotelColors.primary,
                 foregroundColor: NotelColors.background,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                ),
+                shape: BanditOnboardingStyle.buttonShape(context, 16),
                 elevation: 0,
               ),
               child: _isVerifying

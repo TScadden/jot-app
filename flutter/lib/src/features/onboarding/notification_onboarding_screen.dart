@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'package:tabs_lab/src/data/notification_service.dart';
 import 'package:tabs_lab/src/features/onboarding/onboarding_header.dart';
+import 'package:tabs_lab/src/features/onboarding/bandit_onboarding_style.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 /// Round 32 — port of native `NotificationOnboardingScreen.kt`
@@ -88,7 +89,7 @@ class _NotificationOnboardingScreenState
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return BanditOnboardingScaffold(
       backgroundColor: NotelColors.palette.background,
       body: SafeArea(
         child: Padding(
@@ -107,9 +108,9 @@ class _NotificationOnboardingScreenState
                   child: Container(
                     width: double.infinity,
                     decoration: BoxDecoration(
-                      color: NotelColors.surface,
+                      color: BanditOnboardingStyle.surface(context),
                       borderRadius: BorderRadius.circular(32),
-                      border: Border.all(color: NotelColors.cardBorder),
+                      border: Border.all(color: BanditOnboardingStyle.border(context)),
                     ),
                     padding: const EdgeInsets.symmetric(
                       vertical: 32,
@@ -141,11 +142,9 @@ class _NotificationOnboardingScreenState
                           child: FilledButton(
                             onPressed: _requesting ? null : _onAllow,
                             style: FilledButton.styleFrom(
-                              backgroundColor: NotelColors.surfaceHigh,
+                              backgroundColor: BanditOnboardingStyle.surfaceHigh(context),
                               foregroundColor: NotelColors.primary,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(16),
-                              ),
+                              shape: BanditOnboardingStyle.buttonShape(context, 16),
                               textStyle: const TextStyle(
                                 fontSize: 16,
                                 fontWeight: FontWeight.bold,
@@ -171,13 +170,11 @@ class _NotificationOnboardingScreenState
                             onPressed:
                                 _requesting ? null : widget.onSkip,
                             style: FilledButton.styleFrom(
-                              backgroundColor: NotelColors.surfaceHigh
+                              backgroundColor: BanditOnboardingStyle.surfaceHigh(context)
                                   .withValues(alpha: 0.5),
                               foregroundColor:
                                   NotelColors.primary.withValues(alpha: 0.8),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(16),
-                              ),
+                              shape: BanditOnboardingStyle.buttonShape(context, 16),
                               textStyle: const TextStyle(
                                 fontSize: 16,
                                 fontWeight: FontWeight.w500,

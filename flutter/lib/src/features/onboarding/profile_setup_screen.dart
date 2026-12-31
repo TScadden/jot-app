@@ -6,6 +6,7 @@ import 'package:tabs_lab/src/data/onboarding_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/voice_input.dart';
 import 'package:tabs_lab/src/features/onboarding/onboarding_header.dart';
+import 'package:tabs_lab/src/features/onboarding/bandit_onboarding_style.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 import 'package:tabs_lab/src/widgets/image_decode_bounds.dart';
@@ -283,7 +284,7 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
     await showDialog<void>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        backgroundColor: NotelColors.surface,
+        backgroundColor: BanditOnboardingStyle.surface(context),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(20),
         ),
@@ -320,7 +321,7 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
     final (feedbackText, feedbackColor) = _feedback;
     final count = _wordCount;
     final denominator = count > 100 ? count : 100;
-    return Scaffold(
+    return BanditOnboardingScaffold(
       backgroundColor: NotelColors.palette.background,
       body: SafeArea(
         child: Padding(
@@ -352,6 +353,9 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
                     children: [
                       const SizedBox(height: 16),
                       // Cheer Bandit over a soft purple radial glow.
+                      if (BanditOnboardingStyle.enabled(context))
+                        const BanditOnboardingAccent(height: 128)
+                      else
                       Container(
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
@@ -463,9 +467,9 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
                       const SizedBox(height: 10),
                       Container(
                         decoration: BoxDecoration(
-                          color: NotelColors.surface,
+                          color: BanditOnboardingStyle.surface(context),
                           borderRadius: BorderRadius.circular(16),
-                          border: Border.all(color: NotelColors.cardBorder),
+                          border: Border.all(color: BanditOnboardingStyle.border(context)),
                         ),
                         child: Column(
                           children: [
@@ -598,9 +602,7 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
                       foregroundColor: Colors.white,
                       disabledBackgroundColor:
                           NotelColors.primary.withValues(alpha: 0.4),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(24),
-                      ),
+                      shape: BanditOnboardingStyle.buttonShape(context, 24),
                     ),
                     child: _saving
                         ? const SizedBox(
@@ -656,10 +658,10 @@ class _QuickPickChip extends StatelessWidget {
       child: Material(
         color: selected
             ? NotelColors.primary.withValues(alpha: 0.18)
-            : NotelColors.surface,
+            : BanditOnboardingStyle.surface(context),
         shape: StadiumBorder(
           side: BorderSide(
-            color: selected ? NotelColors.primary : NotelColors.cardBorder,
+            color: selected ? NotelColors.primary : BanditOnboardingStyle.border(context),
           ),
         ),
         child: InkWell(

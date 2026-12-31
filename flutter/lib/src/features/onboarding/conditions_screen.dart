@@ -8,6 +8,7 @@ import 'package:tabs_lab/src/data/onboarding_store.dart';
 import 'package:tabs_lab/src/data/onboarding_condition_catalog.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/onboarding/onboarding_header.dart';
+import 'package:tabs_lab/src/features/onboarding/bandit_onboarding_style.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 /// Round 32 — port of native `ConditionsScreen.kt` (route
@@ -208,7 +209,7 @@ class _OnboardingConditionsScreenState
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return BanditOnboardingScaffold(
       backgroundColor: NotelColors.palette.background,
       body: SafeArea(
         child: _searching ? _buildSearch() : _buildMain(),
@@ -258,7 +259,7 @@ class _OnboardingConditionsScreenState
           ),
           const SizedBox(height: 20),
           Material(
-            color: NotelColors.surface,
+            color: BanditOnboardingStyle.surface(context),
             borderRadius: BorderRadius.circular(16),
             child: InkWell(
               borderRadius: BorderRadius.circular(16),
@@ -294,9 +295,9 @@ class _OnboardingConditionsScreenState
               child: Container(
                 width: double.infinity,
                 decoration: BoxDecoration(
-                  color: NotelColors.surface,
+                  color: BanditOnboardingStyle.surface(context),
                   borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: NotelColors.cardBorder),
+                  border: Border.all(color: BanditOnboardingStyle.border(context)),
                 ),
                 padding: const EdgeInsets.all(16),
                 child: Column(
@@ -360,7 +361,7 @@ class _OnboardingConditionsScreenState
                                       vertical: 10,
                                     ),
                                     decoration: BoxDecoration(
-                                      color: NotelColors.surfaceHigh
+                                      color: BanditOnboardingStyle.surfaceHigh(context)
                                           .withValues(alpha: 0.4),
                                       borderRadius: BorderRadius.circular(12),
                                     ),
@@ -434,7 +435,7 @@ class _OnboardingConditionsScreenState
           Row(
             children: [
               Material(
-                color: NotelColors.surfaceHigh,
+                color: BanditOnboardingStyle.surfaceHigh(context),
                 shape: const CircleBorder(),
                 child: InkWell(
                   customBorder: const CircleBorder(),
@@ -517,7 +518,7 @@ class _OnboardingConditionsScreenState
             child: ListView.separated(
               itemCount: results.length,
               separatorBuilder: (_, _) => Divider(
-                color: NotelColors.surfaceHigh.withValues(alpha: 0.5),
+                color: BanditOnboardingStyle.surfaceHigh(context).withValues(alpha: 0.5),
                 height: 1,
               ),
               itemBuilder: (context, index) {

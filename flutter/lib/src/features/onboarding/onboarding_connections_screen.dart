@@ -5,6 +5,7 @@ import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/features/connections/tracker_setup_button.dart';
 import 'package:tabs_lab/src/features/connections/health_connect_disclosure.dart';
 import 'package:tabs_lab/src/features/onboarding/onboarding_header.dart';
+import 'package:tabs_lab/src/features/onboarding/bandit_onboarding_style.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 /// Round 32 — port of native's onboarding `ConnectionsScreen.kt`
@@ -240,7 +241,7 @@ class _OnboardingConnectionsScreenState
       context: context,
       builder: (dialogContext) => AlertDialog(
         key: const ValueKey('connections_skip_warning'),
-        backgroundColor: NotelColors.surface,
+        backgroundColor: BanditOnboardingStyle.surface(context),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(24),
         ),
@@ -325,9 +326,7 @@ class _OnboardingConnectionsScreenState
                   style: FilledButton.styleFrom(
                     backgroundColor: NotelColors.primary,
                     foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(24),
-                    ),
+                    shape: BanditOnboardingStyle.buttonShape(context, 24),
                   ),
                   child: const Text(
                     'Connect instead',
@@ -389,7 +388,7 @@ class _OnboardingConnectionsScreenState
     }
   }
 
-  Widget _universalPicker() => Scaffold(
+  Widget _universalPicker() => BanditOnboardingScaffold(
         backgroundColor: NotelColors.palette.background,
         body: SafeArea(
           child: Padding(
@@ -426,7 +425,7 @@ class _OnboardingConnectionsScreenState
   @override
   Widget build(BuildContext context) {
     if (widget.universalPicker) return _universalPicker();
-    return Scaffold(
+    return BanditOnboardingScaffold(
       backgroundColor: NotelColors.palette.background,
       body: SafeArea(
         child: Padding(
@@ -532,7 +531,7 @@ class _OnboardingConnectionsScreenState
                   decoration: BoxDecoration(
                     color: NotelColors.success.withValues(alpha: 0.15),
                     borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: NotelColors.cardBorder),
+                    border: Border.all(color: BanditOnboardingStyle.border(context)),
                   ),
                   padding: const EdgeInsets.all(16),
                   child: Text(
