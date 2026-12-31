@@ -3141,6 +3141,29 @@ class TabsBackend {
   Future<bool> isMembershipSessionCurrent(int generation) async =>
       await captureMembershipSessionGeneration() == generation;
 
+  /// Pin a Wrapped export to the session which presented its deck. Old
+  /// installs may not have a stored account ID yet; when there is one,
+  /// a mismatched deck must never be uploaded under the current token.
+  Future<int?> captureWrappedExportSession(String payloadOwner) async {
+    try {
+      return await _sessionStore.withCredentials((generation) async {
+        if (generation == null || !_matchesExpectedGeneration(generation)) {
+          return null;
+        }
+        final token = await _sessionStore.readToken();
+        final owner = (await _sessionStore.readUserId() ?? '').trim();
+        if (token == null || token.trim().isEmpty ||
+            payloadOwner.trim().isEmpty ||
+            (owner.isNotEmpty && owner != payloadOwner.trim())) {
+          return null;
+        }
+        return generation;
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<({bool? allowed, bool fallbackAllowed, String? message})>
       fetchBanditMembershipProbe(int generation) async {
     final response = await _sendAuthedDetailed(
