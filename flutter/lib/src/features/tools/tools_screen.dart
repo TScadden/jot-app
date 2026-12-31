@@ -20,7 +20,6 @@ import 'package:tabs_lab/src/features/tools/blood_pressure_tool_screen.dart';
 import 'package:tabs_lab/src/features/tools/body_info_screen.dart';
 import 'package:tabs_lab/src/features/tools/food_screen.dart';
 import 'package:tabs_lab/src/features/tools/habits_screen.dart';
-import 'package:tabs_lab/src/features/tools/health_coach_screen.dart';
 import 'package:tabs_lab/src/features/tools/health_records_screen.dart';
 import 'package:tabs_lab/src/features/tools/key_metrics_screen.dart';
 import 'package:tabs_lab/src/features/tools/labs_screen.dart';
@@ -89,7 +88,7 @@ class ToolTile {
   /// Identifies tools with core Premium AI actions. The outline is shown
   /// only to a confirmed free account; it is not an authorization gate.
   bool get hasPremiumActions => const {
-    'project_focus', 'tips_and_tricks', 'health_coach', 'food',
+    'project_focus', 'tips_and_tricks', 'food',
   }.contains(id);
 }
 
@@ -140,12 +139,6 @@ const List<ToolTile> defaultToolTiles = [
     'Tips and Tricks',
     Icons.lightbulb,
     'Master your data',
-  ),
-  ToolTile(
-    'health_coach',
-    'Health Coach',
-    Icons.question_mark,
-    'Personalized Advice',
   ),
   ToolTile('key_metrics', 'Key Metrics', Icons.bar_chart, 'Your Body Data'),
   ToolTile('trends', 'Trends', Icons.trending_up, 'Patterns over time'),
@@ -772,10 +765,6 @@ class _ToolsScreenState extends State<ToolsScreen>
           pushUpScreenBuilder: widget.pushUpScreenBuilder,
         ),
       'tips_and_tricks' => TipsTricksScreen(
-          billingService: widget.billingService,
-          revenueCatService: widget.revenueCatService,
-        ),
-      'health_coach' => HealthCoachScreen(
           billingService: widget.billingService,
           revenueCatService: widget.revenueCatService,
         ),

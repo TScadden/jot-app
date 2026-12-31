@@ -100,7 +100,7 @@ void main() {
     // Bento redesign (Dec 18, 2026): the tools with a live glance
     // lead so they fill the featured cards; the rest keep the
     // native order.
-    test('has all 16 tiles in bento order', () {
+    test('has all 15 tiles in bento order', () {
       final ids = defaultToolTiles.map((t) => t.id).toList();
       expect(ids, [
         'habits',
@@ -113,7 +113,6 @@ void main() {
         'project_focus',
         'body_info',
         'tips_and_tricks',
-        'health_coach',
         'key_metrics',
         'trends',
         'food',
@@ -142,7 +141,6 @@ void main() {
       expect(byId['research']!.description, 'Health research library');
       expect(byId['runs']!.description, 'Imported runs & heart rate');
       expect(byId['tips_and_tricks']!.description, 'Master your data');
-      expect(byId['health_coach']!.description, 'Personalized Advice');
       expect(byId['key_metrics']!.description, 'Your Body Data');
       expect(byId['trends']!.description, 'Patterns over time');
     });
@@ -281,7 +279,7 @@ void main() {
   group('ToolsScreen widget', () {
     test('only core Premium AI tools are eligible for golden outlines', () {
       expect(defaultToolTiles.where((t) => t.hasPremiumActions).map((t) => t.id),
-          ['project_focus', 'tips_and_tricks', 'health_coach', 'food']);
+          ['project_focus', 'tips_and_tricks', 'food']);
       expect(labsToolTile.hasPremiumActions, isFalse);
     });
 
@@ -684,6 +682,19 @@ void main() {
       expect(find.text('Done'), findsOneWidget);
     });
   });
+  testWidgets('Health Coach is Home-only; stale Tools order and search cannot restore it',
+      (tester) async {
+    final store = _memoryStore();
+    await store.saveOrder(['health_coach', 'notes', 'habits']);
+    await _pumpTools(tester, store);
+    expect(_firstToolId(tester), 'notes');
+    await tester.enterText(
+        find.byKey(const ValueKey('tools_search')), 'Health Coach');
+    await tester.pumpAndSettle();
+    expect(find.text('Health Coach'), findsNothing);
+    expect(defaultToolTiles.any((tile) => tile.id == 'health_coach'), isFalse);
+  });
+
   testWidgets('Push-Up View leaves the main grid and stale saved order',
       (tester) async {
     final store = _memoryStore();
