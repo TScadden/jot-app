@@ -39,9 +39,10 @@ class _RecordingBackend extends TabsBackend {
   }
 
   @override
-  Future<String?> postWrappedVideo(int year, List<File> frames) async {
+  Future<({String? url, String? diagnostic})> postWrappedVideo(
+      int year, List<File> frames) async {
     calls.add('video:$year');
-    return null;
+    return (url: null, diagnostic: null);
   }
 }
 
