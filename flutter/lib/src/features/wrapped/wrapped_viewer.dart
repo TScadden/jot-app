@@ -353,8 +353,10 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
       }
     } finally {
       if (exportHost != null) {
-        exportHost.remove();
-        exportHost.dispose();
+        try {
+          exportHost.remove();
+          exportHost.dispose();
+        } catch (_) {}
       }
       if (workDir != null) {
         try {
@@ -362,6 +364,28 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
         } catch (_) {}
       }
       _activeExports.value = {..._activeExports.value}..remove(key);
+    }
+  }
+
+  Future<void> _shareSavedVideo() async {
+    final file = _localVideoFile;
+    if (file == null || _sharing || _exporting) return;
+    final generation = await _presentedGeneration;
+    if (!mounted) return;
+    if (widget.videoUploader == null &&
+        (generation == null ||
+            !await _exportBackend.isMembershipSessionCurrent(generation))) {
+      return;
+    }
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    setState(() => _sharing = true);
+    try {
+      await WrappedShareService.shareFile(file);
+    } catch (_) {
+      if (mounted) setState(() => _videoError =
+          "Couldn't share your Wrapped video. Please try again.");
+    } finally {
+      if (mounted) setState(() => _sharing = false);
     }
   }
 
@@ -537,7 +561,7 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
             right: 64,
             child: IconButton(
               key: const ValueKey('wrappedExportVideoButton'),
-              tooltip: 'Export video',
+              tooltip: _localVideoFile == null ? 'Export video' : 'Share video',
               icon: _exporting
                   ? const SizedBox(
                       width: 22,
@@ -552,7 +576,8 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
                       size: 22,
                       color: Colors.white,
                     ),
-              onPressed: _exporting ? null : () => unawaited(_exportVideo()),
+              onPressed: _exporting || _sharing ? null : () => unawaited(
+                  _localVideoFile == null ? _exportVideo() : _shareSavedVideo()),
             ),
           ),
           if (_hasWatchableVideo)
