@@ -95,7 +95,7 @@ class BanditWelcomeScreen extends StatelessWidget {
                                       ),
                                     ],
                                   ),
-                                  const SizedBox(height: 22),
+                                  const SizedBox(height: 24),
                                   Semantics(
                                     header: true,
                                     child: Text(
