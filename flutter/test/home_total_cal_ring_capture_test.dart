@@ -1,7 +1,6 @@
 // Capture harness for the Dec 2026 Total cal ring gauge.
 // Runs only when TOTAL_CAL_CAPTURE_OUT is set.
 import 'dart:io';
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
