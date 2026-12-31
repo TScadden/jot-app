@@ -4272,7 +4272,10 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
         calendar: _calendar,
         timezoneName: () async {
           try {
-            final info = await FlutterTimezone.getLocalTimezone();
+            // The calendar read succeeded; a wedged optional timezone bridge
+            // must not leave an approved import indefinitely pending.
+            final info = await FlutterTimezone.getLocalTimezone()
+                .timeout(const Duration(seconds: 1));
             return info.identifier.isEmpty ? null : info.identifier;
           } catch (_) {
             return null;
