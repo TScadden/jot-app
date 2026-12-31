@@ -210,6 +210,10 @@ class BanditWelcomeScreen extends StatelessWidget {
                                                 child: Text(
                                                   'Continue with Google',
                                                   textAlign: TextAlign.center,
+                                                  style: TextStyle(
+                                                    fontSize: 16,
+                                                    fontWeight: FontWeight.w600,
+                                                  ),
                                                 ),
                                               ),
                                             ],
@@ -227,7 +231,13 @@ class BanditWelcomeScreen extends StatelessWidget {
                                         fontWeight: FontWeight.w600,
                                       ),
                                     ),
-                                    child: const Text('Log in / Sign up'),
+                                    child: const Text(
+                                      'Log in / Sign up',
+                                      style: TextStyle(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
                                   ),
                                 ],
                               ),

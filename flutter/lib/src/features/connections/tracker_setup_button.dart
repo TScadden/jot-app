@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 import '../../theme/notel_colors.dart';
+import '../../widgets/image_decode_bounds.dart';
+import '../onboarding/bandit_onboarding_style.dart';
 
 enum HealthPickerSource { phone, oura, googleHealth, garmin, galaxy, withings }
 
@@ -24,6 +26,8 @@ class UniversalHealthPicker extends StatelessWidget {
     required this.onContinue,
     required this.onSkip,
     this.verifySource,
+    this.skipLabel,
+    this.onManageAccess,
   });
 
   final bool isIOS;
@@ -35,6 +39,8 @@ class UniversalHealthPicker extends StatelessWidget {
   final Future<void> Function() onContinue;
   final VoidCallback onSkip;
   final HealthPickerVerifier? verifySource;
+  final String? skipLabel;
+  final VoidCallback? onManageAccess;
 
   @override
   Widget build(BuildContext context) {
@@ -76,6 +82,11 @@ class UniversalHealthPicker extends StatelessWidget {
                     verifySource: verifySource,
                   ),
                 ),
+              if (onManageAccess != null)
+                TextButton(
+                  onPressed: onManageAccess,
+                  child: const Text('Manage access in Settings'),
+                ),
               const SizedBox(height: 8),
               Text(
                 'Available data depends on your phone and tracker. '
@@ -90,7 +101,7 @@ class UniversalHealthPicker extends StatelessWidget {
         OutlinedButton(
           key: const ValueKey('universal_health_skip'),
           onPressed: onSkip,
-          child: Text(isConnected ? 'Continue' : 'Skip for now'),
+          child: Text(skipLabel ?? (isConnected ? 'Continue' : 'Skip for now')),
         ),
       ],
     );
@@ -119,7 +130,7 @@ class TrackerSetupButton extends StatelessWidget {
         context: context,
         isScrollControlled: true,
         useSafeArea: true,
-        backgroundColor: NotelColors.surface,
+        backgroundColor: BanditOnboardingStyle.surface(context),
         builder: (_) => FractionallySizedBox(
           heightFactor: .78,
           child: ListView(
@@ -172,6 +183,50 @@ String _name(HealthPickerSource option) => switch (option) {
   HealthPickerSource.withings => 'Withings',
 };
 
+/// Brand artwork identifies the actual apps users connect. These bundled
+/// icons are not connection evidence or a claim of vendor partnership.
+class HealthProviderIcon extends StatelessWidget {
+  const HealthProviderIcon({
+    super.key,
+    required this.source,
+    required this.isIOS,
+    this.size = 36,
+  });
+
+  final HealthPickerSource source;
+  final bool isIOS;
+  final double size;
+
+  static String assetPath(HealthPickerSource source, {required bool isIOS}) {
+    final name = switch (source) {
+      HealthPickerSource.phone => isIOS ? 'apple_health' : 'health_connect',
+      HealthPickerSource.oura => 'oura',
+      HealthPickerSource.googleHealth => 'google_health',
+      HealthPickerSource.garmin => 'garmin_connect',
+      HealthPickerSource.galaxy => 'samsung_health',
+      HealthPickerSource.withings => 'withings',
+    };
+    return 'assets/health_providers/$name.png';
+  }
+
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+    borderRadius: BorderRadius.circular(size * .21),
+    child: Image.asset(
+      assetPath(source, isIOS: isIOS),
+      width: size,
+      height: size,
+      cacheWidth: imageDecodeExtent(38),
+      excludeFromSemantics: true,
+      errorBuilder: (_, _, _) => Icon(
+        Icons.monitor_heart_outlined,
+        size: size * .65,
+        color: NotelColors.textSecondary,
+      ),
+    ),
+  );
+}
+
 class _SourceRow extends StatelessWidget {
   const _SourceRow({
     required this.option,
@@ -185,15 +240,6 @@ class _SourceRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final image = switch (option) {
-      // Use only the current platform's authorized brand artwork.
-      HealthPickerSource.phone => isIOS ? 'apple_health' : 'health_connect',
-      HealthPickerSource.oura => 'oura',
-      HealthPickerSource.googleHealth => 'google_health',
-      HealthPickerSource.garmin => 'garmin_connect',
-      HealthPickerSource.galaxy => 'samsung_health',
-      HealthPickerSource.withings => null,
-    };
     final subtitle = switch (option) {
       HealthPickerSource.phone => 'Apple Health or Health Connect',
       HealthPickerSource.oura => 'Oura app',
@@ -205,24 +251,15 @@ class _SourceRow extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Material(
-        color: NotelColors.surface,
+        color: BanditOnboardingStyle.surface(context),
         borderRadius: BorderRadius.circular(16),
         child: ListTile(
           key: ValueKey('health_source_${option.name}'),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: NotelColors.cardBorder),
+            side: BorderSide(color: BanditOnboardingStyle.border(context)),
           ),
-          leading: image == null
-              ? const Icon(Icons.monitor_weight_outlined, size: 36)
-              : Image.asset(
-                  'assets/health_providers/$image.png',
-                  width: 36,
-                  height: 36,
-                  excludeFromSemantics: true,
-                  errorBuilder: (_, _, _) =>
-                      const Icon(Icons.monitor_heart_outlined),
-                ),
+          leading: HealthProviderIcon(source: option, isIOS: isIOS),
           title: Text(
             _name(option),
             style: TextStyle(color: NotelColors.textPrimary),
@@ -310,7 +347,7 @@ Future<void> _openGuide(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
-    backgroundColor: NotelColors.surface,
+    backgroundColor: BanditOnboardingStyle.surface(context),
     builder: (_) => _GuideSheet(
       source: source,
       hub: hub,

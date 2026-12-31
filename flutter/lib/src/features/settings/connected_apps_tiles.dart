@@ -214,36 +214,9 @@ class ConnectedAppIcon extends StatelessWidget {
   );
 }
 
-/// Brand artwork for a health source, falling back to a glyph where
-/// the repo carries no authorized artwork for that provider.
-Widget healthSourceIcon(HealthPickerSource source, {required bool isIOS}) {
-  final asset = switch (source) {
-    HealthPickerSource.phone => isIOS ? 'apple_health' : 'health_connect',
-    HealthPickerSource.oura => 'oura',
-    HealthPickerSource.googleHealth => 'google_health',
-    HealthPickerSource.garmin => 'garmin_connect',
-    HealthPickerSource.galaxy => 'samsung_health',
-    HealthPickerSource.withings => null,
-  };
-  if (asset == null) {
-    return Icon(
-      Icons.monitor_weight_outlined,
-      size: 22,
-      color: NotelColors.textSecondary,
-    );
-  }
-  return Image.asset(
-    'assets/health_providers/$asset.png',
-    width: 38,
-    height: 38,
-    excludeFromSemantics: true,
-    errorBuilder: (_, _, _) => Icon(
-      Icons.monitor_heart_outlined,
-      size: 22,
-      color: NotelColors.textSecondary,
-    ),
-  );
-}
+/// Shared exact app icon used by the onboarding provider picker as well.
+Widget healthSourceIcon(HealthPickerSource source, {required bool isIOS}) =>
+    HealthProviderIcon(source: source, isIOS: isIOS, size: 38);
 
 /// The three AI marks, overlapped, for the AI Apps tile (founder
 /// direction, Dec 26, 2026: "show 3 AIs. Chat, Claude, and muse icons

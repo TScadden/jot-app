@@ -22,7 +22,7 @@ jobs:
         run: |
           flutter pub get
           flutter analyze
-          flutter test --reporter expanded test/bandit_welcome_screen_test.dart test/login_screen_test.dart test/google_sign_in_r24_test.dart test/welcome_screen_test.dart test/universal_onboarding_flow_test.dart
+          flutter test --reporter expanded test/bandit_welcome_screen_test.dart test/login_screen_test.dart test/google_sign_in_r24_test.dart test/welcome_screen_test.dart test/universal_onboarding_flow_test.dart test/tracker_setup_button_test.dart
       - name: Capture actual app screens using only synthetic local data
         working-directory: flutter
         run: |

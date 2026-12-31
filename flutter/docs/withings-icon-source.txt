@@ -1,0 +1,6 @@
+Withings app launcher artwork for provider identification.
+Source: developer Withings' Google Play listing, com.withings.wiscale2
+https://play.google.com/store/apps/details?id=com.withings.wiscale2
+Downloaded 2026-12-30 from the listing's og:image on play-lh.googleusercontent.com.
+The app icon identifies the source and is not a statement of partnership or
+verification of a user's connection. Original 192 x 192 PNG, unchanged content.

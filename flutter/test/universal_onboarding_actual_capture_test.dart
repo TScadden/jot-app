@@ -9,6 +9,9 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:tabs_lab/main.dart';
 import 'package:tabs_lab/src/data/auth_api.dart';
+import 'package:tabs_lab/src/data/daily_score_background.dart';
+import 'package:tabs_lab/src/data/weekly_report_background.dart';
+import 'package:workmanager/workmanager.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/onboarding_store.dart';
 import 'package:tabs_lab/src/data/onboarding_sync_outbox.dart';
@@ -77,6 +80,29 @@ class _PreviewOutbox extends Fake implements OnboardingSyncOutbox {
 void main() {
   testWidgets('actual onboarding route through real Home, with optional PNG captures',
       (tester) async {
+    // This is an isolated UI journey, not an OS scheduling or health
+    // capture test. Avoid native Linux process launches and unavailable
+    // test-platform bridge timeouts, without bypassing the actual flow.
+    mockHealthConnectUnavailable();
+    mockHcPersistedGrantUnset();
+    DailyScoreBackgroundScheduler.debugSetWorkmanagerBridge(
+      initialize: () async {},
+      registerPeriodic: (_, _, {frequency, existingWorkPolicy}) async {},
+    );
+    DailyScoreBackgroundScheduler.debugSetWorkStateProbe(
+      readState: () async => 'ENQUEUED',
+      recordState: (_) async {},
+    );
+    WeeklyReportBackgroundScheduler.debugRegisterPeriodic = (
+      _, _, {
+      Duration frequency = const Duration(hours: 1),
+      ExistingPeriodicWorkPolicy existingWorkPolicy =
+          ExistingPeriodicWorkPolicy.update,
+    }) async {};
+    addTearDown(() {
+      DailyScoreBackgroundScheduler.debugResetWorkmanagerBridge();
+      WeeklyReportBackgroundScheduler.debugRegisterPeriodic = null;
+    });
     final captureDir = Platform.environment['ONBOARDING_CAPTURE_OUT'];
     final boundaryKey = GlobalKey();
     final storage = <String, String>{};
@@ -131,6 +157,16 @@ void main() {
 
     Future<void> capture(String label) async {
       if (captureDir == null) return;
+      // Decode the actual on-screen AssetImages before recording. A fake
+      // elapsed pump alone does not wait for the image codec's real IO.
+      final images = find.byType(Image).evaluate().toList();
+      await tester.runAsync(() async {
+        for (final element in images) {
+          final image = element.widget as Image;
+          await precacheImage(image.image, element);
+        }
+      });
+      await tester.pump(const Duration(milliseconds: 300));
       final boundary = boundaryKey.currentContext!.findRenderObject()! as RenderRepaintBoundary;
       await tester.runAsync(() async {
         final image = await boundary.toImage(pixelRatio: 2.5);

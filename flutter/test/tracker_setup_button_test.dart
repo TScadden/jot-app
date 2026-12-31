@@ -1,6 +1,14 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:tabs_lab/src/data/health_connect_service.dart';
+import 'package:tabs_lab/src/features/onboarding/bandit_onboarding_style.dart';
+import 'package:tabs_lab/src/features/onboarding/onboarding_connections_screen.dart';
+import 'package:tabs_lab/src/theme/notel_theme.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/features/connections/tracker_setup_button.dart';
+
+import 'onboarding_fix_vera_test.dart' show RecordingHC;
+import 'test_helpers.dart';
 
 void main() {
   Widget app({
@@ -46,6 +54,75 @@ void main() {
       );
       expect(find.text('Skip for now'), findsOneWidget);
     }
+  });
+
+  testWidgets('all six provider options render the correct bundled app icon',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(420, 1000);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    for (final ios in [false, true]) {
+      await tester.pumpWidget(app(isIOS: ios));
+      await tester.pumpAndSettle();
+      final expected = [
+        ios ? 'apple_health' : 'health_connect',
+        'oura', 'google_health', 'garmin_connect', 'samsung_health', 'withings',
+      ];
+      for (var index = 0; index < HealthPickerSource.values.length; index++) {
+        final row = source(HealthPickerSource.values[index]);
+        await tester.scrollUntilVisible(row, 150);
+        final logo = find.descendant(of: row, matching: find.byType(Image));
+        expect(logo, findsOneWidget);
+        final path = 'assets/health_providers/${expected[index]}.png';
+        expect(imageAssetName(tester.widget<Image>(logo)), path);
+        await tester.runAsync(() async {
+          expect((await rootBundle.load(path)).lengthInBytes, greaterThan(0));
+        });
+      }
+    }
+  });
+
+  testWidgets('themed pre-account picker keeps disclosure, grant-only reads and skip warning',
+      (tester) async {
+    final hc = RecordingHC(isIOS: false, granted: <String>{})
+      ..grantedOnRequest = HealthConnectService.requiredPermissions.toSet();
+    var advances = 0;
+    await tester.pumpWidget(MaterialApp(
+      theme: BanditOnboardingStyle.apply(notelDarkTheme()),
+      home: OnboardingConnectionsScreen(
+        onBack: () {},
+        onNavigateNext: () => advances++,
+        healthConnectService: hc,
+        preAccount: true,
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.byType(UniversalHealthPicker), findsOneWidget);
+    expect(hc.readProbeCalls, isEmpty);
+    await tester.tap(find.text('Skip for now'));
+    await tester.pumpAndSettle();
+    expect(find.text('Skip Health Connect?'), findsOneWidget);
+    expect(advances, 0);
+    await tester.tap(find.text('Connect instead'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(source(HealthPickerSource.phone));
+    await tester.tap(source(HealthPickerSource.phone));
+    await tester.pumpAndSettle();
+    expect(find.text('Check for data'), findsNothing);
+    await tester.tap(find.text('Continue to Health Connect'));
+    await tester.pumpAndSettle();
+    expect(find.text('Connect Health Connect?'), findsOneWidget);
+    expect(hc.calls, isNot(contains('requestPermissionsGrantOnly')));
+    await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
+    await tester.pumpAndSettle();
+    expect(hc.calls, contains('requestPermissionsGrantOnly'));
+    expect(hc.calls, isNot(contains('requestPermissions')));
+    expect(hc.readProbeCalls, isEmpty);
+    expect(find.text('Next'), findsOneWidget);
+    await tester.tap(find.text('Next'));
+    await tester.pump();
+    expect(advances, 1);
   });
 
   testWidgets('tracker guides do not request permission without confirmation',
