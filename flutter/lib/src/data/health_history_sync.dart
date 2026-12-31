@@ -352,15 +352,6 @@ class HealthHistorySync {
   @visibleForTesting
   static Duration passDeadline = const Duration(minutes: 6);
 
-  /// How far behind the clock today's heart coverage may be and
-  /// still set the Battery's zone minutes (see the gate in
-  /// [_recoverTodayBattery]). Wide enough for a watch that syncs
-  /// through Health Connect in its own time; short enough that
-  /// the zones are a picture of today rather than of this
-  /// morning.
-  @visibleForTesting
-  static Duration batteryTodayCoverageLag = const Duration(minutes: 45);
-
   /// How close to the clock the Battery's catch-up read tries to
   /// bring today's heart coverage, and how long one pass may
   /// spend getting it there (founder report, Dec 27, 2026: "this
@@ -3522,8 +3513,17 @@ class HealthHistorySync {
       if (!current()) return;
       var through = saved?.coveredThroughMs ?? start;
       if (through < start || through > cutoff) through = start;
+      // Every reading Heart already holds for today, not only the part
+      // under the coverage watermark (founder report, Dec 30, 2026).
+      // A partial spike pass stores the day's readings but does not
+      // advance `coveredThroughMs`, so the watermark can sit hours
+      // behind the readings themselves. Clipping to it made Battery
+      // count a fraction of a day Heart was painting in full. The
+      // accrual caps each gap at [EnergyBatteryConfig.segmentCapMinutes],
+      // so readings from beyond the watermark can only add the minutes
+      // they actually evidence.
       var samples = (saved?.samples ?? const <HrSample>[])
-          .where((s) => s.timeMs >= start && s.timeMs < through).toList();
+          .where((s) => s.timeMs >= start && s.timeMs < cutoff).toList();
       // Bound provider work to a single one-hour span to avoid repeatedly
       // exhausting the whole-day budget on a tracker with dense samples.
       // This branch runs only inside the existing capture single flight.
@@ -3598,20 +3598,33 @@ class HealthHistorySync {
       // none of it. The catch-up read above still aims at the
       // five-minute mark, so coverage keeps being pushed forward
       // whenever the provider has more to give.
-      if (!current() ||
-          through < cutoff - batteryTodayCoverageLag.inMilliseconds ||
-          samples.isEmpty) {
-        return;
-      }
+      //
+      // Dec 30, 2026 — the gate is gone. A 45-minute lag is still a
+      // lag the device can sit behind all day: on a phone whose
+      // captures stop short, the app-open recovery (which does no
+      // provider read at all) could only ever write when coverage
+      // happened to be fresh, so the founder's 6:16 PM Battery read
+      // 0m in every zone while Home counted 34 spikes for the same
+      // day. Stale coverage is not absent coverage. The only thing
+      // worth refusing is an empty day.
+      if (!current() || samples.isEmpty) return;
+      // The readings themselves are the evidence this update rests
+      // on, so the update is stamped at the last one, not at a
+      // watermark that may lag behind them.
+      final evidenceThrough = math.min(
+        cutoff,
+        math.max(through, samples.map((s) => s.timeMs).reduce(math.max) + 1),
+      );
       final previous = battery.peekDay(date);
-      if (previous != null && previous.computedAtMs >= through &&
+      if (previous != null && previous.computedAtMs >= evidenceThrough &&
           previous.rhrBaselineUsed != null &&
           previous.zoneMinutesRest + previous.zoneMinutesSteady +
               previous.zoneMinutesHigh + previous.zoneMinutesPeak > 0) {
         return;
       }
       await _updateBatteryForDay(
-        dateStr: date, todayStr: date, samples: samples, nowMs: through,
+        dateStr: date, todayStr: date, samples: samples,
+        nowMs: evidenceThrough,
         historyStamp: historyStamp, admission: admission,
         allowCalibrationUpdates: false,
       );

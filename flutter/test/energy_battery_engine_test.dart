@@ -301,11 +301,11 @@ void main() {
       expect(tick(end), 0.0);
       expect(tick(DateTime(2026, 12, 1, 19)), 0.0);
       for (final (remaining, state) in [
-        (41.01, BatteryPace.behind),
+        (41.01, BatteryPace.ahead),
         (41.0, BatteryPace.onPace),
         (40.0, BatteryPace.onPace),
         (39.0, BatteryPace.onPace),
-        (38.99, BatteryPace.ahead),
+        (38.99, BatteryPace.behind),
       ]) {
         expect(
           batteryPace(remainingPercent: remaining, tickPercent: tick(middle)),

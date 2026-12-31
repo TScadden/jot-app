@@ -425,4 +425,124 @@ void main() {
     expect((await r.store.readDay(_ds(nov19)))?.spikeCount, isNull);
     expect(r.coverage.marks[_ds(nov19)]?['spikeSummary'], isNull);
   });
+
+  /// STALE COVERAGE (founder report, Dec 30, 2026) — at 6:16 PM the
+  /// Battery screen read 0% spent and 0m in Rest, Steady, High and
+  /// Peak, while Home counted 34 HR spikes and a full day of calories
+  /// for the same date. Heart held the day; Battery refused it.
+  ///
+  /// The refusal was the app-open recovery's freshness gate: it
+  /// discarded the whole day unless the Heart cache's coverage
+  /// watermark was within 45 minutes of the clock. A partial spike
+  /// pass stores the day's readings without advancing that watermark,
+  /// so on a phone whose captures stop short the watermark sits hours
+  /// behind readings that are right there, and the one screen that
+  /// refused the data was the one that looked broken.
+  test('stale Heart coverage still gives Battery today\'s zone minutes',
+      () async {
+    final real = DateTime.now();
+    final now = DateTime(real.year, real.month, real.day, 18, 16);
+    final day = DateTime(now.year, now.month, now.day);
+    final date = _ds(now);
+    const owner = 'a@b.c';
+    final batteryDisk = <String, String>{};
+    final battery = EnergyBatteryStore.testInstance();
+    battery.debugSetStore(
+      read: (k) async => batteryDisk[k],
+      write: (k, v) async => batteryDisk[k] = v,
+      delete: (k) async => batteryDisk.remove(k),
+    );
+    await battery.warmFromDisk(currentEmail: owner);
+    for (var ago = 1; ago <= CALIBRATION_VALID_DAYS; ago++) {
+      final prior = DateTime(now.year, now.month, now.day - ago);
+      await battery.finalizeDay(
+        BatteryDaySummary(
+          date: _ds(prior), rhrBaselineUsed: 62, tHigh: 92, tPeak: 112,
+          b0InForce: 50, startPercent: 80, hold: BatteryHold.none,
+          scoreValue: 80, legsPresent: 3,
+          startTimestampMs: _ms(prior), euSpent: 50,
+          zoneMinutesRest: 400, zoneMinutesSteady: 100,
+          zoneMinutesHigh: 0, zoneMinutesPeak: 0,
+          endRemainingPercent: 25, crashFlag: false,
+          calibrationValidFlag: true, computedAtMs: _ms(prior),
+        ),
+        stamp: battery.ownerStamp,
+      );
+    }
+    await battery.updateCalibration(asOfDate: date, stamp: battery.ownerStamp);
+    expect(battery.calibration, isNotNull);
+
+    // The day Heart is painting: 07:00 through 17:40, a reading a
+    // minute, with a worked hour in the middle.
+    final samples = <HrSample>[
+      for (var minute = 7 * 60; minute < 17 * 60 + 40; minute++)
+        HrSample(
+          timeMs: _ms(day) + minute * Duration.millisecondsPerMinute,
+          bpm: minute >= 12 * 60 && minute < 13 * 60 ? 120 : 70,
+        ),
+    ];
+    final hc = _WalkHc(samples: samples);
+    final r = await rig(hc, battery: battery, captureNow: now);
+    await r.store.warmFromDisk(currentEmail: owner);
+    await r.store.mergeCaptureLeg(
+      [
+        for (var ago = 18; ago >= 0; ago--)
+          DailyBiometrics(
+            date: _ds(DateTime(now.year, now.month, now.day - ago)),
+            restingHrBpm: 62, sleepMinutes: 480, hrvRmssdMs: 50,
+          ),
+      ],
+      stamp: r.store.ownerStamp, obtainedAtMs: _ms(now),
+    );
+    await r.store.persistScore(date, dailyScore: 80, scoreSleep: 90,
+        scoreHrv: 75, scoreRestingHr: 75);
+
+    // The readings are saved, but the watermark is stuck at 2 AM —
+    // the device state a partial spike pass leaves behind.
+    await r.series.warmFromDisk(currentEmail: owner);
+    await r.series.writeDay(
+      dateStr: date, samples: samples,
+      coveredThroughMs: _ms(DateTime(now.year, now.month, now.day, 2)),
+      complete: false, ownerEmail: owner,
+    );
+    await r.series.pendingWrites;
+    expect(battery.peekDay(date), isNull);
+
+    // The app-open recovery alone — no provider read, no catch-up.
+    await r.sync.recoverTodayBatteryFromSavedHeart();
+
+    final summary = battery.peekDay(date);
+    expect(summary, isNotNull);
+    expect(summary!.zoneMinutesSteady + summary.zoneMinutesHigh +
+        summary.zoneMinutesPeak, greaterThan(0),
+        reason: 'the worked hour has to be counted');
+    expect(summary.euSpent, greaterThan(0));
+
+    final score = EnergyBatteryStore.scoreInputsFromHistory(
+      await r.store.readAll(), date,
+    );
+    final result = resolveTodayBattery(
+      store: battery, today: date, scoreInputs: score,
+      expectedOwnerEmail: owner, now: now,
+    );
+    expect(result.stackState.mode, BatteryStackMode.active);
+    expect(result.breakdownData.spentPercent, greaterThan(0));
+  });
+
+  /// A battery still at its starting percent late in the day is
+  /// AHEAD of the even-burn line, not behind it (founder report,
+  /// Dec 30, 2026: "Spent 0%" beside "Pace Behind").
+  test('an unspent battery in the evening reads as ahead of pace', () {
+    final day = DateTime(2026, 12, 30);
+    final pace = batteryPace(
+      remainingPercent: 75,
+      tickPercent: batteryPaceTickPercent(
+        startPercent: 75,
+        nowMs: _ms(DateTime(2026, 12, 30, 18, 16)),
+        wakingStartMs: _ms(DateTime(day.year, day.month, day.day, 7)),
+        wakingEndMs: _ms(DateTime(day.year, day.month, day.day, 23)),
+      ),
+    );
+    expect(pace, BatteryPace.ahead);
+  });
 }

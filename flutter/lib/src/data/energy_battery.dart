@@ -372,12 +372,21 @@ double batteryPaceTickPercent({
   return startPercent * (1 - fraction.clamp(0.0, 1.0));
 }
 
+/// Where the day stands against the even-burn line.
+///
+/// Read from the member's side (founder report, Dec 30, 2026): more
+/// battery left than the line means the day is being spent slower than
+/// budgeted, which is [BatteryPace.ahead]. Less left than the line means
+/// it is going faster than budgeted, which is [BatteryPace.behind]. The
+/// screen shows these words as they are, so they have to mean what a
+/// member would take them to mean: a battery at its full starting
+/// percent in the evening is ahead, never behind.
 BatteryPace batteryPace({
   required double remainingPercent,
   required double tickPercent,
 }) {
-  if (remainingPercent < tickPercent - 1.0) return BatteryPace.ahead;
-  if (remainingPercent > tickPercent + 1.0) return BatteryPace.behind;
+  if (remainingPercent > tickPercent + 1.0) return BatteryPace.ahead;
+  if (remainingPercent < tickPercent - 1.0) return BatteryPace.behind;
   return BatteryPace.onPace;
 }
 
