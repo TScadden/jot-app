@@ -1,9 +1,33 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/appointment_backfill.dart';
 import 'package:tabs_lab/src/data/calendar_service.dart';
 import 'package:tabs_lab/src/data/health_record_models.dart';
 import 'package:tabs_lab/src/data/health_records_repository.dart';
 import 'package:tabs_lab/src/features/tools/health_coach_screen.dart';
+
+class _BackfillBackend extends TabsBackend {
+  int generation = 1;
+  @override
+  Future<({String owner, int generation})?> captureCoachActionSession() async =>
+      (owner: 'fixture@example.test', generation: generation);
+  @override
+  Future<String?> readEmail() async => 'fixture@example.test';
+  @override
+  Future<bool> syncCoachSessions(List<Map<String, dynamic>> sessions) async => true;
+  @override
+  Future<bool> syncCoachMessages(List<Map<String, dynamic>> messages) async => true;
+  @override
+  Future<Map<String, dynamic>?> fetchSyncPull() async => {'profile': <String, dynamic>{}};
+  @override
+  Future<Map<String, dynamic>?> postAi(String path, Map<String, dynamic> body) async =>
+      {'result': 'Ordinary reply'};
+}
 
 class _Repository extends HealthRecordsRepository {
   _Repository({this.createFailure, this.failAfter});
@@ -332,15 +356,95 @@ void main() {
       );
     });
 
-    test('the prompt teaches the tag only when the calendar is on', () {
+    test('untrusted userContext never teaches the backfill action grammar', () {
       final on = coachEnrichedUserContext(
         null,
         now: now,
         calendarConnected: true,
       );
       final off = coachEnrichedUserContext(null, now: now);
-      expect(on, contains('PROPOSE_APPOINTMENT_BACKFILL'));
+      expect(on, isNot(contains('PROPOSE_APPOINTMENT_BACKFILL')));
       expect(off, isNot(contains('PROPOSE_APPOINTMENT_BACKFILL')));
     });
   });
+
+  const proposal = 'Review this. [PROPOSE_APPOINTMENT_BACKFILL:Checkup|Household|12|Dr Example]';
+  CoachChatMessage visibleDraft(String content) => CoachChatMessage(
+    id: 'backfill-card', sessionId: 'fixture-chat', role: 'coach',
+    content: content, timestamp: 1,
+  );
+
+  test('pending backfill is owner-session fenced just like other actions', () {
+    final shown = visibleDraft(proposal);
+    expect(stillPresentedBanditDraft(shown, 'backfill', 'fixture-chat', [shown]), isTrue);
+    expect(stillPresentedBanditDraft(shown, 'backfill', 'other-chat', [shown]), isFalse);
+    expect(stillPresentedBanditDraft(shown, 'backfill', 'fixture-chat', [shown, shown]), isFalse);
+    expect(stillPresentedBanditDraft(shown, 'backfill', 'fixture-chat', [
+      visibleDraft(proposal.replaceFirst('PROPOSE_', 'APPROVED_')),
+    ]), isFalse);
+  });
+
+  for (final (connected, ownerChanged, approve, timezoneStalls) in [
+    (true, false, true, false),
+    (true, false, true, true),
+    (false, false, true, false),
+    (true, true, true, false),
+    (true, false, false, false),
+  ]) {
+    testWidgets('backfill card: connection=$connected owner changed=$ownerChanged approve=$approve timezone stalls=$timezoneStalls', (tester) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      const timezoneChannel = MethodChannel('flutter_timezone');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final timezoneReply = Completer<Object?>();
+      messenger.setMockMethodCallHandler(timezoneChannel, (call) async {
+        if (call.method == 'getLocalTimezone') {
+          if (timezoneStalls) return timezoneReply.future;
+          return <String, Object?>{'identifier': 'America/Denver'};
+        }
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(timezoneChannel, null);
+        if (!timezoneReply.isCompleted) timezoneReply.complete(null);
+      });
+      await tester.binding.setSurfaceSize(const Size(800, 1100));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final backend = _BackfillBackend();
+      final repo = _Repository();
+      final calendar = _FakeCalendar(rows: [
+        _row(DateTime.now().subtract(const Duration(days: 10)), title: 'Checkup', calendarName: 'Household'),
+      ]);
+      await tester.pumpWidget(MaterialApp(home: CoachChatScreen(
+        accountEmail: 'fixture@example.test', backend: backend, sessionId: 'fixture-chat',
+        banditDesign: true,
+        // Navigation-time flag deliberately stale; the live resolver wins.
+        calendarConnected: !connected, calendarConnectedResolver: () async => connected,
+        calendarService: calendar, healthRecordsBuilder: () async => repo,
+        initialMessages: [visibleDraft(proposal)],
+      )));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      expect(calendar.lastTitle, isNull);
+      expect(repo.rows, isEmpty);
+      if (ownerChanged) backend.generation++;
+      final action = find.text(approve ? 'Approve' : 'Deny');
+      await tester.ensureVisible(action);
+      await tester.tap(action);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      if (approve && connected && !ownerChanged) {
+        expect(calendar.lastTitle, 'Checkup');
+        expect(calendar.lastCalendar, 'Household');
+        expect(repo.rows, hasLength(1), reason: tester.widgetList<Text>(find.byType(Text)).map((t) => t.data).join(' | '));
+        expect(repo.rows.single.event.providerLabel, 'Dr Example');
+        expect(find.text('✓ Backfill Processed'), findsOneWidget);
+        expect(find.textContaining('Added 1 past appointment'), findsOneWidget);
+      } else {
+        expect(calendar.lastTitle, isNull);
+        expect(repo.rows, isEmpty);
+      }
+    });
+  }
 }

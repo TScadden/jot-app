@@ -10,7 +10,7 @@ class CoachChatMetadataStore {
   static const _maxRows = 180;
   static const _actions = {
     'note', 'file', 'list', 'reminder', 'medication', 'logEntry', 'counter',
-    'calendar', 'calendarDelete',
+    'calendar', 'calendarDelete', 'backfill',
   };
 
   CoachChatMetadataStore._()

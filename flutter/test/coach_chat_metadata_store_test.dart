@@ -55,4 +55,22 @@ void main() {
     expect(await s.save(generation: epoch, email: 'a@example.test',
         sessionId: 'chat', messageId: 'late', evidence: evidence), isFalse);
   });
+
+  test('backfill approval and dismissal are restored only for the owner and chat', () async {
+    final s = open();
+    for (final (message, resolution) in [('added', 'APPROVED'), ('denied', 'DENIED')]) {
+      expect(await s.save(generation: s.generation, email: 'a@example.test',
+          sessionId: 'chat', messageId: message, action: 'backfill',
+          resolution: resolution), isTrue);
+    }
+    final reopened = open();
+    Future<Map<String, Map<String, dynamic>>> load(String owner, String session) =>
+        reopened.load(generation: reopened.generation, email: owner,
+            sessionId: session, messageIds: ['added', 'denied']);
+    final same = await load('a@example.test', 'chat');
+    expect(same['added']!['resolutions'], {'backfill': 'APPROVED'});
+    expect(same['denied']!['resolutions'], {'backfill': 'DENIED'});
+    expect(await load('b@example.test', 'chat'), isEmpty);
+    expect(await load('a@example.test', 'other'), isEmpty);
+  });
 }

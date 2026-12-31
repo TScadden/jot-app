@@ -810,11 +810,6 @@ If the user wants changes, simply generate a new revised [PROPOSE_CALENDAR_EVENT
 Format for Deleting Event: [PROPOSE_DELETE_CALENDAR_EVENT:Event Title|YYYY-MM-DD]
 If the user wants to cancel or delete an event, propose it using this tag.
 
-PAST APPOINTMENTS: If the user wants past appointments filled into their health records from their calendar, propose a backfill. Format: [PROPOSE_APPOINTMENT_BACKFILL:Exact Event Title|Calendar Name|MonthsBack|Provider]
-Use the event title EXACTLY as the user gave it — only events with that exact title are read, so a paraphrase finds nothing. Leave the calendar name empty if they did not name one. MonthsBack is a whole number of months to look back (12 for "the last year"); if they did not say, use 12. Leave the provider empty if they did not name a doctor or clinic.
-Example: the user says their appointments are all titled "Tyson's appointment" on their family calendar and are all with Dr. Brad, so propose [PROPOSE_APPOINTMENT_BACKFILL:Tyson's appointment|Family|12|Dr. Brad]
-Only events that have already happened are filled in, and each one is recorded once, so it is safe to propose this again later for newer appointments. Do NOT list or invent the individual appointments yourself — the app reads them from the calendar after the user approves. If the user has not said what the events are titled, ask for the exact title before proposing.
-
 CRITICAL RULES FOR READING & SCHEDULING EVENTS:
 1. When discussing or listing read-only calendar events (like those in the context above), DO NOT ALTER THEIR TITLES OR APPEND APP-SPECIFIC PHRASES. Use their exact names (e.g. if the event is "Physical therapy", call it "Physical therapy", not "Physical therapy for ehlers danlos syndrome").
 2. Use normal 12-hour time format with AM/PM (e.g., "02:30 PM") in your conversational responses.
@@ -1681,6 +1676,7 @@ bool stillPresentedBanditDraft(
     'counter' => proposal.counterStatus,
     'calendar' => proposal.calendarStatus,
     'calendarDelete' => proposal.calendarDeleteStatus,
+    'backfill' => proposal.backfillStatus,
     _ => CoachProposalStatus.none,
   }) == CoachProposalStatus.pending;
 }
@@ -1931,6 +1927,7 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
                   ownerEmail:
                       _resolvedAccountEmail ?? widget.accountEmail),
           calendarConnected: _calConnected,
+          calendarConnectedResolver: _settingsStore.getGoogleCalendarConnected,
           calendarEmail: _calEmail,
           sessionId: session?.id,
           sessionTitle: session?.title ?? 'New Chat',
@@ -2675,6 +2672,10 @@ class CoachChatScreen extends StatefulWidget {
   /// upcoming-events context, and calendar approvals.
   final bool calendarConnected;
 
+  /// Re-read the device connection flag on sends and backfill approval.
+  /// The parent may have been mounted before Settings connected Calendar.
+  final Future<bool> Function()? calendarConnectedResolver;
+
   /// The connected calendar account email (SettingsStore), passed
   /// to the bridge so its insert selection can prefer the calendar
   /// owned by this account, exactly like native.
@@ -2707,6 +2708,7 @@ class CoachChatScreen extends StatefulWidget {
     this.counterTombstoneIds,
     this.healthRecordsBuilder,
     this.calendarConnected = false,
+    this.calendarConnectedResolver,
     this.calendarEmail = '',
     this.sessionId,
     this.banditDesign = false,
@@ -3344,6 +3346,17 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
     );
   }
 
+  Future<bool> _readCalendarConnection() async {
+    final resolver = widget.calendarConnectedResolver;
+    if (resolver == null) return widget.calendarConnected;
+    try {
+      return await resolver().timeout(const Duration(seconds: 1));
+    } catch (_) {
+      // A stale or unavailable flag must not authorize a backfill.
+      return false;
+    }
+  }
+
   Future<String?> _readChatTimeZone() async {
     try {
       final info = await FlutterTimezone.getLocalTimezone()
@@ -3551,8 +3564,10 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
     // read permission is not granted the context is the unavailable
     // string, NEVER "No events found." (that string now means a
     // successful read that genuinely returned zero events).
+    final calendarConnected = await _readCalendarConnection();
+    if (!mounted) return;
     var calendarEventsContext = coachCalendarNotConnectedContext;
-    if (widget.calendarConnected) {
+    if (calendarConnected) {
       calendarEventsContext = !widget.banditDesign || banditExplicitCalendarRequest(text)
           ? await _calendar.upcomingEventsContext()
           : 'Calendar was not queried for this request.';
@@ -3569,14 +3584,17 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
       now: DateTime.now(),
       healthContext: _cachedHealthContext ?? '',
       memoryContext: preferenceContext,
-      calendarConnected: widget.calendarConnected,
+      calendarConnected: calendarConnected,
       calendarEventsContext: calendarEventsContext,
     );
     final body = {
       'messages': history,
       if (_pilot) 'coachEvidence': true,
       if (_pilot && timeZone != null) 'timeZone': timeZone,
-      if (_pilot) 'calendarConnected': widget.calendarConnected,
+      // The action protocol is negotiated separately from userContext, which
+      // the server correctly treats as untrusted and may omit on evidence turns.
+      if (_pilot) 'appointmentBackfillVersion': 1,
+      if (_pilot) 'calendarConnected': calendarConnected,
       'userContext': widget.banditDesign
           ? '$contextText\n\n$banditTabsFirstPolicy' : contextText,
       'knowledgeBase': kb.isEmpty ? null : kb,
@@ -3770,6 +3788,14 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
 
     setState(() => _actionBusy = true);
     try {
+      if (approve && kind == 'backfill') {
+        final connected = await _readCalendarConnection();
+        if (!mounted) return;
+        if (!connected) {
+          _snack(coachCalendarUnavailableMessage);
+          return;
+        }
+      }
       String? confirmation;
       if (approve) {
         // Round 54 — native's ask moment: calendar approvals first
@@ -4246,7 +4272,10 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
         calendar: _calendar,
         timezoneName: () async {
           try {
-            final info = await FlutterTimezone.getLocalTimezone();
+            // The calendar read succeeded; a wedged optional timezone bridge
+            // must not leave an approved import indefinitely pending.
+            final info = await FlutterTimezone.getLocalTimezone()
+                .timeout(const Duration(seconds: 1));
             return info.identifier.isEmpty ? null : info.identifier;
           } catch (_) {
             return null;
@@ -5737,7 +5766,7 @@ class _ChatBubble extends StatelessWidget {
               Text(
                   [
                     parsed.backfillCalendar == null
-                        ? 'Every calendar'
+                        ? 'Eligible connected calendars'
                         : '${parsed.backfillCalendar} calendar',
                     months == 12
                         ? 'the last year'
@@ -5757,7 +5786,7 @@ class _ChatBubble extends StatelessWidget {
           ));
         case CoachProposalStatus.approved:
           addCard(_ProposalBadge(
-              text: '✓ Appointments Added', color: NotelColors.success));
+              text: '✓ Backfill Processed', color: NotelColors.success));
         case CoachProposalStatus.denied:
           addCard(_ProposalBadge(
               text: '✗ Backfill Dismissed',
