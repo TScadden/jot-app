@@ -3593,8 +3593,8 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
       if (_pilot && timeZone != null) 'timeZone': timeZone,
       // The action protocol is negotiated separately from userContext, which
       // the server correctly treats as untrusted and may omit on evidence turns.
-      'appointmentBackfillVersion': 1,
-      'calendarConnected': calendarConnected,
+      if (_pilot) 'appointmentBackfillVersion': 1,
+      if (_pilot) 'calendarConnected': calendarConnected,
       'userContext': widget.banditDesign
           ? '$contextText\n\n$banditTabsFirstPolicy' : contextText,
       'knowledgeBase': kb.isEmpty ? null : kb,
