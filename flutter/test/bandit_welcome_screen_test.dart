@@ -46,6 +46,12 @@ void main() {
     expect(find.text('Welcome\nto Tabs'), findsOneWidget);
     expect(find.text('A little help keeping tabs on your health.'), findsOneWidget);
     expect(find.text('Continue with Google'), findsOneWidget);
+    // Explicit system font families keep the actual native captures and
+    // button labels legible and consistent with the approved mock.
+    expect(tester.widget<Text>(find.text('Continue with Google'))
+        .style?.fontFamily, 'Roboto');
+    expect(tester.widget<Text>(find.text('Log in / Sign up'))
+        .style?.fontFamily, 'Roboto');
     expect(find.text('Log in / Sign up'), findsOneWidget);
     final art = tester.widget<Image>(find.byWidgetPredicate((w) =>
         w is Image && imageAssetName(w) == BanditWelcomeScreen.artworkAsset));

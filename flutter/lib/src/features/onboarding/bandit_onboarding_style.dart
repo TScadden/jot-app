@@ -158,16 +158,26 @@ class BanditOnboardingAccent extends StatelessWidget {
       width: height * 841 / 946,
       child: ShaderMask(
         blendMode: BlendMode.dstIn,
-        shaderCallback: (bounds) => const RadialGradient(
-          colors: [Colors.white, Colors.white, Colors.transparent],
-          stops: [0, 0.7, 1],
-          radius: 0.72,
+        shaderCallback: (bounds) => const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Colors.transparent, Colors.white, Colors.white, Colors.transparent],
+          stops: [0, 0.08, 0.90, 1],
         ).createShader(bounds),
-        child: Image.asset(
-          'assets/images/bandit_welcome_art.webp',
-          fit: BoxFit.contain,
-          cacheHeight: (height * 3).ceil(),
-          excludeFromSemantics: true,
+        child: ShaderMask(
+          blendMode: BlendMode.dstIn,
+          shaderCallback: (bounds) => const LinearGradient(
+            begin: Alignment.centerLeft,
+            end: Alignment.centerRight,
+            colors: [Colors.transparent, Colors.white, Colors.white, Colors.transparent],
+            stops: [0, 0.1, 0.9, 1],
+          ).createShader(bounds),
+          child: Image.asset(
+            'assets/images/bandit_welcome_art.webp',
+            fit: BoxFit.contain,
+            cacheHeight: (height * 3).ceil(),
+            excludeFromSemantics: true,
+          ),
         ),
       ),
     );

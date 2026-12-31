@@ -181,6 +181,7 @@ class BanditWelcomeScreen extends StatelessWidget {
                                       disabledForegroundColor: _ink,
                                       shape: const StadiumBorder(),
                                       textStyle: const TextStyle(
+                                        fontFamily: 'Roboto',
                                         fontSize: 16,
                                         fontWeight: FontWeight.w600,
                                       ),
@@ -211,6 +212,7 @@ class BanditWelcomeScreen extends StatelessWidget {
                                                   'Continue with Google',
                                                   textAlign: TextAlign.center,
                                                   style: TextStyle(
+                                                    fontFamily: 'Roboto',
                                                     fontSize: 16,
                                                     fontWeight: FontWeight.w600,
                                                   ),
@@ -227,6 +229,7 @@ class BanditWelcomeScreen extends StatelessWidget {
                                       foregroundColor: _white,
                                       minimumSize: const Size(0, 48),
                                       textStyle: const TextStyle(
+                                        fontFamily: 'Roboto',
                                         fontSize: 16,
                                         fontWeight: FontWeight.w600,
                                       ),
@@ -234,6 +237,7 @@ class BanditWelcomeScreen extends StatelessWidget {
                                     child: const Text(
                                       'Log in / Sign up',
                                       style: TextStyle(
+                                        fontFamily: 'Roboto',
                                         fontSize: 16,
                                         fontWeight: FontWeight.w600,
                                       ),

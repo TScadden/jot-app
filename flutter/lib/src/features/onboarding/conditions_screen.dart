@@ -410,10 +410,16 @@ class _OnboardingConditionsScreenState
           if (_saveError)
             const Text('Could not save your conditions. Please try again.'),
           if (widget.optionalProfileSetup) ...[
-            FilledButton(
-              onPressed: _loaded && !_saving ? _onNext : null,
-              child: const Text('Continue'),
-            ),
+            if (BanditOnboardingStyle.enabled(context))
+              OnboardingPrimaryButton(
+                label: 'Continue',
+                onPressed: _loaded && !_saving ? _onNext : null,
+              )
+            else
+              FilledButton(
+                onPressed: _loaded && !_saving ? _onNext : null,
+                child: const Text('Continue'),
+              ),
             TextButton(
               onPressed: _saving ? null : widget.onSkip,
               child: const Text('Skip for now'),
