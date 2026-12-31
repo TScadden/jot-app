@@ -60,6 +60,7 @@ Future<void> pumpPushedSettings(
   WidgetTester tester, {
   bool openEventCounters = false,
   bool openAiKnowledge = false,
+  bool openUserProfile = false,
 }) async {
   tester.view.physicalSize = const Size(1080, 3400);
   tester.view.devicePixelRatio = 1.0;
@@ -81,6 +82,7 @@ Future<void> pumpPushedSettings(
                   urlLauncher: (uri) async => true,
                   openEventCounters: openEventCounters,
                   openAiKnowledge: openAiKnowledge,
+                  openUserProfile: openUserProfile,
                 ),
               ),
             ),
@@ -116,7 +118,9 @@ void expectOnMenu(WidgetTester tester) {
   expect(find.text('OPEN SETTINGS'), findsNothing,
       reason: 'the route under Settings must not be exposed');
   expect(appBarTitle(tester), 'Settings');
-  expect(find.byKey(const ValueKey('menu_user_profile')), findsOneWidget);
+  // Dec 31, 2026: the User Profile row is gone from the root (the
+  // side-menu Profile screen owns it), so Customize is the landmark.
+  expect(find.text('Customize'), findsOneWidget);
 }
 
 void expectPoppedToLauncher(WidgetTester tester) {
@@ -127,12 +131,27 @@ void expectPoppedToLauncher(WidgetTester tester) {
 
 void main() {
   group('Settings system back (Oct 27, 2026 founder fix)', () {
-    testWidgets('User Profile: system back returns to the Settings menu',
+    testWidgets(
+        'User Profile: pushed straight at it (side-menu Profile deep '
+        'link), system back pops to the caller — Dec 31, 2026 the '
+        'Settings root no longer has the row', (tester) async {
+      await pumpPushedSettings(tester, openUserProfile: true);
+      expect(appBarTitle(tester), 'User Profile');
+      expect(find.byKey(const ValueKey('menu_user_profile')), findsNothing);
+
+      await systemBack(tester);
+
+      expectPoppedToLauncher(tester);
+    });
+
+    testWidgets('Customize: system back returns to the Settings menu',
         (tester) async {
       await pumpPushedSettings(tester);
-      await tester.tap(find.byKey(const ValueKey('menu_user_profile')));
+      await tester.ensureVisible(find.text('Customize'));
       await tester.pumpAndSettle();
-      expect(appBarTitle(tester), 'User Profile');
+      await tester.tap(find.text('Customize'));
+      await tester.pumpAndSettle();
+      expect(appBarTitle(tester), 'Customize');
 
       await systemBack(tester);
 
@@ -257,9 +276,11 @@ void main() {
       );
 
       // Sub-page: the button leaves the AppBar.
-      await tester.tap(find.byKey(const ValueKey('menu_user_profile')));
+      await tester.ensureVisible(find.text('Customize'));
       await tester.pumpAndSettle();
-      expect(appBarTitle(tester), 'User Profile');
+      await tester.tap(find.text('Customize'));
+      await tester.pumpAndSettle();
+      expect(appBarTitle(tester), 'Customize');
       expect(find.byKey(watchKey), findsNothing);
 
       // Back to the menu; the button returns and pushes

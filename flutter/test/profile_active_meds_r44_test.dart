@@ -92,9 +92,9 @@ Future<r29.FakeSettingsBackend> pumpProfile(
   await r29.pumpSettings(
     tester,
     r29.host(r29.screen(
+      openUserProfile: true,
         backend: backend, store: r29.fakeStore(<String, String>{}))),
   );
-  await tester.tap(find.byKey(const ValueKey('menu_user_profile')));
   await tester.pumpAndSettle();
   return backend;
 }

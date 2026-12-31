@@ -217,6 +217,7 @@ void main() {
         MaterialApp(
           home: Scaffold(
             body: SettingsScreen(
+              openUserProfile: true,
               backend: backend,
               settingsStore: r29.fakeStore({}),
               notificationService: FakeReminderNotificationService(),
@@ -226,7 +227,6 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('menu_user_profile')));
       await tester.pumpAndSettle();
     }
 

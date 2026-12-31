@@ -264,9 +264,12 @@ void main() {
 
       // Real Settings content: the actual main-menu rows
       // (strings untouched).
-      await tester.ensureVisible(find.text('User Profile'));
+      // Dec 31, 2026: the Settings root no longer carries a User
+      // Profile row (it lives on the side-menu Profile screen), so
+      // Customize is the menu landmark now.
+      await tester.ensureVisible(find.text('Customize'));
       await tester.pump();
-      expect(find.text('User Profile'), findsOneWidget);
+      expect(find.text('Customize'), findsOneWidget);
       await tester.ensureVisible(find.text('Customize'));
       await tester.pump();
       expect(find.text('Customize'), findsOneWidget);
@@ -307,9 +310,12 @@ void main() {
               'not pop the route');
       expect(find.byKey(const ValueKey('nav_labels_toggle')),
           findsNothing);
-      await tester.ensureVisible(find.text('User Profile'));
+      // Dec 31, 2026: the Settings root no longer carries a User
+      // Profile row (it lives on the side-menu Profile screen), so
+      // Customize is the menu landmark now.
+      await tester.ensureVisible(find.text('Customize'));
       await tester.pump();
-      expect(find.text('User Profile'), findsOneWidget);
+      expect(find.text('Customize'), findsOneWidget);
 
       // Back into the sub-page and out via the AppBar arrow.
       await tester.ensureVisible(find.text('Customize'));
@@ -323,9 +329,12 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
       expect(find.byType(SettingsScreen), findsOneWidget);
-      await tester.ensureVisible(find.text('User Profile'));
+      // Dec 31, 2026: the Settings root no longer carries a User
+      // Profile row (it lives on the side-menu Profile screen), so
+      // Customize is the menu landmark now.
+      await tester.ensureVisible(find.text('Customize'));
       await tester.pump();
-      expect(find.text('User Profile'), findsOneWidget);
+      expect(find.text('Customize'), findsOneWidget);
 
       // Second system back (now at the menu root) pops the
       // route; Home remains underneath. (The SlidePageRoute
