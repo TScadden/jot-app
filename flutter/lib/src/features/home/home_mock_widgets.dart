@@ -138,8 +138,20 @@ Color homeRingColor(SnapshotMetric m) => switch (m) {
       _ => m.chartColor,
     };
 
+/// What a typical adult's WHOLE day of energy expenditure comes to,
+/// resting burn included (founder, Dec 31 2026: the Total cal ring
+/// should fill toward what an average person burns in a day). The
+/// widely published reference intakes are 2,500 kcal/day for men and
+/// 2,000 for women (FAO / national dietary guidance); Home knows
+/// neither sex nor weight without a profile pull, so the ring gauges
+/// against their midpoint. It is a gauge reference, not a goal, and
+/// is never shown as text.
+const double kTypicalDailyTotalEnergyKcal = 2250;
+
 /// Visual reference that sets how full a ring is drawn. These are not
 /// goals and are never shown as text — the ring is a gauge only.
+/// Calories here is ACTIVE calories; the total-energy ring uses
+/// [kTypicalDailyTotalEnergyKcal] instead.
 double homeRingReference(SnapshotMetric m) => switch (m) {
       SnapshotMetric.calories => 1800,
       SnapshotMetric.sleepHours => 8, // hours
@@ -602,36 +614,48 @@ class _Ring extends StatelessWidget {
                       ),
                     ),
                   );
+                  // With no total to show, the ring stays a bare
+                  // outline rather than an empty gauge.
+                  if (totalEnergy && x == null) {
+                    return SizedBox(
+                      width: size,
+                      height: size,
+                      child: DecoratedBox(
+                        key: const ValueKey('home_total_calorie_outline'),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            width: 1.5,
+                            color: NotelColors.textSecondary
+                                .withValues(alpha: 0.25),
+                          ),
+                        ),
+                        child: reading,
+                      ),
+                    );
+                  }
+                  // Health Connect supplies the total but not the user's
+                  // Google Health goal, so the total-energy ring gauges
+                  // against a typical adult's whole-day burn.
+                  final reference = totalEnergy
+                      ? kTypicalDailyTotalEnergyKcal
+                      : homeRingReference(metric);
                   return SizedBox(
                     width: size,
                     height: size,
-                    // Health Connect supplies the total but not the user's
-                    // Google Health goal. This outline isn't a progress track.
-                    child: totalEnergy
-                        ? DecoratedBox(
-                            key: const ValueKey('home_total_calorie_outline'),
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                width: 1.5,
-                                color: NotelColors.textSecondary.withValues(
-                                  alpha: x == null ? 0.25 : 0.45,
-                                ),
-                              ),
-                            ),
-                            child: reading,
-                          )
-                        : CustomPaint(
-                            painter: _RingPainter(
-                              fraction: x == null
-                                  ? 0.0
-                                  : (x / homeRingReference(metric))
-                                      .clamp(0.0, 1.0),
-                              color: homeRingColor(metric),
-                              stroke: size * 0.085,
-                            ),
-                            child: reading,
-                          ),
+                    child: CustomPaint(
+                      key: totalEnergy
+                          ? const ValueKey('home_total_calorie_ring')
+                          : null,
+                      painter: _RingPainter(
+                        fraction: x == null
+                          ? 0.0
+                          : (x / reference).clamp(0.0, 1.0),
+                        color: homeRingColor(metric),
+                        stroke: size * 0.085,
+                      ),
+                      child: reading,
+                    ),
                   );
                 },
               ),
