@@ -250,6 +250,11 @@ extension _HomeNavigation on _HomeScreenState {
         builder: (routeContext) => ProfileScreen(
           backend: _backend,
           settingsStore: widget.settingsStore,
+          // Option C (Tyson, Dec 31 2026): the Streak and Gems
+          // cards are doorways, so they reuse Home's own openers —
+          // same settle rules, same balance re-pull on return.
+          onOpenStreak: () => unawaited(_openStreakScreen()),
+          onOpenGems: () => unawaited(_openGemStore()),
           onOpenUserProfile: () => Navigator.of(routeContext).push(
             SlidePageRoute(
               reducedMotion: animationsDisabled(routeContext),
