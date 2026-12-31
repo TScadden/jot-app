@@ -4329,6 +4329,45 @@ class TabsBackend {
     return (status: response.statusCode, body: decoded);
   }
 
+  /// Upcoming Appointments route (`/api/appointments`). Same shape and
+  /// session discipline as [clinicalEventsJsonRequest]; kept separate
+  /// so each path allowlist stays exact.
+  Future<({int status, Map<String, dynamic>? body})?> appointmentsJsonRequest(
+    String method,
+    String path, {
+    required int generation,
+    Map<String, dynamic>? body,
+  }) async {
+    if (!const {'GET', 'POST', 'PATCH', 'PUT', 'DELETE'}.contains(method) ||
+        !(path == '/api/appointments' ||
+            path.startsWith('/api/appointments/') ||
+            path.startsWith('/api/appointments?'))) {
+      throw ArgumentError('Invalid appointments request');
+    }
+    final uri = Uri.parse('$_baseUrl$path');
+    final encoded = body == null ? null : jsonEncode(body);
+    final response = await _sendAuthed((token) {
+      final headers = <String, String>{
+        'Authorization': 'Bearer $token',
+        if (encoded != null) 'Content-Type': 'application/json',
+      };
+      return switch (method) {
+        'POST' => _client.post(uri, headers: headers, body: encoded),
+        'PATCH' => _client.patch(uri, headers: headers, body: encoded),
+        'PUT' => _client.put(uri, headers: headers, body: encoded),
+        'DELETE' => _client.delete(uri, headers: headers, body: encoded),
+        _ => _client.get(uri, headers: headers),
+      };
+    }, expectedGeneration: generation);
+    if (response == null) return null;
+    Map<String, dynamic>? decoded;
+    try {
+      final d = jsonDecode(response.body);
+      if (d is Map<String, dynamic>) decoded = d;
+    } catch (_) {}
+    return (status: response.statusCode, body: decoded);
+  }
+
   /// A local explicit unverified flag refuses dispatch; the actual server
   /// route also requires verified email and is the capability authority.
   Future<({String owner, int generation})?> captureClinicalSession() =>

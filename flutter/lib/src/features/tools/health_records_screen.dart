@@ -2,14 +2,30 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:tabs_lab/src/data/appointments_repository.dart';
+import 'package:tabs_lab/src/data/calendar_service.dart';
 import 'package:tabs_lab/src/data/health_record_models.dart';
 import 'package:tabs_lab/src/data/health_records_repository.dart';
 import 'package:tabs_lab/src/data/uuid_v4.dart';
+import 'package:tabs_lab/src/features/tools/appointments_section.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 class HealthRecordsScreen extends StatefulWidget {
-  const HealthRecordsScreen({super.key, required this.repository, this.now});
+  const HealthRecordsScreen({
+    super.key,
+    required this.repository,
+    this.appointments,
+    this.calendar,
+    this.autoImportAppointments = true,
+    this.now,
+  });
   final HealthRecordsRepository repository;
+
+  /// Upcoming Appointments store. Null hides the section entirely
+  /// (route not deployed, or no verified owner).
+  final AppointmentsRepository? appointments;
+  final CalendarService? calendar;
+  final bool autoImportAppointments;
   final DateTime Function()? now;
   @override
   State<HealthRecordsScreen> createState() => _HealthRecordsScreenState();
@@ -268,6 +284,17 @@ class _HealthRecordsScreenState extends State<HealthRecordsScreen>
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 112),
           children: [
+            AppointmentsSection(
+              repository: widget.appointments,
+              calendar: widget.calendar,
+              autoImport: widget.autoImportAppointments,
+              now: widget.now,
+            ),
+            const Text(
+              'Completed events',
+              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
+            ),
+            const SizedBox(height: 4),
             const Text(
               'Track healthcare events you actually completed. Appointments and reminders do not count automatically.',
             ),

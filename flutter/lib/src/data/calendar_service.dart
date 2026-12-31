@@ -256,6 +256,73 @@ class CalendarService {
           'NO_CHANNEL', 'Calendar bridge is not available.');
     }
   }
+
+  /// Events in an explicit window whose title matches [title] exactly
+  /// (case-insensitively), optionally restricted to the calendar named
+  /// [calendarName].
+  ///
+  /// This is the appointment-backfill read, not ambient context: it
+  /// runs only from a proposal the user approved, and it returns only
+  /// rows carrying the title they named. With [calendarName] set, the
+  /// named calendar is read even if it is the family one, which the
+  /// coach's upcoming read excludes; without it, that exclusion still
+  /// applies. Throws [CalendarException] on failure — never an empty
+  /// list, which would read as "no appointments found".
+  Future<List<CalendarHistoryItem>> queryEventsInRange({
+    required String title,
+    String? calendarName,
+    required DateTime start,
+    required DateTime end,
+  }) async {
+    try {
+      final raw = await _channel.invokeMethod<List>('queryEventsInRange', {
+        'title': title,
+        'calendarName': calendarName,
+        'startMs': start.millisecondsSinceEpoch,
+        'endMs': end.millisecondsSinceEpoch,
+      });
+      final out = <CalendarHistoryItem>[];
+      for (final item in raw ?? const []) {
+        if (item is! Map) continue;
+        final begin = item['dtstart'];
+        final finish = item['dtend'];
+        final rowTitle = item['title'];
+        if (begin is! num || rowTitle is! String) continue;
+        out.add(CalendarHistoryItem(
+          title: rowTitle,
+          startMillis: begin.toInt(),
+          endMillis: finish is num ? finish.toInt() : null,
+          allDay: item['allDay'] == true || item['allDay'] == 1,
+          calendarName: item['calendarName']?.toString(),
+        ));
+      }
+      return out;
+    } on PlatformException catch (e) {
+      throw CalendarException(
+          e.code, e.message ?? 'Could not read calendar events.');
+    } on MissingPluginException {
+      throw const CalendarException(
+          'NO_CHANNEL', 'Calendar bridge is not available.');
+    }
+  }
+}
+
+/// One historical event row from the range query.
+class CalendarHistoryItem {
+  final String title;
+  final int startMillis;
+  final int? endMillis;
+  final bool allDay;
+  final String? calendarName;
+
+  const CalendarHistoryItem({
+    required this.title,
+    required this.startMillis,
+    required this.endMillis,
+    required this.allDay,
+    required this.calendarName,
+  });
+
 }
 
 /// READ + WRITE calendar permission state (native requires both).
