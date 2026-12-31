@@ -327,10 +327,17 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
       exportHost = null;
       if (!await stillCurrent()) return;
       failureText = "Couldn't generate your Wrapped video on the server. Please try again.";
-      final url = uploaderOverride != null
-          ? await uploaderOverride(frames)
-          : await TabsBackend.forSession(generation!,
-              () => backend.postWrappedVideo(payload.year, frames));
+      final String? url;
+      if (uploaderOverride != null) {
+        url = await uploaderOverride(frames);
+      } else {
+        final result = await TabsBackend.forSession(generation!,
+            () => backend.postWrappedVideo(payload.year, frames));
+        url = result.url;
+        if (url == null && result.diagnostic != null) {
+          failureText = '$failureText\n${result.diagnostic}';
+        }
+      }
       if (!await stillCurrent()) return;
       if (url == null) throw StateError('video upload failed');
       failureText = "Couldn't download your Wrapped video. Please try again.";
