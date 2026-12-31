@@ -310,6 +310,35 @@ void main() {
     }
   });
 
+  testWidgets('the Total cal ring gauges against the personal reference',
+      (tester) async {
+    // 1,500 of a 3,000 kcal personal day is half a ring, where the
+    // adult average (2,250) would have made it two thirds.
+    await tester.pumpWidget(MaterialApp(
+      theme: notelDarkTheme(),
+      home: Scaffold(
+        body: HomeVitalsRings(
+          metrics: const [
+            SnapshotMetric.calories,
+            SnapshotMetric.sleepHours,
+            SnapshotMetric.logs,
+          ],
+          vitals: null,
+          totalEnergyReference: 3000,
+          readTodayHealth: (_, _) async => 1500,
+          onMetricChanged: (_, _) {},
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    final ring = find.byKey(const ValueKey('home_total_calorie_ring'));
+    expect(ring, findsOneWidget);
+    final painter =
+        (tester.widget<CustomPaint>(ring)).painter as dynamic;
+    expect(painter.fraction, closeTo(0.5, 0.0001));
+  });
+
   testWidgets('disposing Home cancels exact health deadlines', (tester) async {
     final pending = Completer<int?>();
     await tester.pumpWidget(MaterialApp(
