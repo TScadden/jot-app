@@ -6,6 +6,8 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/billing_service.dart';
 import 'package:tabs_lab/src/data/labs_api.dart';
 import 'package:tabs_lab/src/data/health_records_repository.dart';
+import 'package:tabs_lab/src/data/appointments_api.dart';
+import 'package:tabs_lab/src/data/appointments_repository.dart';
 import 'package:tabs_lab/src/data/clinical_events_api.dart';
 import 'package:tabs_lab/src/data/migraine_controller.dart';
 import 'package:tabs_lab/src/data/patterns_cache_session.dart';
@@ -340,6 +342,10 @@ class ToolsScreen extends StatefulWidget {
   /// Optional, session-bound adapter; null keeps the unfinished route hidden.
   final HealthRecordsRepository? healthRecordsRepository;
 
+  /// Optional, session-bound Appointments store; null lets the screen
+  /// probe for one (and hides the section when there is none).
+  final AppointmentsRepository? appointmentsRepository;
+
   /// Production shell supplies its authenticated owner; no network probe
   /// for ordinary fixture ToolsScreens and signed-out shells.
   final String? clinicalRecordsOwner;
@@ -365,6 +371,7 @@ class ToolsScreen extends StatefulWidget {
     this.liveReads,
     this.wrappedService,
     this.healthRecordsRepository,
+    this.appointmentsRepository,
     this.clinicalRecordsOwner,
     this.membershipReader,
     this.reentry,
@@ -386,6 +393,11 @@ class _ToolsScreenState extends State<ToolsScreen>
   ];
 
   ClinicalEventsApi? _ownedClinicalRecords;
+
+  /// Upcoming Appointments store for the same verified owner. Null
+  /// (undeployed route, or no owner) hides the Appointments section.
+  AppointmentsApi? _ownedAppointments;
+  int _appointmentsProbe = 0;
   int _clinicalProbe = 0;
   HealthRecordsRepository? get _clinicalRecords =>
       widget.healthRecordsRepository ?? _ownedClinicalRecords;
@@ -405,6 +417,25 @@ class _ToolsScreenState extends State<ToolsScreen>
     _ownedClinicalRecords = result;
     result.addListener(_clinicalOwnerChanged);
     setState(() => _tiles = _ordered(_tiles.map((tile) => tile.id).toList()));
+    unawaited(_probeAppointments(owner));
+  }
+
+  /// Probes the Appointments route for the SAME owner the clinical
+  /// probe just verified. A failure leaves the section hidden; it
+  /// never blocks Health Records.
+  Future<void> _probeAppointments(String owner) async {
+    if (_ownedAppointments?.active == true) return;
+    final request = ++_appointmentsProbe;
+    final result = await AppointmentsApi.connect(expectedOwner: owner);
+    if (!mounted ||
+        _appointmentsProbe != request ||
+        widget.clinicalRecordsOwner != owner ||
+        _ownedClinicalRecords?.active != true) {
+      result?.dispose();
+      return;
+    }
+    if (result == null) return;
+    setState(() => _ownedAppointments = result);
   }
 
   void _clinicalOwnerChanged() {
@@ -418,6 +449,10 @@ class _ToolsScreenState extends State<ToolsScreen>
 
   void _disposeClinicalRecords() {
     _clinicalProbe++;
+    _appointmentsProbe++;
+    final appointments = _ownedAppointments;
+    _ownedAppointments = null;
+    appointments?.dispose();
     final old = _ownedClinicalRecords;
     _ownedClinicalRecords = null;
     old?.removeListener(_clinicalOwnerChanged);
@@ -752,7 +787,10 @@ class _ToolsScreenState extends State<ToolsScreen>
       'runs' => const RunsToolScreen(),
       'push_up_view' when _pushUpEnabled => widget.pushUpScreenBuilder?.call() ?? const PushUpViewScreen(),
       'labs' => const LabsScreen(),
-      'health_records' => HealthRecordsScreen(repository: records!),
+      'health_records' => HealthRecordsScreen(
+        repository: records!,
+        appointments: widget.appointmentsRepository ?? _ownedAppointments,
+      ),
       'water' => const WaterScreen(),
       'lean_test' => const LeanTestScreen(),
       _ => ToolPlaceholderScreen(tile: tile),
