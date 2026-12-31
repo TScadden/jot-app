@@ -1,1 +1,5 @@
-Calories come back on a big history. Reading the whole calorie history in one call never finished inside its time limit on a phone with a lot of data, so every sync recorded the whole window as failed and no calorie day was ever stored — which is why reports came up short of calorie days. When that read runs out of time, Tabs now re-reads the same window a month at a time, keeps every month that lands, and retries only the ones that do not.
+Your Energy Battery counts today's heart readings again. It was waiting on a coverage mark that can sit hours behind readings already saved, so it showed 0% spent and no zone minutes on a day Home was counting spikes. It now reads every reading saved for today, and Pace no longer says "Behind" when you have spent less than your budget.
+
+The streak celebration waits for you. Swiping it away is gone; the button is the way out, so a streak day can't be dismissed by accident.
+
+When Android stops the app, Tabs now records why. A kill for memory, a crash and a freeze used to look identical from the outside, which made them slow to fix. Codes and counters only, never anything you logged.
