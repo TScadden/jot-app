@@ -235,6 +235,7 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
     int? generation;
     OverlayEntry? exportHost;
     Directory? workDir;
+    var failureText = "Couldn't prepare your Wrapped video. Please try again.";
 
     Future<bool> stillCurrent() async =>
         store.exportGeneration == storeGeneration &&
@@ -256,11 +257,13 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
 
     _activeExports.value = {..._activeExports.value, key};
     setState(() => _videoError = null);
+    notify('Making your Wrapped video. You can leave this page.');
     try {
       // Never export a private in-app face when a required share
       // variant is absent. The same guard as the original viewer.
       for (final card in payload.cards) {
         if (card.requiresShareVariant && !card.hasCompleteShareVariant) {
+          failureText = 'Some cards are not ready to share. Open Wrapped again and retry.';
           throw StateError('share variant unavailable');
         }
       }
@@ -303,6 +306,7 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
       }
       workDir = await WrappedShareService.createVideoWorkDirectory();
       await WidgetsBinding.instance.endOfFrame;
+      failureText = "Couldn't render your Wrapped cards. Please try again.";
       final frames = <File>[];
       for (var i = 0; i < payload.cards.length; i++) {
         if (!await stillCurrent()) return;
@@ -320,17 +324,20 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
       exportHost.dispose();
       exportHost = null;
       if (!await stillCurrent()) return;
+      failureText = "Couldn't generate your Wrapped video on the server. Please try again.";
       final url = uploaderOverride != null
           ? await uploaderOverride(frames)
           : await TabsBackend.forSession(generation!,
               () => backend.postWrappedVideo(payload.year, frames));
       if (!await stillCurrent()) return;
       if (url == null) throw StateError('video upload failed');
+      failureText = "Couldn't download your Wrapped video. Please try again.";
       final mp4 = downloaderOverride != null
           ? await downloaderOverride(url)
           : await _defaultDownload(url, workDir, payload.year);
       if (!await stillCurrent()) return;
       if (mp4 == null) throw StateError('video download failed');
+      failureText = "Couldn't save your Wrapped video on this device. Please try again.";
       final persisted = await store.saveFromFile(
         year: payload.year,
         source: mp4,
@@ -356,9 +363,8 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
       }
     } catch (_) {
       if (await stillCurrent()) {
-        const message = "Couldn't make your Wrapped video. Please try again.";
-        if (mounted) setState(() => _videoError = message);
-        if (!mounted || route?.isCurrent != true) notify(message);
+        if (mounted) setState(() => _videoError = failureText);
+        if (!mounted || route?.isCurrent != true) notify(failureText);
       }
     } finally {
       if (exportHost != null) {
@@ -570,7 +576,8 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
             right: 64,
             child: IconButton(
               key: const ValueKey('wrappedExportVideoButton'),
-              tooltip: _localVideoFile == null ? 'Export video' : 'Share video',
+              tooltip: _exporting ? 'Generating video' :
+                  _localVideoFile == null ? 'Export video' : 'Share video',
               icon: _exporting
                   ? const SizedBox(
                       width: 22,
