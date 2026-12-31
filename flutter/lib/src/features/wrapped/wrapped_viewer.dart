@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
-import 'package:path_provider/path_provider.dart';
 
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/theme/slide_page_route.dart';
@@ -29,7 +28,7 @@ import 'wrapped_video_store.dart';
 ///
 /// Video export (DESIGN §1): renders every card to a story-size
 /// PNG, uploads the ordered sequence, downloads the stitched mp4
-/// and offers it through the system share sheet. Any failure
+/// and saves it even when the viewer has been dismissed. Any failure
 /// surfaces a plain error — never a silent no-op.
 class WrappedViewerScreen extends StatefulWidget {
   final WrappedPayload payload;
@@ -95,7 +94,12 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
   int _index = 0;
   bool _viewedFired = false;
   bool _sharing = false;
-  bool _exporting = false;
+  // One in-flight export per owner/year, shared across viewer instances.
+  static final _activeExports = ValueNotifier<Set<(String, int)>>({});
+  (String, int) get _exportKey => (_payload.userId, _payload.year);
+  bool get _exporting => _activeExports.value.contains(_exportKey);
+  late final TabsBackend _exportBackend;
+  late final Future<int?> _presentedGeneration;
   bool _openingVideo = false;
   File? _localVideoFile;
   String? _videoError;
@@ -114,6 +118,11 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
     _boundaryKeys = [
       for (var i = 0; i < _payload.cards.length; i++) GlobalKey(),
     ];
+    _exportBackend = widget._backendOrDefault;
+    _presentedGeneration = widget.videoUploader != null
+        ? Future<int?>.value(null)
+        : _exportBackend.captureWrappedExportSession(_payload.userId);
+    _activeExports.addListener(_exportStateChanged);
     unawaited(_loadLocalVideo());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_viewedFired) return;
@@ -132,8 +141,15 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
     }
   }
 
+  void _exportStateChanged() {
+    if (!mounted) return;
+    setState(() {});
+    if (!_exporting) unawaited(_loadLocalVideo());
+  }
+
   @override
   void dispose() {
+    _activeExports.removeListener(_exportStateChanged);
     _pageController.dispose();
     super.dispose();
   }
@@ -186,17 +202,13 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
     }
   }
 
-  Future<File?> _defaultDownload(String url) async {
+  static Future<File?> _defaultDownload(String url, Directory dir, int year) async {
     try {
-      final response = await http.get(Uri.parse(url));
+      final response = await http.get(Uri.parse(url))
+          .timeout(const Duration(seconds: 120));
       if (response.statusCode != 200) return null;
-      final dir = await getTemporaryDirectory();
-      // J-5 ruled filename form: tabs-wrapped-{year}.mp4 — the
-      // local save keeps the hyphenated ruling form rather than
-      // inventing its own (C-A1).
       final file = File(
-        '${dir.path}${Platform.pathSeparator}'
-        'tabs-wrapped-${_payload.year}.mp4',
+        '${dir.path}${Platform.pathSeparator}tabs-wrapped-$year.mp4',
       );
       await file.writeAsBytes(response.bodyBytes, flush: true);
       return file;
@@ -207,64 +219,192 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
 
   Future<void> _exportVideo() async {
     if (_exporting) return;
-    setState(() {
-      _exporting = true;
-      _videoError = null;
-    });
-    try {
-      // J-1.2 / J-2.3: the video is an export, so every redacted
-      // card in it renders from its share variant. A redacted
-      // card whose variant is missing has NO safe export form —
-      // fail the export plainly rather than let the in-app form
-      // into a frame.
-      for (final card in _payload.cards) {
-        if (card.requiresShareVariant && !card.hasCompleteShareVariant) {
-          throw StateError('share variant missing for ${card.cardId}');
+    // Capture all route-owned values synchronously. Neither rendering nor
+    // saving depends on a viewer State remaining mounted after this point.
+    final payload = _payload;
+    final key = _exportKey;
+    final store = _videoStore;
+    final storeGeneration = store.exportGeneration;
+    final backend = _exportBackend;
+    final generationFuture = _presentedGeneration;
+    final uploaderOverride = widget.videoUploader;
+    final downloaderOverride = widget.videoDownloader;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final route = ModalRoute.of(context);
+    final overlay = Overlay.of(context, rootOverlay: true);
+    int? generation;
+    OverlayEntry? exportHost;
+    Directory? workDir;
+    var failureText = "Couldn't prepare your Wrapped video. Please try again.";
+
+    Future<bool> stillCurrent() async =>
+        store.exportGeneration == storeGeneration &&
+        (uploaderOverride != null ||
+            (generation != null &&
+                await backend.isMembershipSessionCurrent(generation))) &&
+        store.exportGeneration == storeGeneration;
+
+    void notify(String message) {
+      if (messenger != null && messenger.mounted) {
+        try {
+          messenger.showSnackBar(SnackBar(content: Text(message)));
+        } catch (_) {
+          // A root navigation transition can temporarily have no Scaffold.
+          // The saved video remains available in Wrapped.
         }
       }
-      // Render every card to its story-size PNG, in deck order,
-      // from the offscreen share hosts (the same boundaries the
-      // per-slide share uses — the video matches the deck, D-2).
-      final frames = <File>[];
-      for (var i = 0; i < _payload.cards.length; i++) {
-        final file = await WrappedShareService.renderCardPng(
-          _boundaryKeys[i],
-          card: _payload.cards[i],
-          year: _payload.year,
-        );
-        if (file == null) {
-          throw StateError('frame render failed');
+    }
+
+    _activeExports.value = {..._activeExports.value, key};
+    setState(() => _videoError = null);
+    notify('Making your Wrapped video. You can leave this page.');
+    try {
+      // Never export a private in-app face when a required share
+      // variant is absent. The same guard as the original viewer.
+      for (final card in payload.cards) {
+        if (card.requiresShareVariant && !card.hasCompleteShareVariant) {
+          failureText = 'Some cards are not ready to share. Open Wrapped again and retry.';
+          throw StateError('share variant unavailable');
         }
+      }
+      // Root overlay, not a page subtree. The 1x1 clipped hosts are
+      // noninteractive; they keep the render boundaries alive if the
+      // user immediately closes Wrapped while frames are being made.
+      if (payload.cards.isEmpty) throw StateError('empty deck');
+      final keys = [for (final _ in payload.cards) GlobalKey()];
+      final closingRows = payload.closingSummaryRows;
+      var exportIndex = 0;
+      exportHost = OverlayEntry(
+        maintainState: true,
+        builder: (_) => Positioned(
+          top: 0,
+          left: 0,
+          child: IgnorePointer(
+            child: ExcludeSemantics(
+              child: WrappedShareCardHost(
+                boundaryKey: keys[exportIndex],
+                card: payload.cards[exportIndex],
+                year: payload.year,
+                closingRows: closingRows,
+              ),
+            ),
+          ),
+        ),
+      );
+      overlay.insert(exportHost);
+      generation = await generationFuture;
+      if (!await stillCurrent()) {
+        if (mounted) {
+          setState(() => _videoError = 'Your session changed. Open Wrapped again.');
+        }
+        return;
+      }
+      workDir = await WrappedShareService.createVideoWorkDirectory();
+      await WidgetsBinding.instance.endOfFrame;
+      failureText = "Couldn't render your Wrapped cards. Please try again.";
+      final frames = <File>[];
+      for (var i = 0; i < payload.cards.length; i++) {
+        if (!await stillCurrent()) return;
+        if (i != exportIndex) {
+          // Only one extra full-resolution render host at a time; a large
+          // deck must not double the viewer's retained artwork memory.
+          exportIndex = i;
+          exportHost.markNeedsBuild();
+          await WidgetsBinding.instance.endOfFrame;
+        }
+        final file = await WrappedShareService.renderCardPng(
+          keys[i],
+          card: payload.cards[i],
+          year: payload.year,
+          outputDirectory: workDir,
+        );
+        if (file == null) throw StateError('frame render failed');
         frames.add(file);
       }
-      final uploader = widget.videoUploader ??
-          ((fs) => widget._backendOrDefault.postWrappedVideo(
-                _payload.year,
-                fs,
-              ));
-      final url = await uploader(frames);
+      // The frame host is no longer needed during the long encode.
+      exportHost.remove();
+      exportHost.dispose();
+      exportHost = null;
+      if (!await stillCurrent()) return;
+      failureText = "Couldn't generate your Wrapped video on the server. Please try again.";
+      final url = uploaderOverride != null
+          ? await uploaderOverride(frames)
+          : await TabsBackend.forSession(generation!,
+              () => backend.postWrappedVideo(payload.year, frames));
+      if (!await stillCurrent()) return;
       if (url == null) throw StateError('video upload failed');
-      final downloader = widget.videoDownloader ?? _defaultDownload;
-      final mp4 = await downloader(url);
+      failureText = "Couldn't download your Wrapped video. Please try again.";
+      final mp4 = downloaderOverride != null
+          ? await downloaderOverride(url)
+          : await _defaultDownload(url, workDir, payload.year);
+      if (!await stillCurrent()) return;
       if (mp4 == null) throw StateError('video download failed');
-      // Persist a local copy in app-private storage (fail-soft: if
-      // persistence fails, sharing the downloaded copy still works).
-      final persisted = await _videoStore.saveFromFile(
-        year: _payload.year,
+      failureText = "Couldn't save your Wrapped video on this device. Please try again.";
+      final persisted = await store.saveFromFile(
+        year: payload.year,
         source: mp4,
-        owner: _payload.userId,
+        owner: payload.userId,
+        expectedClearGeneration: storeGeneration,
       );
-      if (mounted && persisted != null) {
-        setState(() => _localVideoFile = persisted);
+      if (!await stillCurrent()) return;
+      if (persisted != null) {
+        if (mounted) setState(() => _localVideoFile = persisted);
+        if (!mounted || route?.isCurrent != true) {
+          notify('Your Wrapped video is ready. Open Wrapped to watch it.');
+        }
       }
-      await WrappedShareService.shareFile(mp4);
+      // Preserve the existing share gesture while the original page is
+      // still visible. Never surprise the user with a share sheet on
+      // another screen, after navigation, or while the app is paused.
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      if (mounted && route?.isCurrent == true &&
+          (lifecycle == null || lifecycle == AppLifecycleState.resumed)) {
+        await WrappedShareService.shareFile(mp4);
+      } else if (persisted == null) {
+        throw StateError('video could not be saved');
+      }
+    } catch (_) {
+      if (await stillCurrent()) {
+        if (mounted) setState(() => _videoError = failureText);
+        if (!mounted || route?.isCurrent != true) notify(failureText);
+      }
+    } finally {
+      if (exportHost != null) {
+        try {
+          exportHost.remove();
+          exportHost.dispose();
+        } catch (_) {}
+      }
+      if (workDir != null) {
+        try {
+          await workDir.delete(recursive: true);
+        } catch (_) {}
+      }
+      _activeExports.value = {..._activeExports.value}..remove(key);
+    }
+  }
+
+  Future<void> _shareSavedVideo() async {
+    final file = _localVideoFile;
+    if (file == null || _sharing || _exporting) return;
+    final generation = await _presentedGeneration;
+    if (!mounted) return;
+    if (widget.videoUploader == null &&
+        (generation == null ||
+            !await _exportBackend.isMembershipSessionCurrent(generation))) {
+      return;
+    }
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    setState(() => _sharing = true);
+    try {
+      await WrappedShareService.shareFile(file);
     } catch (_) {
       if (mounted) {
         setState(() => _videoError =
-            "Couldn't make your Wrapped video. Please try again.");
+            "Couldn't share your Wrapped video. Please try again.");
       }
     } finally {
-      if (mounted) setState(() => _exporting = false);
+      if (mounted) setState(() => _sharing = false);
     }
   }
 
@@ -440,7 +580,8 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
             right: 64,
             child: IconButton(
               key: const ValueKey('wrappedExportVideoButton'),
-              tooltip: 'Export video',
+              tooltip: _exporting ? 'Generating video' :
+                  _localVideoFile == null ? 'Export video' : 'Share video',
               icon: _exporting
                   ? const SizedBox(
                       width: 22,
@@ -455,7 +596,8 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
                       size: 22,
                       color: Colors.white,
                     ),
-              onPressed: _exporting ? null : () => unawaited(_exportVideo()),
+              onPressed: _exporting || _sharing ? null : () => unawaited(
+                  _localVideoFile == null ? _exportVideo() : _shareSavedVideo()),
             ),
           ),
           if (_hasWatchableVideo)

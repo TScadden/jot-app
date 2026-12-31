@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -7,6 +8,7 @@ import 'package:tabs_lab/src/features/wrapped/wrapped_card_view.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_models.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_share.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_viewer.dart';
+import 'package:tabs_lab/src/features/wrapped/wrapped_video_store.dart';
 
 /// Tabs Wrapped viewer (ACCEPTANCE D-1/D-5/D-6/D-9, F-9/F-10):
 /// centered topic faces on the uniform carousel swirl,
@@ -437,6 +439,80 @@ void main() {
       ]);
       expect(shared.single.path, mp4.path);
       expect(find.byKey(const ValueKey('wrappedVideoError')), findsNothing);
+    });
+
+
+    testWidgets('leaving Wrapped during frame preparation continues export '
+        'and saves without an unexpected share sheet', (tester) async {
+      await _loadWrappedFonts(tester);
+      tester.view.physicalSize = const Size(540, 960);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final navigator = GlobalKey<NavigatorState>();
+      final store = WrappedVideoStore(directoryProvider: () async => tempDir);
+      final gate = Completer<String?>();
+      final mp4 = File('${tempDir.path}/download.mp4')..writeAsBytesSync([1,2,3]);
+      var uploads = 0;
+      Future<void> open() => navigator.currentState!.push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => WrappedViewerScreen(
+            payload: _payload([_card('framing','g1'), _card('heart','g4')]),
+            videoStore: store,
+            videoUploader: (frames) {
+              uploads++;
+              expect(frames, hasLength(2));
+              return gate.future;
+            },
+            videoDownloader: (_) async => mp4,
+          ),
+        ),
+      );
+      await tester.pumpWidget(MaterialApp(
+        navigatorKey: navigator,
+        home: Scaffold(body: TextButton(
+          onPressed: () => unawaited(open()), child: const Text('Open Wrapped'),
+        )),
+      ));
+      await tester.tap(find.text('Open Wrapped'));
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        await tester.tap(find.byKey(const ValueKey('wrappedExportVideoButton')));
+        // Leave immediately, before the job's first PNG can finish.
+        navigator.currentState!.pop();
+      });
+      for (var i = 0; i < 60 && uploads == 0; i++) {
+        await tester.runAsync(() async {
+          await tester.pump(const Duration(milliseconds: 100));
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        });
+      }
+      expect(uploads, 1);
+      expect(find.text('Open Wrapped'), findsOneWidget);
+      expect(shared, isEmpty);
+      gate.complete('https://example.invalid/wrapped.mp4');
+      File? saved;
+      for (var i = 0; i < 60 && saved == null; i++) {
+        await tester.runAsync(() async {
+          await tester.pump(const Duration(milliseconds: 100));
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          saved = await store.localFile(year: 2026, owner: 'u1');
+        });
+      }
+      expect(saved, isNotNull);
+      expect(shared, isEmpty);
+      // Return to Wrapped and use the saved video without another upload.
+      await tester.tap(find.text('Open Wrapped'));
+      await tester.pump();
+      for (var i = 0; i < 30 &&
+          find.byKey(const ValueKey('wrappedPlayVideoButton')).evaluate().isEmpty; i++) {
+        await tester.runAsync(() async {
+          await tester.pump(const Duration(milliseconds: 100));
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        });
+      }
+      expect(find.byKey(const ValueKey('wrappedPlayVideoButton')), findsOneWidget);
+      expect(uploads, 1);
+      expect(shared, isEmpty);
     });
 
     testWidgets('endpoint failure surfaces a plain error, no silent no-op',

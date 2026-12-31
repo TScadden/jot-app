@@ -156,6 +156,30 @@ void main() {
       expect(replayedNoUrl!.isLocal, isTrue);
     });
 
+    test('auth generation can only be pinned to its current deck owner', () async {
+      final session = FakeSessionStore()
+        ..token = 'tok'
+        ..email = 'a@example.com'
+        ..userId = 'id-a';
+      final api = TabsBackend(sessionStore: session);
+      expect(await api.captureWrappedExportSession('id-b'), isNull);
+      expect(await api.captureWrappedExportSession(''), isNull);
+      expect(await api.captureWrappedExportSession('id-a'), isNotNull);
+    });
+
+    test('logout before a background export save invalidates its lease', () async {
+      final store = WrappedVideoStore(directoryProvider: () async => tempDir);
+      final lease = store.exportGeneration;
+      final source = File('${tempDir.path}/pending.mp4')
+        ..writeAsBytesSync([1, 2, 3, 4]);
+      await store.clear();
+      expect(await store.saveFromFile(
+        year: 2026, owner: 'alice@example.com', source: source,
+        expectedClearGeneration: lease,
+      ), isNull);
+      expect(await store.localFile(year: 2026, owner: 'alice@example.com'), isNull);
+    });
+
     test('isolates persisted videos per account owner', () async {
       final store = WrappedVideoStore(directoryProvider: () async => tempDir);
       final saved = await store.saveBytes(
