@@ -37,13 +37,11 @@ final class StagingHealthServerReviewOffer {
 /// The access token never leaves the exact staging origin and is not logged,
 /// persisted by this client, or returned to the UI.
 final class StagingHealthServerCredentials {
-  const StagingHealthServerCredentials({
-    required String userId,
-    required int generation,
-    required String token,
-  }) : _userId = userId,
-       _generation = generation,
-       _token = token;
+  const StagingHealthServerCredentials(
+    this._userId,
+    this._generation,
+    this._token,
+  );
 
   final String _userId;
   final int _generation;
@@ -141,11 +139,7 @@ final class StagingHealthServerReview {
     final userId = await session.readUserId();
     final token = await session.readToken();
     if (userId == null || token == null) return null;
-    return StagingHealthServerCredentials(
-      userId: userId,
-      generation: generation,
-      token: token,
-    );
+    return StagingHealthServerCredentials(userId, generation, token);
   });
 
   /// Local claim consistency, NOT cryptographic authentication. The server
