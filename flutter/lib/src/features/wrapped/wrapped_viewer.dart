@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:tabs_lab/src/data/tabs_environment.dart';
 
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/theme/slide_page_route.dart';
@@ -204,8 +205,14 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
 
   static Future<File?> _defaultDownload(String url, Directory dir, int year) async {
     try {
-      final response = await http.get(Uri.parse(url))
-          .timeout(const Duration(seconds: 120));
+      final client = TabsEnvironment.apiClient(null);
+      final http.Response response;
+      try {
+        response = await client.get(Uri.parse(url))
+            .timeout(const Duration(seconds: 120));
+      } finally {
+        client.close();
+      }
       if (response.statusCode != 200) return null;
       final file = File(
         '${dir.path}${Platform.pathSeparator}tabs-wrapped-$year.mp4',
