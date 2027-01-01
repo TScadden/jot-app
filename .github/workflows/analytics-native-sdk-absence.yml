@@ -77,6 +77,23 @@ jobs:
           unzip -p "$apk" 'classes*.dex' | strings > /tmp/tabs-apk-dex-strings.txt
           if grep -Ei 'com[./]posthog|PosthogFlutterPlugin|posthog_flutter' /tmp/tabs-apk-dex-strings.txt; then exit 1; fi
           "$tool" dex packages --defined-only "$apk" > /tmp/tabs-dex-packages.txt
-          if grep -i posthog /tmp/tabs-dex-packages.txt; then exit 1; fi
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          mentions=[l for l in Path('/tmp/tabs-dex-packages.txt').read_text().splitlines() if 'posthog' in l.lower()]
+          for line in mentions:
+              # RevenueCat's existing billing SDK contains inactive optional
+              # integration setter and attribute declarations. These are not
+              # provider classes; all provider namespace references were
+              # rejected above. Fail if any other symbol mentions provider.
+              assert 'com.revenuecat.purchases' in line.lower() and re.search(
+                  r'POSTHOG_USER_ID|PostHogUserId|setPostHogUserID',line,re.I), line
+              assert not re.search(r'com[./]posthog|PosthogFlutterPlugin|posthog_flutter',line,re.I),line
+          print(f'{len(mentions)} known RevenueCat integration declaration lines; zero provider classes')
+          PY
+          if git grep -niE 'setPostHogUserI[Dd]|POSTHOG_USER_ID|posthog_user_id' -- lib android ios; then
+            echo 'Unexpected app source reference to optional RevenueCat provider integration'
+            exit 1
+          fi
           echo "Verified $pkg fixture debug APK: no PostHog Gradle dependency, plugin class, DEX package, APK entry or manifest metadata."
           sha256sum "$apk"
