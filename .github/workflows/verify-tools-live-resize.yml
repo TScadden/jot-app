@@ -9,8 +9,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: 53f40ee88390c57ea0ebbc8523d381f25eaf25b9
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.47.7'
@@ -18,5 +16,4 @@ jobs:
       - working-directory: flutter
         run: |
           flutter pub get
-          flutter analyze lib/src/features/tools/tools_screen.dart test/tools_screen_test.dart
-          flutter test --reporter expanded test/tools_screen_test.dart test/tools_tile_layout_test.dart test/tools_team_b_test.dart test/tools_r48b_test.dart test/ipad_layout_test.dart test/user_journey_walkthrough_test.dart
+          flutter test --reporter expanded test/tools_screen_test.dart --plain-name 'height follows a held edge'

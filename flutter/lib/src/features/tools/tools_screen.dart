@@ -816,7 +816,9 @@ class _ToolsScreenState extends State<ToolsScreen>
   void _moveResize(ToolTile tile, bool horizontal, bool reverse, double distance) {
     final preview = _resizePreview;
     if (preview == null || preview.id != tile.id ||
-        preview.horizontal != horizontal || preview.reverse != reverse) return;
+        preview.horizontal != horizontal || preview.reverse != reverse) {
+      return;
+    }
     if (preview.distance == distance) return;
     setState(() => _resizePreview = _ToolResizePreview(
         tile.id, horizontal, reverse, distance));
@@ -825,7 +827,9 @@ class _ToolsScreenState extends State<ToolsScreen>
   void _finishResize(ToolTile tile, bool horizontal, bool reverse, bool commit) {
     final preview = _resizePreview;
     if (preview == null || preview.id != tile.id ||
-        preview.horizontal != horizontal || preview.reverse != reverse) return;
+        preview.horizontal != horizontal || preview.reverse != reverse) {
+      return;
+    }
     setState(() => _resizePreview = null);
     if (commit) _resize(tile, horizontal: horizontal, step: preview.step);
   }
@@ -1131,17 +1135,22 @@ class _ToolsScreenState extends State<ToolsScreen>
     final cols = wide ? 6 : 4;
     final moreH = 88.0 + extra * 50;
 
-    Widget featuredCard(ToolTile tile, _CardSize size) => _slot(
+    Widget featuredCard(ToolTile tile) => _slot(
       tile,
-      (dragging, highlighted) => _FeaturedCard(
-        tile: tile,
-        showPremiumOutline: _showPremiumOutlines && tile.hasPremiumActions,
-        live: _live[tile.id],
-        size: size,
-        editMode: _editMode,
-        dragging: dragging,
-        highlighted: highlighted,
-        onTap: () => _onTileTap(tile),
+      (dragging, highlighted) => LayoutBuilder(
+        builder: (context, cell) => _FeaturedCard(
+          tile: tile,
+          showPremiumOutline: _showPremiumOutlines && tile.hasPremiumActions,
+          live: _live[tile.id],
+          // Only show the tall card's extra content once the animated
+          // geometry actually has space for it.
+          size: cell.maxHeight >= rowH * 2 + gap - 0.5
+              ? _CardSize.tall : _CardSize.regular,
+          editMode: _editMode,
+          dragging: dragging,
+          highlighted: highlighted,
+          onTap: () => _onTileTap(tile),
+        ),
       ),
     );
 
@@ -1156,31 +1165,32 @@ class _ToolsScreenState extends State<ToolsScreen>
           onTap: () => _onTileTap(tile),
         ));
       }
-      return _slot(tile, (dragging, highlighted) {
-        final span = _span(tile);
-        final proposed = _previewSpan(tile);
-        if (span.columns == 2 && span.rows == 2 &&
-            proposed.columns == 2 && proposed.rows == 2) {
-          return _FeaturedCard(
+      final unitWidth = (width - gap * (cols - 1)) / cols;
+      return _slot(tile, (dragging, highlighted) => LayoutBuilder(
+        builder: (context, cell) {
+          if (cell.maxWidth >= unitWidth * 2 + gap - 0.5 &&
+              cell.maxHeight >= moreH * 2 + gap - 0.5) {
+            return _FeaturedCard(
+              tile: tile,
+              showPremiumOutline: _showPremiumOutlines && tile.hasPremiumActions,
+              live: _live[tile.id],
+              size: _CardSize.regular,
+              editMode: _editMode,
+              dragging: dragging,
+              highlighted: highlighted,
+              onTap: () => _onTileTap(tile),
+            );
+          }
+          return _MoreTile(
             tile: tile,
             showPremiumOutline: _showPremiumOutlines && tile.hasPremiumActions,
-            live: _live[tile.id],
-            size: _CardSize.regular,
             editMode: _editMode,
             dragging: dragging,
             highlighted: highlighted,
             onTap: () => _onTileTap(tile),
           );
-        }
-        return _MoreTile(
-          tile: tile,
-          showPremiumOutline: _showPremiumOutlines && tile.hasPremiumActions,
-          editMode: _editMode,
-          dragging: dragging,
-          highlighted: highlighted,
-          onTap: () => _onTileTap(tile),
-        );
-      });
+        },
+      ));
     }
 
     Widget packed(List<ToolTile> tools, int columns, double unitHeight,
@@ -1257,10 +1267,7 @@ class _ToolsScreenState extends State<ToolsScreen>
 
     Widget featuredPacked(List<ToolTile> tiles) => packed(
       tiles, 2, rowH,
-      (tile) => featuredCard(
-        tile, _span(tile).rows == 2 && _previewSpan(tile).rows == 2
-            ? _CardSize.tall : _CardSize.regular,
-      ),
+      featuredCard,
     );
 
     return [
@@ -1458,6 +1465,7 @@ class _ToolResizeHandle extends StatefulWidget {
 
 class _ToolResizeHandleState extends State<_ToolResizeHandle> {
   Offset? _origin;
+  int? _pointer;
   bool _active = false;
 
   void _start(DragStartDetails details) {
@@ -1480,6 +1488,7 @@ class _ToolResizeHandleState extends State<_ToolResizeHandle> {
   void _finish(bool commit) {
     if (!_active) return;
     _origin = null;
+    _pointer = null;
     setState(() => _active = false);
     widget.onFinish(commit);
   }
@@ -1496,33 +1505,46 @@ class _ToolResizeHandleState extends State<_ToolResizeHandle> {
       decreasedValue: widget.current > 1 ? '1 of 2 cells' : null,
       onIncrease: widget.current < 2 ? () => widget.onResize(1) : null,
       onDecrease: widget.current > 1 ? () => widget.onResize(-1) : null,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        dragStartBehavior: DragStartBehavior.down,
-        onHorizontalDragStart: widget.horizontal ? _start : null,
-        onHorizontalDragUpdate: widget.horizontal ? _update : null,
-        onHorizontalDragEnd: widget.horizontal ? _end : null,
-        onHorizontalDragCancel: widget.horizontal ? _cancel : null,
-        onVerticalDragStart: widget.horizontal ? null : _start,
-        onVerticalDragUpdate: widget.horizontal ? null : _update,
-        onVerticalDragEnd: widget.horizontal ? null : _end,
-        onVerticalDragCancel: widget.horizontal ? null : _cancel,
-        child: SizedBox(
-          width: widget.horizontal ? 32 : 48,
-          height: widget.horizontal ? 48 : 32,
-          child: Align(
-            alignment: widget.horizontal
-                ? (widget.reverse ? Alignment.centerLeft : Alignment.centerRight)
-                : (widget.reverse ? Alignment.topCenter : Alignment.bottomCenter),
-            child: Container(
-              width: widget.horizontal ? 5 : 24,
-              height: widget.horizontal ? 24 : 5,
-              margin: widget.horizontal
-                  ? (widget.reverse ? const EdgeInsets.only(left: 2) : const EdgeInsets.only(right: 2))
-                  : (widget.reverse ? const EdgeInsets.only(top: 2) : const EdgeInsets.only(bottom: 2)),
-              decoration: BoxDecoration(
-                color: color,
-                borderRadius: BorderRadius.circular(8),
+      // An accepted Flutter drag can report a pointer cancellation as
+      // DragEndDetails. Observe the raw event first so it never commits.
+      child: Listener(
+        onPointerDown: (event) => _pointer ??= event.pointer,
+        onPointerUp: (event) {
+          if (_pointer == event.pointer && !_active) _pointer = null;
+        },
+        onPointerCancel: (event) {
+          if (_pointer != event.pointer) return;
+          _pointer = null;
+          _cancel();
+        },
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          dragStartBehavior: DragStartBehavior.down,
+          onHorizontalDragStart: widget.horizontal ? _start : null,
+          onHorizontalDragUpdate: widget.horizontal ? _update : null,
+          onHorizontalDragEnd: widget.horizontal ? _end : null,
+          onHorizontalDragCancel: widget.horizontal ? _cancel : null,
+          onVerticalDragStart: widget.horizontal ? null : _start,
+          onVerticalDragUpdate: widget.horizontal ? null : _update,
+          onVerticalDragEnd: widget.horizontal ? null : _end,
+          onVerticalDragCancel: widget.horizontal ? null : _cancel,
+          child: SizedBox(
+            width: widget.horizontal ? 32 : 48,
+            height: widget.horizontal ? 48 : 32,
+            child: Align(
+              alignment: widget.horizontal
+                  ? (widget.reverse ? Alignment.centerLeft : Alignment.centerRight)
+                  : (widget.reverse ? Alignment.topCenter : Alignment.bottomCenter),
+              child: Container(
+                width: widget.horizontal ? 5 : 24,
+                height: widget.horizontal ? 24 : 5,
+                margin: widget.horizontal
+                    ? (widget.reverse ? const EdgeInsets.only(left: 2) : const EdgeInsets.only(right: 2))
+                    : (widget.reverse ? const EdgeInsets.only(top: 2) : const EdgeInsets.only(bottom: 2)),
+                decoration: BoxDecoration(
+                  color: color,
+                  borderRadius: BorderRadius.circular(8),
+                ),
               ),
             ),
           ),
@@ -2057,10 +2079,13 @@ class _FeaturedCard extends StatelessWidget {
           caption,
         ] else if (valueText != null) ...[
           SizedBox(height: tall ? 14 : 10),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: valueText,
+          Flexible(
+            flex: tall ? 3 : 1,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: valueText,
+            ),
           ),
           caption,
         ] else ...[
