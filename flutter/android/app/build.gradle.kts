@@ -1,3 +1,5 @@
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
@@ -51,6 +53,15 @@ if (!hasTabsUploadSigning) {
 // without that parameter flutter.versionCode falls back to the
 // pubspec value (1) and the guard below fails the build closed.
 val minProdVersionCode = 10092
+
+// The separate Play listing has its own upload key. Local staging APKs
+// may use the Lab debug key, but a staging App Bundle must have its own.
+val stagingStoreFile = findProperty("tabsStagingUpload.storeFile") as String?
+val stagingStorePassword = findProperty("tabsStagingUpload.storePassword") as String?
+val stagingKeyAlias = (findProperty("tabsStagingUpload.keyAlias") as String?) ?: "tabs-staging-upload"
+val stagingKeyPassword = (findProperty("tabsStagingUpload.keyPassword") as String?) ?: stagingStorePassword
+val hasStagingSigning = !stagingStoreFile.isNullOrBlank() &&
+    !stagingStorePassword.isNullOrBlank() && !stagingKeyPassword.isNullOrBlank()
 
 android {
     namespace = "com.notel.notel.playground.flutter"
@@ -109,6 +120,12 @@ android {
             keyAlias = tabsUploadKeyAlias
             keyPassword = tabsUploadKeyPassword
         }
+        create("tabsStagingUpload") {
+            storeFile = stagingStoreFile?.let { file(it) }
+            storePassword = stagingStorePassword
+            keyAlias = stagingKeyAlias
+            keyPassword = stagingKeyPassword
+        }
     }
 
     flavorDimensions += "identity"
@@ -134,6 +151,15 @@ android {
             applicationId = "com.notel.notel"
             manifestPlaceholders["appLabel"] = "Tabs"
             signingConfig = signingConfigs.getByName("tabsUpload")
+        }
+        // OS-level identity isolation; never update an existing Tabs or Lab
+        // install with a different server endpoint or reuse its data store.
+        create("staging") {
+            dimension = "identity"
+            applicationId = "com.notel.notel.staging"
+            manifestPlaceholders["appLabel"] = "Tabs Staging"
+            signingConfig = signingConfigs.getByName(
+                if (hasStagingSigning) "tabsStagingUpload" else "debug")
         }
     }
 
@@ -199,7 +225,61 @@ fun prodConfigProblems(): List<String> {
     return problems
 }
 
+// Flutter supplies dart-defines as comma-separated base64 UTF-8 KEY=VALUE
+// entries. The flavor and route must agree; reject duplicate/missing values
+// rather than guessing, and never accept a public or production origin.
+fun environmentProblems(staging: Boolean): List<String> {
+    val problems = mutableListOf<String>()
+    val envKeys = setOf("TABS_ENVIRONMENT", "TABS_STAGING_APPROVED_HOST", "TABS_STAGING_API_URL")
+    val values = mutableMapOf<String, String>()
+    val raw = findProperty("dart-defines") as String? ?: ""
+    for (encoded in raw.split(",").filter { it.isNotBlank() }) {
+        val decoded = runCatching {
+            String(Base64.getDecoder().decode(encoded), Charsets.UTF_8)
+        }.getOrElse {
+            problems += "Invalid encoded Flutter build define."
+            continue
+        }
+        val parts = decoded.split("=", limit = 2)
+        if (parts.size == 2 && parts[0] in envKeys) {
+            if (values.put(parts[0], parts[1]) != null) {
+                problems += "Duplicate environment define."
+            }
+        }
+    }
+    val environment = values["TABS_ENVIRONMENT"] ?: "production"
+    val host = values["TABS_STAGING_APPROVED_HOST"] ?: ""
+    val url = values["TABS_STAGING_API_URL"] ?: ""
+    if (staging) {
+        val hostname = Regex("^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+\\.ts\\.net$")
+        if (environment != "staging" || host.length > 253 ||
+            !hostname.matches(host) || url != "https://$host") {
+            problems += "Staging requires a pinned approved tailnet HTTPS origin."
+        }
+    } else if (environment != "production" || host.isNotEmpty() || url.isNotEmpty()) {
+        problems += "Production/Lab may never carry a staging route."
+    }
+    return problems
+}
+
+fun verifyEnvironment(staging: Boolean, bundle: Boolean) {
+    val problems = environmentProblems(staging).toMutableList()
+    if (staging && bundle &&
+        (!hasStagingSigning || stagingStoreFile?.let { file(it).isFile } != true)) {
+        problems += "Staging App Bundle requires separate tabsStagingUpload signing."
+    }
+    if (problems.isNotEmpty()) throw GradleException(problems.joinToString("\n"))
+}
+
 val requestedTaskNames = gradle.startParameter.taskNames.joinToString(" ").lowercase()
+if ("assemblestaging" in requestedTaskNames || "bundlestaging" in requestedTaskNames) {
+    verifyEnvironment(staging = true, bundle = "bundlestaging" in requestedTaskNames)
+}
+if (listOf("assembleprod", "bundleprod", "assemblelab", "bundlelab").any {
+        it in requestedTaskNames
+    }) {
+    verifyEnvironment(staging = false, bundle = false)
+}
 if ("bundleprod" in requestedTaskNames || "assembleprod" in requestedTaskNames) {
     val problems = prodConfigProblems()
     if (problems.isNotEmpty()) {
@@ -232,6 +312,19 @@ val verifyProdReleaseConfig by tasks.registering {
 tasks.configureEach {
     if (name.startsWith("bundleProd") || name.startsWith("assembleProd")) {
         dependsOn(verifyProdReleaseConfig)
+    }
+    if (name.startsWith("bundleStaging") || name.startsWith("assembleStaging")) {
+        doFirst { verifyEnvironment(staging = true, bundle = name.startsWith("bundleStaging")) }
+    }
+    if (name.startsWith("bundleProd") || name.startsWith("assembleProd") ||
+        name.startsWith("bundleLab") || name.startsWith("assembleLab")) {
+        doFirst { verifyEnvironment(staging = false, bundle = false) }
+    }
+    // Staging has no production Firebase client or mapping artifacts.
+    // The staging manifest disables automatic initialization as well.
+    if (name.startsWith("processStaging") && name.endsWith("GoogleServices") ||
+        name.contains("Staging") && name.contains("Crashlytics")) {
+        enabled = false
     }
 }
 
