@@ -333,6 +333,7 @@ final class StagingHealthServerReview {
     if (status == null ||
         !status.reviewGranted ||
         status.generation != offer.status.generation + 1 ||
+        (_lastGeneration != null && status.generation < _lastGeneration!) ||
         !await _stillCurrent(credentials, revision) ||
         !_alive(revision)) {
       if (revision == _revision) cancelLocal();
