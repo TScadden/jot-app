@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/features/connections/staging_health_permission_test_dialog.dart';
+import 'package:tabs_lab/src/data/patterns_cache_session.dart';
 import 'package:http/http.dart' as http;
 import 'package:tabs_lab/src/data/staging_health_server_review.dart';
 import 'package:tabs_lab/src/data/staging_health_prompt_platform.dart';
@@ -97,16 +98,54 @@ Map<String, Object?> _lease(int generation) => {
   'health_ai_authorized': false,
 };
 
-final class _FakePrompt implements StagingHealthPromptPlatform {
+Map<String, Object?> _previewOffer(int generation) => {
+  'mode': 'steps_preview_offer_only',
+  'generation': generation,
+  'permission': StagingHealthPromptCopy.steps,
+  'range_hours': 24,
+  'copy_version': StagingHealthPreviewCopy.version,
+  'copy_sha256': StagingHealthPreviewCopy.sha256Hex,
+  'copy': StagingHealthPreviewCopy.text,
+  'os_permission_authorized': false,
+  'health_reads_authorized': false,
+  'health_import_authorized': false,
+  'health_ai_authorized': false,
+};
+
+Map<String, Object?> _previewLease(int generation) => {
+  ..._lease(generation),
+  'mode': 'steps_preview_lease_pending',
+  'range_hours': 24,
+};
+
+final class _FakePrompt implements StagingHealthPromptPlatform, StagingHealthPreviewPlatform {
   bool ready = true;
   int requests = 0;
   int cancels = 0;
+  final previewSources = <StagingHealthPreviewSource>[];
+  FutureOr<StagingHealthStepsPreview> Function() previewResult = () =>
+      const StagingHealthStepsPreview(StagingHealthPreviewStatus.data, steps: 0);
   FutureOr<StagingHealthPromptResult> Function() result =
       () => StagingHealthPromptResult.granted;
   @override
   Future<bool> available() async => ready;
   @override
   Future<void> cancel() async { cancels++; }
+  @override
+  Future<bool> previewAvailable() async => ready;
+  @override
+  Future<StagingHealthStepsPreview> preview({
+    required StagingHealthPreviewSource source,
+    required String leaseId, required String token,
+    required int generation, required int expiresAtMs,
+  }) async {
+    previewSources.add(source);
+    expect(leaseId, '44444444-4444-4444-8444-444444444444');
+    expect(token, contains('synthetic-signature'));
+    expect(generation, 1);
+    expect(expiresAtMs, greaterThan(DateTime.now().millisecondsSinceEpoch));
+    return previewResult();
+  }
   @override
   Future<StagingHealthPromptResult> request({
     required String leaseId, required String token,
@@ -137,11 +176,13 @@ void main() {
   StagingHealthServerReview client({
     bool isStaging = true,
     bool promptCandidate = false,
+    bool localPreviewCandidate = false,
     String host = _host,
     String baseUrl = _origin,
   }) => StagingHealthServerReview.forTest(
     isStaging: isStaging,
     promptCandidate: promptCandidate,
+    localPreviewCandidate: localPreviewCandidate,
     host: host,
     baseUrl: baseUrl,
     isForeground: () => foreground,
@@ -439,8 +480,8 @@ void main() {
     expect(await review.status(), isNull);
   });
 
-  Future<StagingHealthServerReview> reviewedClient({bool candidate = true}) async {
-    final review = client(promptCandidate: candidate);
+  Future<StagingHealthServerReview> reviewedClient({bool candidate = true, bool preview = false}) async {
+    final review = client(promptCandidate: candidate, localPreviewCandidate: preview);
     transport.respond = (_) => _reply(_metadata(0, false));
     final offer = (await review.beginReview())!;
     transport.respond = (_) => _reply(_metadata(1, true));
@@ -630,6 +671,170 @@ void main() {
     await tapAsync('Revoke review');
     expect(find.textContaining('Staging review revoked'), findsOneWidget);
     expect(transport.requests.last.url.path, '/api/staging-health/revoke');
+  });
+
+  void previewProtocol() {
+    transport.respond = (r) {
+      if (r.url.path.endsWith('/steps-preview-offer')) return _reply(_previewOffer(1));
+      if (r.url.path.endsWith('/steps-preview-lease')) {
+        expect(jsonDecode(r.body), {
+          'accepted': true,
+          'copy_version': StagingHealthPreviewCopy.version,
+          'copy_sha256': StagingHealthPreviewCopy.sha256Hex,
+          'expected_generation': 1,
+        });
+        return _reply(_previewLease(1));
+      }
+      return _reply(_metadata(1, true));
+    };
+  }
+
+  test('local preview is separately gated and requires an explicit fresh offer', () async {
+    final platform = _FakePrompt();
+    final ordinary = await reviewedClient();
+    final before = transport.requests.length;
+    expect(await ordinary.beginPreview(StagingHealthPreviewSource.oura, platform), isNull);
+    expect(transport.requests.length, before);
+    expect(platform.previewSources, isEmpty);
+    final review = await reviewedClient(preview: true);
+    previewProtocol();
+    final offer = (await review.beginPreview(StagingHealthPreviewSource.oura, platform))!;
+    expect(offer.copy, StagingHealthPreviewCopy.text);
+    expect(platform.previewSources, isEmpty);
+    final result = await review.confirmPreview(offer, platform);
+    expect(result.status, StagingHealthPreviewStatus.data);
+    expect(result.steps, 0); // Real count zero is not missing.
+    expect(platform.previewSources, [StagingHealthPreviewSource.oura]);
+    expect((await review.confirmPreview(offer, platform)).status,
+        StagingHealthPreviewStatus.unavailable);
+    expect(transport.requests.every((r) => !r.body.contains('oura') &&
+        !r.body.contains('"steps"') && !r.body.contains('"source"')), isTrue);
+  });
+
+  test('phone no-data and native denied are not converted into zero', () async {
+    final platform = _FakePrompt();
+    for (final state in [StagingHealthPreviewStatus.noData, StagingHealthPreviewStatus.denied]) {
+      final review = await reviewedClient(preview: true);
+      platform.previewResult = () => StagingHealthStepsPreview(state);
+      previewProtocol();
+      final offer = (await review.beginPreview(StagingHealthPreviewSource.phone, platform))!;
+      final result = await review.confirmPreview(offer, platform);
+      expect(result.status, state);
+      expect(result.steps, isNull);
+    }
+    expect(platform.previewSources, [StagingHealthPreviewSource.phone, StagingHealthPreviewSource.phone]);
+  });
+
+  test('preview offer and lease refuse incorrect scope, copy or authorization', () async {
+    final platform = _FakePrompt();
+    for (final wrong in [
+      {..._previewOffer(1), 'range_hours': 48},
+      {..._previewOffer(1), 'permission': 'android.permission.health.READ_HEART_RATE'},
+      {..._previewOffer(1), 'copy_sha256': 'bad'},
+      {..._previewOffer(1), 'health_reads_authorized': true},
+      {..._previewOffer(1), 'health_import_authorized': true},
+    ]) {
+      final review = await reviewedClient(preview: true);
+      transport.respond = (r) => r.url.path.endsWith('/steps-preview-offer')
+          ? _reply(wrong) : _reply(_metadata(1,true));
+      expect(await review.beginPreview(StagingHealthPreviewSource.oura, platform), isNull);
+    }
+    for (final wrong in [
+      _lease(1), // wrong-purpose prompt lease
+      {..._previewLease(1), 'range_hours': 48},
+      {..._previewLease(1), 'expires_at_ms': 1},
+      {..._previewLease(1), 'health_reads_authorized': true},
+      {..._previewLease(1), 'health_ai_authorized': true},
+    ]) {
+      final review = await reviewedClient(preview: true);
+      previewProtocol();
+      final offer = (await review.beginPreview(StagingHealthPreviewSource.oura, platform))!;
+      transport.respond = (_) => _reply(wrong);
+      expect((await review.confirmPreview(offer, platform)).status,
+          StagingHealthPreviewStatus.unavailable);
+    }
+    expect(platform.previewSources, isEmpty);
+  });
+
+  test('logout or local cancellation during read discards even a successful synthetic count', () async {
+    final review = await reviewedClient(preview: true);
+    final started = Completer<void>();
+    final done = Completer<StagingHealthStepsPreview>();
+    final platform = _FakePrompt()..previewResult = () {
+      started.complete();
+      return done.future;
+    };
+    previewProtocol();
+    final offer = (await review.beginPreview(StagingHealthPreviewSource.oura, platform))!;
+    final pending = review.confirmPreview(offer, platform);
+    await started.future;
+    credentials = null;
+    review.cancelLocal();
+    done.complete(const StagingHealthStepsPreview(StagingHealthPreviewStatus.data, steps: 42));
+    final result = await pending;
+    expect(result.status, StagingHealthPreviewStatus.cancelled);
+    expect(result.steps, isNull);
+  });
+
+  test('native preview parser preserves true zero and refuses malformed count or extra fields', () {
+    expect(StagingHealthStepsPreview.fromNative({'status':'data','steps':0}).steps, 0);
+    expect(StagingHealthStepsPreview.fromNative({'status':'no_data'}).status, StagingHealthPreviewStatus.noData);
+    for (final bad in [
+      {'status':'data','steps':-1},
+      {'status':'data','steps':'0'},
+      {'status':'data','steps':0,'record':'unexpected'},
+      {'status':'no_data','steps':0},
+      {'status':'data'},
+    ]) {
+      final parsed = StagingHealthStepsPreview.fromNative(bad);
+      expect(parsed.status, StagingHealthPreviewStatus.unavailable);
+      expect(parsed.steps, isNull);
+    }
+  });
+
+  testWidgets('Oura-local preview displays only after third disclosure and clears on auth change',
+      (tester) async {
+    final review = client(promptCandidate: true, localPreviewCandidate: true);
+    final platform = _FakePrompt()..previewResult = () =>
+        const StagingHealthStepsPreview(StagingHealthPreviewStatus.data, steps: 12345);
+    var generation = 0;
+    var granted = false;
+    transport.respond = (r) {
+      if (r.url.path.endsWith('/grant')) { generation = 1; granted = true; }
+      if (r.url.path.endsWith('/permission-offer')) return _reply(_promptOffer(1));
+      if (r.url.path.endsWith('/permission-lease')) return _reply(_lease(1));
+      if (r.url.path.endsWith('/steps-preview-offer')) return _reply(_previewOffer(1));
+      if (r.url.path.endsWith('/steps-preview-lease')) return _reply(_previewLease(1));
+      return _reply(_metadata(generation, granted));
+    };
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpWidget(MaterialApp(home: StagingHealthPermissionTestDialog(
+      review: review, platform: platform, previewEnabledForTest: true,
+      previewSource: StagingHealthPreviewSource.oura,
+    )));
+    Future<void> tapAsync(String label) async {
+      await tester.runAsync(() async {
+        await tester.tap(find.text(label));
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      });
+      await tester.pumpAndSettle();
+    }
+    await tapAsync('Start permission test');
+    await tapAsync('Review and continue');
+    await tapAsync('Open Steps permission dialog');
+    expect(platform.previewSources, isEmpty);
+    await tapAsync('Preview steps locally');
+    expect(find.text(StagingHealthPreviewCopy.text), findsOneWidget);
+    expect(platform.previewSources, isEmpty);
+    await tapAsync('Show local Steps preview');
+    expect(find.text('Steps shared by Oura · last 24 hours'), findsOneWidget);
+    expect(find.text('12345'), findsOneWidget);
+    expect(platform.previewSources, [StagingHealthPreviewSource.oura]);
+    expect(transport.requests.every((r) => !r.body.contains('12345') && !r.body.contains('"source"')), isTrue);
+    PatternsCacheSession.authChanges.value++;
+    await tester.pumpAndSettle();
+    expect(find.text('12345'), findsNothing);
+    expect(find.textContaining('Your session changed'), findsOneWidget);
   });
 
   test('disposed client cannot capture credentials or send requests', () async {

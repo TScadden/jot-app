@@ -72,6 +72,10 @@ if (stagingHealthPromptMode !in setOf("off", "fixture", "approved")) {
     throw GradleException("Invalid staging Health Connect prompt candidate mode.")
 }
 val stagingHealthPromptCandidate = stagingHealthPromptMode != "off"
+val stagingHealthPreviewValue = (findProperty("tabsStagingHealthLocalPreviewCandidate") as String?) ?: "false"
+if (stagingHealthPreviewValue !in setOf("true", "false")) throw GradleException("Invalid staging local preview candidate flag.")
+val stagingHealthLocalPreviewCandidate = stagingHealthPreviewValue == "true"
+if (stagingHealthLocalPreviewCandidate && !stagingHealthPromptCandidate) throw GradleException("Local preview requires staging permission-only candidate.")
 val rawPromptDefines = (findProperty("dart-defines") as String? ?: "")
     .split(",").filter { it.isNotBlank() }
     .mapNotNull { runCatching { String(Base64.getDecoder().decode(it), Charsets.UTF_8) }.getOrNull() }
@@ -176,6 +180,7 @@ android {
             manifestPlaceholders["appLabel"] = "Tabs Staging"
             if (stagingHealthPromptCandidate) {
                 manifestPlaceholders["tabsStagingHealthPromptOrigin"] = stagingHealthPromptOrigin
+                manifestPlaceholders["tabsStagingHealthLocalPreviewCandidate"] = stagingHealthPreviewValue
             }
             signingConfig = signingConfigs.getByName(
                 if (hasStagingSigning) "tabsStagingUpload" else "debug")
@@ -253,7 +258,7 @@ fun prodConfigProblems(): List<String> {
 // rather than guessing, and never accept a public or production origin.
 fun environmentProblems(staging: Boolean): List<String> {
     val problems = mutableListOf<String>()
-    val envKeys = setOf("TABS_ENVIRONMENT", "TABS_STAGING_APPROVED_HOST", "TABS_STAGING_API_URL", "TABS_STAGING_HC_PERMISSION_CANDIDATE")
+    val envKeys = setOf("TABS_ENVIRONMENT", "TABS_STAGING_APPROVED_HOST", "TABS_STAGING_API_URL", "TABS_STAGING_HC_PERMISSION_CANDIDATE", "TABS_STAGING_HC_LOCAL_PREVIEW_CANDIDATE")
     val values = mutableMapOf<String, String>()
     val raw = findProperty("dart-defines") as String? ?: ""
     for (encoded in raw.split(",").filter { it.isNotBlank() }) {
@@ -276,6 +281,8 @@ fun environmentProblems(staging: Boolean): List<String> {
     val url = values["TABS_STAGING_API_URL"] ?: ""
     val prompt = values["TABS_STAGING_HC_PERMISSION_CANDIDATE"] ?: "false"
     if (prompt !in setOf("true", "false")) problems += "Invalid staging prompt build define."
+    val preview = values["TABS_STAGING_HC_LOCAL_PREVIEW_CANDIDATE"] ?: "false"
+    if (preview !in setOf("true", "false")) problems += "Invalid staging local preview build define."
     if (staging) {
         val hostname = Regex("^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$")
         val forbiddenHosts = setOf("api.jottracker.com", "jottracker.com", "www.jottracker.com")
@@ -286,6 +293,13 @@ fun environmentProblems(staging: Boolean): List<String> {
         if ((prompt == "true") != stagingHealthPromptCandidate) {
             problems += "Staging permission candidate manifest and Dart define must agree."
         }
+        if ((preview == "true") != stagingHealthLocalPreviewCandidate) {
+            problems += "Staging local preview manifest and Dart define must agree."
+        }
+        if (stagingHealthPromptMode == "approved" && stagingHealthLocalPreviewCandidate &&
+            findProperty("tabsStagingHealthLocalPreviewCopyConfirmed") != "true") {
+            problems += "Real local preview needs separately reviewed preview disclosure."
+        }
         if (stagingHealthPromptMode == "fixture" && (host != "staging.example.test" || hasStagingSigning)) {
             problems += "Permission fixture must use its reserved test origin and no real upload key."
         }
@@ -295,7 +309,7 @@ fun environmentProblems(staging: Boolean): List<String> {
                 findProperty("tabsStagingHealthPromptCopyConfirmed") != "true")) {
             problems += "Real permission candidate needs reviewed declaration, disclosure, separate signing and actual approved stage origin."
         }
-    } else if (environment != "production" || host.isNotEmpty() || url.isNotEmpty() || prompt != "false" || stagingHealthPromptCandidate) {
+    } else if (environment != "production" || host.isNotEmpty() || url.isNotEmpty() || prompt != "false" || preview != "false" || stagingHealthPromptCandidate || stagingHealthLocalPreviewCandidate) {
         problems += "Production/Lab may never carry a staging route."
     }
     return problems
@@ -351,12 +365,19 @@ val verifyProdReleaseConfig by tasks.registering {
     }
 }
 
+// Internal AGP bundle*ClassesToRuntimeJar/CompileJar tasks are not Play
+// App Bundles. Preserve the signing/fixture refusal at the actual AAB,
+// package and sign tasks, while still validating the isolated stage origin
+// for all stage assemble/bundle tasks (including synthetic unit tests).
+fun isStagingAppBundleTask(name: String): Boolean =
+    Regex("^(bundleStaging(?:Debug|Release)?|(?:package|sign)Staging(?:Debug|Release)Bundle)$").matches(name)
+
 tasks.configureEach {
     if (name.startsWith("bundleProd") || name.startsWith("assembleProd")) {
         dependsOn(verifyProdReleaseConfig)
     }
-    if (name.startsWith("bundleStaging") || name.startsWith("assembleStaging")) {
-        doFirst { verifyEnvironment(staging = true, bundle = name.startsWith("bundleStaging")) }
+    if (name.startsWith("bundleStaging") || name.startsWith("assembleStaging") || isStagingAppBundleTask(name)) {
+        doFirst { verifyEnvironment(staging = true, bundle = isStagingAppBundleTask(name)) }
     }
     if (name.startsWith("bundleProd") || name.startsWith("assembleProd") ||
         name.startsWith("bundleLab") || name.startsWith("assembleLab")) {
@@ -377,6 +398,8 @@ tasks.configureEach {
 // still compiles against PermissionController for the Activity-owned
 // permission launcher it registers in onCreate.
 dependencies {
+    // Foreground-only staged Steps aggregate cancellation; same version as native bridge.
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     // Round 30: desugaring runtime for flutter_local_notifications.
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
     implementation("com.google.android.gms:play-services-wearable:18.2.0")

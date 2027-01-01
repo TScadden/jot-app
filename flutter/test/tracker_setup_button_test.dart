@@ -17,7 +17,7 @@ void main() {
     bool connected = false,
     bool stagingHealthDisabled = false,
     bool stagingPreAccount = false,
-    Future<void> Function()? stagingPermissionTest,
+    Future<void> Function(HealthPickerSource)? stagingPermissionTest,
     Future<void> Function()? request,
     VoidCallback? skip,
     HealthPickerVerifier? verifier,
@@ -261,12 +261,12 @@ void main() {
 
   testWidgets('staging phone and Oura use permission-only entry, never normal source read',
       (tester) async {
-    var prompts = 0;
+    final prompts = <HealthPickerSource>[];
     var normal = 0;
     await tester.pumpWidget(app(
       stagingHealthDisabled: true,
       unavailable: true,
-      stagingPermissionTest: () async { prompts++; },
+      stagingPermissionTest: (source) async { prompts.add(source); },
       request: () async { normal++; },
     ));
     for (final item in [HealthPickerSource.phone, HealthPickerSource.oura]) {
@@ -279,7 +279,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('staging_health_permission_test')));
       await tester.pumpAndSettle();
     }
-    expect(prompts, 2);
+    expect(prompts, [HealthPickerSource.phone, HealthPickerSource.oura]);
     expect(normal, 0);
   });
 
@@ -290,7 +290,7 @@ void main() {
       stagingHealthDisabled: true,
       stagingPreAccount: true,
       unavailable: true,
-      stagingPermissionTest: () async { prompts++; },
+      stagingPermissionTest: (_) async { prompts++; },
     ));
     await tester.tap(source(HealthPickerSource.oura));
     await tester.pumpAndSettle();

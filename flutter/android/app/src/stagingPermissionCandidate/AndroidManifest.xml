@@ -40,6 +40,7 @@
             <meta-data android:name="health_permissions" android:resource="@array/staging_health_prompt_permissions" tools:replace="android:resource" />
         </activity>
         <meta-data android:name="tabs_staging_health_prompt_candidate" android:value="true" />
+        <meta-data android:name="tabs_staging_health_local_preview_candidate" android:value="${tabsStagingHealthLocalPreviewCandidate}" />
         <meta-data android:name="tabs_staging_health_prompt_origin" android:value="${tabsStagingHealthPromptOrigin}" />
         <!-- No Firebase configuration or automatic initialization in staging. -->
         <provider android:name="com.google.firebase.provider.FirebaseInitProvider" tools:node="remove" />
