@@ -1,6 +1,6 @@
 # Dedicated Tabs Staging listing. This workflow never uploads to any track.
 # Protect the tabs-staging environment before dispatch. Only a verified
-# private Tailnet HTTPS endpoint and the separate staging upload key belong here.
+# dedicated staging HTTPS endpoint and the separate staging upload key belong here.
 name: Tabs Staging signed archive (no publish)
 on:
   workflow_dispatch:
@@ -22,13 +22,15 @@ jobs:
     steps:
       - name: Check out exact approved main
         uses: actions/checkout@v7
-      - name: Fail closed without approved private origin and separate signing fingerprint
+      - name: Fail closed without approved dedicated non-production origin and separate signing fingerprint
         run: |
           set -euo pipefail
           [ -n "$STAGING_HOST" ]
           [ -n "$STAGING_URL" ]
           [ -n "$STAGING_CERT_SHA256" ]
-          [[ "$STAGING_HOST" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+\.ts\.net$ ]]
+          [[ "$STAGING_HOST" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$ ]]
+          [ "${#STAGING_HOST}" -le 253 ]
+          case "$STAGING_HOST" in api.jottracker.com|jottracker.com|www.jottracker.com) exit 1 ;; esac
           [ "$STAGING_URL" = "https://$STAGING_HOST" ]
           [ "$STAGING_CERT_SHA256" != "3E:6A:0B:3B:0B:95:DD:4D:09:34:C0:04:CA:A9:43:6D:E4:52:62:6F:1D:3A:B8:73:A0:39:FA:06:E3:BA:AD:CE" ]
           [ "$STAGING_CERT_SHA256" != "8E:88:7B:9B:97:D0:B9:FA:2A:09:80:19:31:76:1B:7E:63:A7:0C:BC:5F:80:42:D0:D9:DC:CB:5E:13:5D:F1:3A" ]
