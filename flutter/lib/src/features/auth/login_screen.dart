@@ -525,7 +525,7 @@ class _LoginScreenState extends State<LoginScreen> {
   /// downstream path as [_onLoginPressed] — SessionStore, then
   /// [LoginScreen.onLoginSuccess] with the account email.
   Future<void> _onGooglePressed() async {
-    if (_isLoading) return;
+    if (TabsEnvironment.isStaging || _isLoading) return;
     if (_isRegisterMode && !_ageConfirmed) {
       setState(() => _errorMessage =
           'Tabs is for people 13 and older. You cannot create an account yet.');
@@ -811,7 +811,8 @@ class _LoginScreenState extends State<LoginScreen> {
   Future<void> _openWelcomeEmail() => _chooseWelcomeAccount(google: false);
 
   Future<void> _chooseWelcomeAccount({required bool google}) async {
-    if (_isLoading || _welcomeChoiceOpen) return;
+    if ((google && TabsEnvironment.isStaging) ||
+        _isLoading || _welcomeChoiceOpen) return;
     _welcomeChoiceOpen = true;
     final register = await showModalBottomSheet<bool>(
       context: context,
@@ -1256,12 +1257,13 @@ class _LoginScreenState extends State<LoginScreen> {
                 textAlign: TextAlign.center),
           // Google button (Round 24: real sign-in; disabled while
           // any auth attempt is in flight so it cannot double-fire).
-          if (!TabsEnvironment.isStaging)
           SizedBox(
             width: double.infinity,
             height: 50,
             child: ElevatedButton(
-              onPressed: _isLoading ? null : _onGooglePressed,
+              key: const ValueKey('auth_google'),
+              onPressed: (TabsEnvironment.isStaging || _isLoading)
+                  ? null : _onGooglePressed,
               style: ElevatedButton.styleFrom(
                 backgroundColor: BanditOnboardingStyle.enabled(context)
                     ? Colors.white
@@ -1269,6 +1271,10 @@ class _LoginScreenState extends State<LoginScreen> {
                 foregroundColor: BanditOnboardingStyle.enabled(context)
                     ? const Color(0xFF180D32)
                     : NotelColors.textPrimary,
+                disabledBackgroundColor: TabsEnvironment.isStaging
+                    ? const Color(0x55FFFFFF) : null,
+                disabledForegroundColor: TabsEnvironment.isStaging
+                    ? NotelColors.textSecondary : null,
                 shape: BanditOnboardingStyle.buttonShape(context, 16),
                 elevation: 0,
               ),
@@ -1276,12 +1282,15 @@ class _LoginScreenState extends State<LoginScreen> {
                 mainAxisAlignment: MainAxisAlignment.center,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Image.asset(
-                    'assets/images/ic_google_logo.png',
-                    width: 20,
-                    height: 20,
-                    cacheWidth: kGoogleLogoDecodeExtent,
-                    cacheHeight: kGoogleLogoDecodeExtent,
+                  Opacity(
+                    opacity: TabsEnvironment.isStaging ? .45 : 1,
+                    child: Image.asset(
+                      'assets/images/ic_google_logo.png',
+                      width: 20,
+                      height: 20,
+                      cacheWidth: kGoogleLogoDecodeExtent,
+                      cacheHeight: kGoogleLogoDecodeExtent,
+                    ),
                   ),
                   const SizedBox(width: 12),
                   Flexible(
