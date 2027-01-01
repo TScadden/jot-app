@@ -76,10 +76,20 @@ authorized with separate test infrastructure.
    the requested main ref and archives only the separate staging AAB.
    Any later authorized upload must target package `com.notel.notel.staging`
    and **internal** track and verify package, signature, artifact and track.
-   Do not run the historical production-package Play Internal workflow
-   as part of staging delivery.
-5. A tester release to the original Tabs application is a different,
+   The legacy native production-package Internal upload action is removed;
+   its workflow is archive-only. The old historical version-specific branch
+   workflows are archival and must never be re-run or used for new releases.
+5. The current Flutter production workflow defaults to archive-only.
+   Only an explicit `publish_closed_alpha=true` plus the existing armed
+   variable enables Closed Alpha (hardcoded `alpha`), never Internal or
+   public Production. Shorebird remote release is gated by the same explicit
+   approval. A tester release to the original Tabs application is a different,
    explicitly approved production-flavor artifact/server operation.
+6. Do not remove the founder from the original purple app's Internal track
+   until the new red app's Internal link is available and the founder can
+   still install/update the purple app on Closed Alpha. The apps then live
+   side-by-side everywhere, with separate accounts. Red never falls back
+   to purple or switches host based on location.
 
 ## Required verification before upload
 
