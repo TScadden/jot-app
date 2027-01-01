@@ -613,10 +613,11 @@ void main() {
           crashFlag: false, calibrationValidFlag: false, computedAtMs: from,
         ),
         samples: [
-          for (var m = 0; m <= 60; m++)
+          // Accrual counts one represented minute for the initial sample.
+          for (var m = 0; m < 60; m++)
             HrSample(timeMs: from + m * 60000, bpm: 92),
         ],
-        computedAtMs: from + 60 * 60000, stamp: battery.ownerStamp,
+        computedAtMs: from + 59 * 60000, stamp: battery.ownerStamp,
       );
 
       await pumpHome(tester, historyStore: history, batteryStore: battery);
