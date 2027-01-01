@@ -63,6 +63,22 @@ val stagingKeyPassword = (findProperty("tabsStagingUpload.keyPassword") as Strin
 val hasStagingSigning = !stagingStoreFile.isNullOrBlank() &&
     !stagingStorePassword.isNullOrBlank() && !stagingKeyPassword.isNullOrBlank()
 
+// Default archives retain the original no-health staging manifest. A
+// separately selected candidate is permitted only for a synthetic fixture
+// or after explicit declaration/disclosure attestations. No flag is set
+// by ordinary workflows.
+val stagingHealthPromptMode = (findProperty("tabsStagingHealthPromptCandidate") as String?) ?: "off"
+if (stagingHealthPromptMode !in setOf("off", "fixture", "approved")) {
+    throw GradleException("Invalid staging Health Connect prompt candidate mode.")
+}
+val stagingHealthPromptCandidate = stagingHealthPromptMode != "off"
+val rawPromptDefines = (findProperty("dart-defines") as String? ?: "")
+    .split(",").filter { it.isNotBlank() }
+    .mapNotNull { runCatching { String(Base64.getDecoder().decode(it), Charsets.UTF_8) }.getOrNull() }
+val stagingHealthPromptOrigin = rawPromptDefines.singleOrNull {
+    it.startsWith("TABS_STAGING_API_URL=")
+}?.substringAfter("=") ?: ""
+
 android {
     namespace = "com.notel.notel.playground.flutter"
     compileSdk = flutter.compileSdkVersion
@@ -158,9 +174,16 @@ android {
             dimension = "identity"
             applicationId = "com.notel.notel.staging"
             manifestPlaceholders["appLabel"] = "Tabs Staging"
+            if (stagingHealthPromptCandidate) {
+                manifestPlaceholders["tabsStagingHealthPromptOrigin"] = stagingHealthPromptOrigin
+            }
             signingConfig = signingConfigs.getByName(
                 if (hasStagingSigning) "tabsStagingUpload" else "debug")
         }
+    }
+
+    if (stagingHealthPromptCandidate) {
+        sourceSets.getByName("staging").manifest.srcFile("src/stagingPermissionCandidate/AndroidManifest.xml")
     }
 
     buildTypes {
@@ -230,7 +253,7 @@ fun prodConfigProblems(): List<String> {
 // rather than guessing, and never accept a public or production origin.
 fun environmentProblems(staging: Boolean): List<String> {
     val problems = mutableListOf<String>()
-    val envKeys = setOf("TABS_ENVIRONMENT", "TABS_STAGING_APPROVED_HOST", "TABS_STAGING_API_URL")
+    val envKeys = setOf("TABS_ENVIRONMENT", "TABS_STAGING_APPROVED_HOST", "TABS_STAGING_API_URL", "TABS_STAGING_HC_PERMISSION_CANDIDATE")
     val values = mutableMapOf<String, String>()
     val raw = findProperty("dart-defines") as String? ?: ""
     for (encoded in raw.split(",").filter { it.isNotBlank() }) {
@@ -251,6 +274,8 @@ fun environmentProblems(staging: Boolean): List<String> {
     val environment = values["TABS_ENVIRONMENT"] ?: "production"
     val host = values["TABS_STAGING_APPROVED_HOST"] ?: ""
     val url = values["TABS_STAGING_API_URL"] ?: ""
+    val prompt = values["TABS_STAGING_HC_PERMISSION_CANDIDATE"] ?: "false"
+    if (prompt !in setOf("true", "false")) problems += "Invalid staging prompt build define."
     if (staging) {
         val hostname = Regex("^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$")
         val forbiddenHosts = setOf("api.jottracker.com", "jottracker.com", "www.jottracker.com")
@@ -258,7 +283,19 @@ fun environmentProblems(staging: Boolean): List<String> {
             !hostname.matches(host) || host in forbiddenHosts || url != "https://$host") {
             problems += "Staging requires a pinned approved non-production HTTPS origin."
         }
-    } else if (environment != "production" || host.isNotEmpty() || url.isNotEmpty()) {
+        if ((prompt == "true") != stagingHealthPromptCandidate) {
+            problems += "Staging permission candidate manifest and Dart define must agree."
+        }
+        if (stagingHealthPromptMode == "fixture" && (host != "staging.example.test" || hasStagingSigning)) {
+            problems += "Permission fixture must use its reserved test origin and no real upload key."
+        }
+        if (stagingHealthPromptMode == "approved" &&
+            (host.endsWith(".test") || !hasStagingSigning ||
+                findProperty("tabsStagingHealthPlayDeclarationConfirmed") != "true" ||
+                findProperty("tabsStagingHealthPromptCopyConfirmed") != "true")) {
+            problems += "Real permission candidate needs reviewed declaration, disclosure, separate signing and actual approved stage origin."
+        }
+    } else if (environment != "production" || host.isNotEmpty() || url.isNotEmpty() || prompt != "false" || stagingHealthPromptCandidate) {
         problems += "Production/Lab may never carry a staging route."
     }
     return problems
@@ -266,6 +303,9 @@ fun environmentProblems(staging: Boolean): List<String> {
 
 fun verifyEnvironment(staging: Boolean, bundle: Boolean) {
     val problems = environmentProblems(staging).toMutableList()
+    if (staging && bundle && stagingHealthPromptMode == "fixture") {
+        problems += "Synthetic permission fixture must never produce a Play App Bundle."
+    }
     if (staging && bundle &&
         (!hasStagingSigning || stagingStoreFile?.let { file(it).isFile } != true)) {
         problems += "Staging App Bundle requires separate tabsStagingUpload signing."

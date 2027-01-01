@@ -4,6 +4,8 @@ import 'package:tabs_lab/src/data/hc_coverage_store.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_sync.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
+import 'package:tabs_lab/src/data/tabs_environment.dart';
+import 'package:tabs_lab/src/features/connections/staging_health_permission_test_dialog.dart';
 import 'package:tabs_lab/src/features/connections/health_connect_disclosure.dart';
 import 'package:tabs_lab/src/features/connections/tracker_setup_button.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
@@ -873,12 +875,18 @@ class _ConnectionsScreenState extends State<ConnectionsScreen>
                 ),
               ),
             ],
-            if (!showLoading && status != HealthConnectStatus.unavailable)
+            if (!showLoading && (status != HealthConnectStatus.unavailable ||
+                (TabsEnvironment.isStaging && TabsEnvironment.stagingHealthPermissionCandidate)))
               TrackerSetupButton(
                 isIOS: false,
                 canRequest: !_requesting && !_staleGrant &&
                     effectiveStatus != HealthConnectStatus.connected,
                 onContinue: _onConnectTap,
+                stagingPermissionTest: TabsEnvironment.isStaging &&
+                        TabsEnvironment.stagingHealthPermissionCandidate
+                    ? () => showStagingHealthPermissionTest(context,
+                        sessionStore: _sessions)
+                    : null,
               ),
             const SizedBox(height: 24),
             _SectionLabel('Unavailable'),

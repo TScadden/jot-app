@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import 'session_store.dart';
+import 'staging_health_prompt_platform.dart';
 import 'tabs_environment.dart';
 
 /// Metadata only, never OS permission or data authorization. Matches the
@@ -32,6 +33,20 @@ final class StagingHealthServerReviewOffer {
 
   final StagingHealthServerReviewStatus status;
   String get copy => status.copy;
+}
+
+/// Separate explicit Steps permission-disclosure offer. No OS authorization.
+final class StagingHealthPromptOffer {
+  const StagingHealthPromptOffer._(this.generation);
+  final int generation;
+  String get copy => StagingHealthPromptCopy.text;
+}
+
+final class _PromptLease {
+  const _PromptLease(this.id, this.generation, this.expiresAtMs);
+  final String id;
+  final int generation;
+  final int expiresAtMs;
 }
 
 /// The access token never leaves the exact staging origin and is not logged,
@@ -62,6 +77,7 @@ final class StagingHealthServerReview {
     SessionStore? sessionStore,
   }) : this._(
          TabsEnvironment.isStaging && TabsEnvironment.validBuild,
+         TabsEnvironment.stagingHealthPermissionCandidate,
          TabsEnvironment.stagingBaseUrl,
          isForeground,
          () => _captureOwner(sessionStore ?? SessionStore()),
@@ -73,6 +89,7 @@ final class StagingHealthServerReview {
   @visibleForTesting
   factory StagingHealthServerReview.forTest({
     required bool isStaging,
+    bool promptCandidate = false,
     required String host,
     required String baseUrl,
     required bool Function() isForeground,
@@ -83,6 +100,7 @@ final class StagingHealthServerReview {
         isStaging && TabsEnvironment.validStagingOrigin(host, baseUrl);
     return StagingHealthServerReview._(
       enabled,
+      promptCandidate,
       baseUrl,
       isForeground,
       captureOwner,
@@ -92,6 +110,7 @@ final class StagingHealthServerReview {
 
   StagingHealthServerReview._(
     this._enabled,
+    this._promptCandidate,
     this._origin,
     this._isForeground,
     this._capture,
@@ -118,12 +137,14 @@ final class StagingHealthServerReview {
   };
 
   final bool _enabled;
+  final bool _promptCandidate;
   final String _origin;
   final bool Function() _isForeground;
   final Future<StagingHealthServerCredentials?> Function() _capture;
   final http.Client _client;
   StagingHealthServerCredentials? _bound;
   StagingHealthServerReviewOffer? _offer;
+  StagingHealthPromptOffer? _promptOffer;
   int? _lastGeneration;
   int _revision = 0;
   bool _disposed = false;
@@ -238,7 +259,7 @@ final class StagingHealthServerReview {
     }
   }
 
-  Future<StagingHealthServerReviewStatus?> _request(
+  Future<List<int>?> _requestBytes(
     String action,
     StagingHealthServerCredentials credentials,
     int revision, {
@@ -277,7 +298,42 @@ final class StagingHealthServerReview {
             return buffer..addAll(chunk);
           }).timeout(_timeout);
       if (!await _stillCurrent(credentials, revision)) return null;
-      return _parse(bytes);
+      return bytes;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<StagingHealthServerReviewStatus?> _request(
+    String action,
+    StagingHealthServerCredentials credentials,
+    int revision, {
+    Map<String, Object?>? body,
+  }) async {
+    final bytes = await _requestBytes(action, credentials, revision, body: body);
+    return bytes == null ? null : _parse(bytes);
+  }
+
+  static Map<String, dynamic>? _permissionJson(
+    List<int>? bytes,
+    Set<String> keys,
+    String mode,
+  ) {
+    if (bytes == null) return null;
+    try {
+      final data = jsonDecode(utf8.decode(bytes));
+      if (data is! Map<String, dynamic> ||
+          data.length != keys.length ||
+          !data.keys.toSet().containsAll(keys) ||
+          data['mode'] != mode ||
+          data['permission'] != StagingHealthPromptCopy.steps ||
+          data['os_permission_authorized'] != false ||
+          data['health_reads_authorized'] != false ||
+          data['health_import_authorized'] != false ||
+          data['health_ai_authorized'] != false) {
+        return null;
+      }
+      return data;
     } catch (_) {
       return null;
     }
@@ -312,6 +368,7 @@ final class StagingHealthServerReview {
       return null;
     }
     _offer = null;
+    _promptOffer = null;
     final revision = ++_revision;
     final status = await _request(
       'grant',
@@ -356,9 +413,127 @@ final class StagingHealthServerReview {
       cancelLocal();
       return null;
     }
-    if (status.generation != latest) _offer = null;
+    if (status.generation != latest) {
+      _offer = null;
+      _promptOffer = null;
+    }
     _lastGeneration = status.generation;
     return status;
+  }
+
+  /// Permission-only is a separate build and server feature. Phase-zero
+  /// review metadata is NEVER permission authorization.
+  Future<StagingHealthPromptOffer?> beginPrompt(
+    StagingHealthPromptPlatform platform,
+  ) async {
+    _promptOffer = null;
+    if (!_promptCandidate || !_alive(_revision) || !await platform.available()) {
+      return null;
+    }
+    final current = await status();
+    final credentials = _bound;
+    final revision = _revision;
+    if (current == null ||
+        !current.reviewGranted ||
+        credentials == null ||
+        !_alive(revision)) {
+      return null;
+    }
+    final bytes = await _requestBytes('permission-offer', credentials, revision);
+    final data = _permissionJson(bytes, {
+      'mode', 'generation', 'permission', 'copy_version', 'copy_sha256', 'copy',
+      'os_permission_authorized', 'health_reads_authorized',
+      'health_import_authorized', 'health_ai_authorized',
+    }, 'permission_offer_only');
+    if (data == null ||
+        data['generation'] is! int ||
+        data['generation'] != current.generation ||
+        data['copy_version'] != StagingHealthPromptCopy.version ||
+        data['copy_sha256'] != StagingHealthPromptCopy.sha256Hex ||
+        data['copy'] != StagingHealthPromptCopy.text ||
+        !await _stillCurrent(credentials, revision) ||
+        !_alive(revision)) {
+      return null;
+    }
+    return _promptOffer = StagingHealthPromptOffer._(current.generation);
+  }
+
+  static _PromptLease? _parseLease(List<int>? bytes, int expected) {
+    final data = _permissionJson(bytes, {
+      'mode', 'generation', 'permission', 'lease_id', 'expires_at_ms',
+      'os_permission_authorized', 'health_reads_authorized',
+      'health_import_authorized', 'health_ai_authorized',
+    }, 'permission_lease_pending');
+    if (data == null) return null;
+    final id = data['lease_id'];
+    final generation = data['generation'];
+    final expiry = data['expires_at_ms'];
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (id is! String ||
+        !_uuid.hasMatch(id) ||
+        generation is! int ||
+        generation != expected ||
+        expiry is! int ||
+        expiry <= now ||
+        expiry > now + 60000) {
+      return null;
+    }
+    return _PromptLease(id, generation, expiry);
+  }
+
+  /// Explicit confirmation of the SECOND disclosure. The native foreground
+  /// Activity consumes the permit itself before launching the exact Steps
+  /// dialog; no data access is possible in this lane.
+  Future<StagingHealthPromptResult> confirmPrompt(
+    StagingHealthPromptOffer offer,
+    StagingHealthPromptPlatform platform,
+  ) async {
+    final credentials = _bound;
+    if (!_promptCandidate ||
+        !identical(offer, _promptOffer) ||
+        credentials == null) {
+      return StagingHealthPromptResult.unavailable;
+    }
+    _promptOffer = null;
+    final revision = ++_revision;
+    final bytes = await _requestBytes('permission-lease', credentials, revision, body: {
+      'accepted': true,
+      'copy_version': StagingHealthPromptCopy.version,
+      'copy_sha256': StagingHealthPromptCopy.sha256Hex,
+      'expected_generation': offer.generation,
+    });
+    final lease = _parseLease(bytes, offer.generation);
+    if (lease == null ||
+        !await _stillCurrent(credentials, revision) ||
+        !_alive(revision) ||
+        !await platform.available() ||
+        !await _stillCurrent(credentials, revision) ||
+        !_alive(revision)) {
+      return StagingHealthPromptResult.unavailable;
+    }
+    final outcome = await platform.request(
+      leaseId: lease.id,
+      token: credentials._token,
+      generation: lease.generation,
+      expiresAtMs: lease.expiresAtMs,
+    );
+    // The OS Activity may pause the Flutter screen. Native only delivers
+    // after resume; discard every result after logout, auth rotation,
+    // dismissal or loss of foreground. Recheck server review as well.
+    if (!await _stillCurrent(credentials, revision) || !_alive(revision)) {
+      return StagingHealthPromptResult.cancelled;
+    }
+    if (outcome == StagingHealthPromptResult.granted ||
+        outcome == StagingHealthPromptResult.denied) {
+      final current = await status();
+      if (current == null ||
+          !current.reviewGranted ||
+          current.generation != offer.generation ||
+          !_alive(revision)) {
+        return StagingHealthPromptResult.cancelled;
+      }
+    }
+    return outcome;
   }
 
   /// An explicit revoke invalidates local UI immediately. Only send the
@@ -391,6 +566,7 @@ final class StagingHealthServerReview {
   void cancelLocal() {
     _revision++;
     _offer = null;
+    _promptOffer = null;
     _bound = null;
     _lastGeneration = null;
   }

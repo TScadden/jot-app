@@ -11,6 +11,9 @@ abstract final class TabsEnvironment {
   static const stagingHost = String.fromEnvironment('TABS_STAGING_APPROVED_HOST');
   static const stagingBaseUrl = String.fromEnvironment('TABS_STAGING_API_URL');
   static const isStaging = name == 'staging';
+  static const stagingHealthPermissionCandidate = bool.fromEnvironment(
+    'TABS_STAGING_HC_PERMISSION_CANDIDATE',
+  );
   static const apiBaseUrl = isStaging ? stagingBaseUrl : productionBaseUrl;
 
   /// Strictly canonical dedicated staging HTTPS origin: no user info, path, port,

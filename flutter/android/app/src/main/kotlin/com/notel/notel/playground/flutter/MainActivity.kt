@@ -48,6 +48,7 @@ import io.flutter.plugin.common.MethodChannel
 ///   superseded, never stacked; Dart can also explicitly cancel.
 class MainActivity : FlutterFragmentActivity() {
     private var banditVoiceAudio: BanditVoiceAudio? = null
+    private val stagingHealthPermissionPrompt = StagingHealthPermissionPrompt(this)
 
     companion object {
         const val VOICE_CHANNEL = "com.notel.notel.playground.flutter/voice"
@@ -202,6 +203,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        stagingHealthPermissionPrompt.register()
         // Refresh keep-alive tap, cold-start half: a tap that
         // launched the app carries the refresh date extra on this
         // intent (see onNewIntent for the live-delivery half).
@@ -727,12 +729,19 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    override fun onPostResume() {
+        super.onPostResume()
+        stagingHealthPermissionPrompt.deliverIfResumed()
+    }
+
     override fun onStop() {
+        stagingHealthPermissionPrompt.onStop()
         banditVoiceAudio?.stopForBackground()
         super.onStop()
     }
 
     override fun onDestroy() {
+        stagingHealthPermissionPrompt.destroy()
         banditVoiceAudio?.stop()
         banditVoiceAudio = null
         // Dec 2026 speak screen: never leave the microphone open behind a
@@ -755,6 +764,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        stagingHealthPermissionPrompt.install(flutterEngine.dartExecutor.binaryMessenger)
         banditVoiceAudio = BanditVoiceAudio(this).also {
             it.install(flutterEngine.dartExecutor.binaryMessenger)
         }
