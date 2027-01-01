@@ -1,7 +1,8 @@
 # Analytics Events — PostHog Allowlist
 
-The text below is the complete allowlist, transcribed from Juno
-§1.2–1.3 without additions. At build time it is filed verbatim at
+The text below is the complete allowlist. The original Juno 15-event review
+is retained; the current activation-readiness change narrows device metadata
+and corrects foreground lifecycle observation without adding event properties. At build time it is filed verbatim at
 `flutter/ANALYTICS_EVENTS.md` and maintained exactly like
 `CRASH_REPORTING_CALLSITES.md`: adding an event or a property key
 means adding a row in the same change, with Juno's review. Direct
@@ -26,8 +27,8 @@ does not ship.
 
 | Event | Meaning | Permitted property keys (beyond the global set) |
 |---|---|---|
-| `app_opened` | Cold/warm start reaching Home | — |
-| `app_backgrounded` | App leaves foreground | — |
+| `app_opened` | Observed app foreground entry, once per interval after explicit consent | — |
+| `app_backgrounded` | Observed app leaves foreground after its captured open, same consent epoch | — |
 | `screen_viewed` | An allowlisted screen becomes visible | `screen` (screen enum) |
 | `onboarding_step_completed` | A funnel step completes | `step` (step enum) |
 | `account_created` | Account creation succeeds | `method` (`email` / `google`) |
@@ -49,31 +50,25 @@ health content does not get a `screen_viewed` event.
 
 **Global property keys** (the only keys any event may carry, in
 addition to its row above): `app_version`, `build_number`, `os`
-(`android` / `ios`), `os_version`, `device_model`, `language`
+(`android` / `ios`), `language`
 (language code only), `theme` (`light` / `dark` / `system`),
 `premium` (boolean).
 
 **Value discipline:** every string property value comes from the
 enum named in the allowlist — there are **no free-string properties
 anywhere in the taxonomy**. Numbers are limited to version/build
-values and the `duration_bucket` enum (`lt_1s`, `1_5s`, `5_30s`,
-`gt_30s`); no raw durations, no raw counts.
+values. Sync durations are enum buckets only (`lt_1s`, `1_5s`, `5_30s`,
+`gt_30s`); no raw durations, no raw counts. No foreground duration is collected.
+An OS kill, app crash, consent change, or missed background callback does not
+produce an inferred leave. Use separately reviewed existing Play reporting for
+available time-spent summaries; do not infer time from missing lifecycle events.
 
-**Value-discipline note — `os_version`** (Juno os_version
-ruling, November 28, 2026): `os_version` is shape-bound, not
-enum-bound. Validation admits only a bare dotted version, the
-Apple `Version … (Build …)` shape, or the Linux/Android uname
-shape — each requiring version digits, capped at 200
-characters. The uname branch is necessarily structure-,
-charset-, and length-based, so a string deliberately crafted
-to mimic a kernel uname would pass it; that residual is a
-known, accepted limitation, not an oversight. The key remains
-source-bound: `os_version` is populated only from
-`Platform.operatingSystemVersion` inside `_globalProperties`,
-no call site may supply it, and a caller-supplied value is a
-review violation even if it matches a branch. A real OS string
-outside the three shapes fails closed: the `os_version` key
-alone is dropped and the event is still sent without it.
+**Removed device detail:** `os_version` (including raw kernel uname/build
+strings), `device_model`, native device IDs, native session IDs, and all
+other device metadata are not permitted. The anonymous installation token
+required by an eventual verified transport is not a user/account ID, and
+must never support person profiles or identify/alias calls. Dashboard metrics
+must be described as consenting installation observations, not individual people.
 
 ### Populated enums (Bram, Nov 28, 2026 — Juno's binding advisory)
 
@@ -114,7 +109,7 @@ strings are never sent.
   ceased to hold when theme mode shipped in VC 100199, and the
   value is admitted by Juno's enum ruling, November 28, 2026 —
   see the `setting_key` list above.
-- `usage_analytics` — the analytics opt-out toggle itself; Juno §5:
+- `usage_analytics` — the optional analytics consent toggle itself; Juno §5:
   the toggle state is never sent as an event property.
 - `google_calendar_connected`, `google_account_connected`,
   `apple_account_connected` — account-identity settings; wiring
@@ -156,4 +151,4 @@ ending in `_id` — there are no permitted ID keys).
 3. `beforeSend` second-pass allowlist scrub (strips non-allowlisted
    properties, drops `$ip`, sets `$geoip_disable`, drops any event
    whose name is not in the enum).
-4. The Lab canary gate (§4.4) before production enablement.
+4. The hard activation hold and synthetic native-envelope canary before any customer enablement. See `ANALYTICS_ACTIVATION_GATE.md`.

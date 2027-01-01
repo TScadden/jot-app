@@ -10,6 +10,7 @@ import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:tabs_lab/src/data/offline_sync.dart';
 import 'package:tabs_lab/src/data/analytics.dart';
+import 'package:tabs_lab/src/data/analytics_consent.dart';
 import 'package:tabs_lab/src/data/auth_api.dart';
 import 'package:tabs_lab/src/data/bootstrap_batch.dart';
 import 'package:tabs_lab/src/data/billing_play_store.dart';
@@ -364,17 +365,12 @@ Future<void> _bootstrap() async {
         }
       },
       () async {
-        // PostHog analytics bootstrap (Nov 28, 2026; Juno ruling §5):
-        // read the stored Settings → Privacy "Usage analytics"
-        // preference (default ON) and hand it to the wrapper BEFORE the
-        // first frame. The SDK inside starts opted-out and opts in only
-        // from this read; in default builds (no POSTHOG_ENABLED /
-        // POSTHOG_API_KEY dart-defines) the bootstrap is a no-op and the
-        // SDK never initialises. Never throws: analytics must never
-        // block or break app start.
+        // Optional, explicit versioned consent, bound to the active local
+        // auth generation. Native initialization stays hard-disabled pending
+        // the separate privacy/activation review.
         try {
-          final usageEnabled = await SettingsStore().getUsageAnalyticsEnabled();
-          await Analytics.bootstrap(usageEnabled: usageEnabled);
+          PatternsCacheSession.authChanges.addListener(Analytics.revokeForSessionChange);
+          await AnalyticsConsentController().bootstrap();
         } catch (_) {
           // App start continues identically without analytics.
         }
@@ -1068,6 +1064,7 @@ class _AppFlowState extends State<AppFlow>
   // _onLoginSuccess / _onRegisterSuccess), so wiping here is
   // outcome-identical and keeps reset behavior exact.
   void _onLogout() {
+    Analytics.revokeForSessionChange();
     _foregroundLogRetry.stop();
     _foregroundHabitRetry.stop();
     // Push infrastructure (Dec 3, 2026) — logout token cleanup.
@@ -2194,11 +2191,6 @@ class _AppFlowState extends State<AppFlow>
     // changed day totals and a re-arm point for the reminder (SPEC
     // water_sync / water_reminders). Both are silent here.
     _triggerWaterAppOpen();
-    // Analytics (Nov 28, 2026): this is the app's own app-open
-    // choke point — every cold/warm start that reaches Home lands
-    // here (and only here), which is exactly the allowlist's
-    // app_opened meaning. No-op unless the canary gate is open.
-    Analytics.capture(AnalyticsEvent.appOpened);
     return capture;
   }
 
@@ -2915,6 +2907,12 @@ class _AppFlowState extends State<AppFlow>
     // unless the runtime package/flavor gate says this is the
     // production build; the Lab never touches Play Billing.
     WidgetsBinding.instance.addObserver(this);
+    // Initialize only from a real foreground state (or a first-frame null
+    // state). Later app lifecycle transitions, not Home landing, count opens.
+    final initialLifecycle = WidgetsBinding.instance.lifecycleState;
+    if (initialLifecycle == null || initialLifecycle == AppLifecycleState.resumed) {
+      Analytics.observeLifecycle(AppLifecycleState.resumed);
+    }
     unawaited(_startBillingSync());
     // RevenueCat (iOS only): Android never configures RevenueCat,
     // and a test-injected service replaces the sync entirely.
@@ -3373,13 +3371,7 @@ class _AppFlowState extends State<AppFlow>
       _foregroundLogRetry.stop();
       _foregroundHabitRetry.stop();
     }
-    // Analytics (Nov 28, 2026): the app leaves the foreground —
-    // the allowlist's app_backgrounded point. (Lifecycle
-    // autocapture is OFF in the SDK config; this is the explicit
-    // wrapper capture.)
-    if (state == AppLifecycleState.paused) {
-      Analytics.capture(AnalyticsEvent.appBackgrounded);
-    }
+    Analytics.observeLifecycle(state);
     // Crash breadcrumb: the app left the foreground under its own
     // steam, so the next launch must not read this run as killed.
     // Detached is the clean shutdown proper; paused is recorded too
