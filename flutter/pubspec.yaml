@@ -157,7 +157,7 @@ dependencies:
   # it is injected at build time via
   # --dart-define=REVENUECAT_IOS_API_KEY (empty = unconfigured =
   # iOS purchases honestly unavailable; see RevenueCatConfig).
-  purchases_flutter: ^11.0.4
+  purchases_flutter: ^12.6.2
   sentry_flutter: ^10.2.0
   # Push infrastructure (Dec 3, 2026) — Firebase Core + Cloud
   # Messaging (true server push for friend events; see
