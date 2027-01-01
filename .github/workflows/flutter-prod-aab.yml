@@ -256,7 +256,31 @@ jobs:
             printf '%s\n' "$LAB_ALL_DIGESTS"
             exit 1
           fi
-          if ! printf '%s' "$LAB_DIGEST_HEX" | grep -Eq '^[0-9A-Fa-f]{64}    name: Build, verify and upload production AAB
+          if ! printf '%s' "$LAB_DIGEST_HEX" | grep -Eq '^[0-9A-Fa-f]{64}$'; then
+            echo "::error::Lab signer check extracted an UNPARSEABLE certificate digest ('$LAB_DIGEST_HEX') - failing closed; this is not a cert mismatch."
+            exit 1
+          fi
+          ACTUAL="$(printf '%s' "$LAB_DIGEST_HEX" | tr '[:lower:]' '[:upper:]' | sed 's/\(..\)/\1:/g; s/:$//')"
+          echo "Lab signer SHA-256: $ACTUAL"
+          if [ "$ACTUAL" != "$EXPECTED_LAB_CERT_SHA256" ]; then
+            echo "::error::Lab APK is not signed with the committed debug keystore (signer mismatch: got $ACTUAL)."
+            exit 1
+          fi
+          {
+            echo "### Lab line (unchanged)"
+            echo "- package: \`$PKG\`"
+            echo "- label: \`$LABEL\`"
+            echo "- signer: committed debug keystore (fingerprint match)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Widget gate on Lab APK
+        working-directory: flutter
+        run: bash tool/check_widget_apk.sh build/app/outputs/flutter-apk/app-arm64-v8a-lab-release.apk
+
+  build-prod-aab:
+    if: github.ref == 'refs/heads/main'
+    needs: [verified-main, lab-identity]
+    name: Build, verify and upload production AAB
     runs-on: ubuntu-latest
     env:
       # Shorebird is used only when its CI token is configured. Without
@@ -352,284 +376,6 @@ jobs:
       - name: Install dependencies
         working-directory: flutter
         run: flutter pub get --enforce-lockfile
-
-      - name: Set up Shorebird
-        if: env.HAS_SHOREBIRD_TOKEN == 'true'
-        uses: shorebirdtech/setup-shorebird@v1
-        with:
-          cache: true
-
-      - name: Build production AAB (Shorebird release)
-        if: env.HAS_SHOREBIRD_TOKEN == 'true'
-        working-directory: flutter
-        env:
-          # CI service-account API key (GitHub secret; see header).
-          SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
-        run: |
-          # Shorebird release replaces `flutter build appbundle`
-          # (Workstream 2, Dec 14, 2026). The Flutter version comes
-          # from the `flutter_version: 3.47.7` pin in shorebird.yaml —
-          # never the CLI default. Everything after `--` is passed to
-          # the underlying flutter build, exactly as before.
-          # TABS_PRODUCTION_BILLING=true is one half of the billing
-          # AND gate (the other half is the app_info channel package
-          # check in MainActivity). Prod builds only — never the Lab.
-          shorebird release android --flavor prod \
-            --build-number="$VERSION_CODE" \
-            --build-name="$VERSION_NAME" \
-            -- --dart-define=TABS_PRODUCTION_BILLING=true
-
-      - name: Build production AAB (plain Flutter, no Shorebird token)
-        if: env.HAS_SHOREBIRD_TOKEN != 'true'
-        working-directory: flutter
-        run: |
-          echo "Archive-only or no Shorebird token: building without a remote Shorebird release." | tee -a "$GITHUB_STEP_SUMMARY"
-          flutter build appbundle --release --flavor prod \
-            --build-number="$VERSION_CODE" \
-            --build-name="$VERSION_NAME" \
-            --dart-define=TABS_PRODUCTION_BILLING=true
-
-      - name: Build prod sibling APK (for the widget gate)
-        working-directory: flutter
-        run: |
-          # Same prod variant as the AAB above, so it carries the
-          # same billing define; it exists only for the widget gate.
-          flutter build apk --release --flavor prod \
-            --build-number="$VERSION_CODE" \
-            --build-name="$VERSION_NAME" \
-            --dart-define=TABS_PRODUCTION_BILLING=true
-
-      - name: Widget gate on prod APK
-        working-directory: flutter
-        run: bash tool/check_widget_apk.sh build/app/outputs/flutter-apk/app-prod-release.apk
-
-      - name: Verify production AAB (package, label, version, fingerprint)
-        run: |
-          set -u
-          fail=0
-          check() {
-            # $1 = label, $2 = actual, $3 = expected
-            if [ "$2" = "$3" ]; then
-              echo "PASS: $1 == $3"
-              echo "- $1: \`$2\` ✅" >> "$GITHUB_STEP_SUMMARY"
-            else
-              echo "::error::FAIL: $1 — expected '$3' but got '$2'"
-              echo "- $1: \`$2\` ❌ (expected \`$3\`)" >> "$GITHUB_STEP_SUMMARY"
-              fail=1
-            fi
-          }
-          echo "### Production AAB verification" >> "$GITHUB_STEP_SUMMARY"
-
-          if [ ! -s "$AAB_PATH" ]; then
-            echo "::error::AAB not found or empty: $AAB_PATH"
-            exit 1
-          fi
-          echo "AAB: $AAB_PATH ($(stat -c%s "$AAB_PATH") bytes)"
-
-          # Zip integrity + expected bundle layout.
-          if python3 - "$AAB_PATH" <<'PYEOF'
-          import sys, zipfile
-          with zipfile.ZipFile(sys.argv[1]) as zf:
-              assert zf.testzip() is None, "corrupt zip entry"
-              names = zf.namelist()
-              assert "base/manifest/AndroidManifest.xml" in names, "base manifest missing"
-              assert any(n.startswith("base/dex/") and n.endswith(".dex") for n in names), "base dex missing"
-          print("AAB zip integrity + layout OK")
-          PYEOF
-          then
-            echo "- zip integrity + bundle layout ✅" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "::error::AAB zip integrity / layout check failed"
-            fail=1
-          fi
-
-          # Manifest values extracted from the AAB itself (bundletool).
-          curl -fsSL -o "$RUNNER_TEMP/bundletool.jar" \
-            "https://github.com/google/bundletool/releases/download/${BUNDLETOOL_VERSION}/bundletool-all-${BUNDLETOOL_VERSION}.jar"
-          # Verify the downloaded jar against the pinned checksum
-          # before executing it (BUNDLETOOL_SHA256, see env above).
-          echo "$BUNDLETOOL_SHA256  $RUNNER_TEMP/bundletool.jar" | sha256sum -c -
-          BT="java -jar $RUNNER_TEMP/bundletool.jar"
-          $BT dump manifest --bundle="$AAB_PATH" > "$RUNNER_TEMP/aab-manifest.xml"
-          echo "----- AAB manifest (bundletool dump) -----"
-          cat "$RUNNER_TEMP/aab-manifest.xml"
-          PKG="$($BT dump manifest --bundle="$AAB_PATH" --xpath="/manifest/@package" | tr -d '[:space:]')"
-          VC="$($BT dump manifest --bundle="$AAB_PATH" --xpath="/manifest/@android:versionCode" | tr -d '[:space:]')"
-          VN="$($BT dump manifest --bundle="$AAB_PATH" --xpath="/manifest/@android:versionName" | tr -d '[:space:]')"
-          LABEL="$($BT dump manifest --bundle="$AAB_PATH" --xpath="/manifest/application/@android:label" | tr -d '\r\n')"
-          check "package" "$PKG" "$PACKAGE_NAME"
-          check "label" "$LABEL" "$EXPECTED_LABEL"
-          check "versionCode" "$VC" "$VERSION_CODE"
-          check "versionName" "$VN" "$VERSION_NAME"
-
-          # Signing certificate fingerprint (same keytool method as the
-          # native pipeline's proven verification step).
-          ACTUAL_CERT="$(keytool -printcert -jarfile "$AAB_PATH" | grep -i 'SHA256:' | awk '{print $2}')"
-          check "signing certificate SHA-256" "$ACTUAL_CERT" "$EXPECTED_CERT_SHA256"
-
-          # Cross-check: the prod sibling APK (same variant, same
-          # signing config) must carry the same identity in its badging.
-          AAPT2="$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)"
-          APK_BADGING="$("$AAPT2" dump badging "$PROD_APK_PATH")"
-          APK_PKG="$(printf '%s' "$APK_BADGING" | sed -n "s/^package: name='\([^']*\)' versionCode='\([^']*\)' versionName='\([^']*\)'.*/\1/p")"
-          check "prod sibling APK package (cross-check)" "$APK_PKG" "$PACKAGE_NAME"
-
-          if [ "$fail" -ne 0 ]; then
-            echo "::error::Production AAB verification FAILED — see the checks above. The artifact is not archived as verified."
-            exit 1
-          fi
-          echo "Production AAB verification: ALL CHECKS PASSED"
-          echo "**All AAB checks passed.**" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Archive production AAB
-        uses: actions/upload-artifact@v4
-        with:
-          name: tabs-prod-aab-${{ inputs.version_code }}
-          path: ${{ env.AAB_PATH }}
-          if-no-files-found: error
-
-      - name: Publish to Closed Alpha (explicit authorization only)
-        # Separate staging listing owns Internal; no production track selector.
-        if: github.event_name == 'workflow_dispatch' && inputs.publish_closed_alpha == true && vars.PLAY_UPLOADS_LIVE == 'true'
-        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1
-        with:
-          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
-          packageName: ${{ env.PACKAGE_NAME }}
-          releaseFiles: ${{ env.AAB_PATH }}
-          tracks: alpha
-          status: completed
-          # Play "What's new" text: update this file for every build.
-          whatsNewDirectory: .github/play/whatsnew
-          releaseName: "Tabs ${{ inputs.version_name }} (versionCode ${{ inputs.version_code }})"
-
-      - name: Note when the Play upload was skipped
-        if: inputs.publish_closed_alpha != true || vars.PLAY_UPLOADS_LIVE != 'true'
-        run: |
-          echo "Closed Alpha not explicitly authorized and armed: AAB archived only, nothing sent to Play." | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - name: Remove restored keystore and injected signing properties
-        if: always()
-        run: |
-          rm -f flutter/android/app/upload-keystore.keystore
-          # Also restore flutter/android/gradle.properties, which the
-          # restore step appended the plaintext tabsUpload.* password
-          # lines to. `git checkout` restores the committed file and
-          # is a no-op when the injection never happened (e.g. the
-          # restore step itself failed first); `|| true` keeps this
-          # cleanup from ever failing the job on its own.
-          git checkout -- flutter/android/gradle.properties || true
-; then
-            echo "::error::Lab signer check extracted an UNPARSEABLE certificate digest ('$LAB_DIGEST_HEX') - failing closed; this is not a cert mismatch."
-            exit 1
-          fi
-          ACTUAL="$(printf '%s' "$LAB_DIGEST_HEX" | tr '[:lower:]' '[:upper:]' | sed 's/\(..\)/\1:/g; s/:$//')"
-          echo "Lab signer SHA-256: $ACTUAL"
-          if [ "$ACTUAL" != "$EXPECTED_LAB_CERT_SHA256" ]; then
-            echo "::error::Lab APK is not signed with the committed debug keystore (signer mismatch: got $ACTUAL)."
-            exit 1
-          fi
-          {
-            echo "### Lab line (unchanged)"
-            echo "- package: \`$PKG\`"
-            echo "- label: \`$LABEL\`"
-            echo "- signer: committed debug keystore (fingerprint match)"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Widget gate on Lab APK
-        working-directory: flutter
-        run: bash tool/check_widget_apk.sh build/app/outputs/flutter-apk/app-arm64-v8a-lab-release.apk
-
-  build-prod-aab:
-    if: github.ref == 'refs/heads/main'
-    needs: [verified-main, lab-identity]
-    name: Build, verify and upload production AAB
-    runs-on: ubuntu-latest
-    env:
-      # Shorebird is used only when its CI token is configured. Without
-      # it the AAB is built with plain `flutter build appbundle` (same
-      # flavor, flags and output path), so a release is never blocked on
-      # Shorebird. Founder decision, Dec 19, 2026.
-      HAS_SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN != '' && inputs.publish_closed_alpha == true && vars.PLAY_UPLOADS_LIVE == 'true' }}
-    steps:
-      - name: Check out code
-        uses: actions/checkout@v7
-
-      - name: Validate version inputs
-        env:
-          VERSION_CODE: ${{ inputs.version_code }}
-          VERSION_NAME: ${{ inputs.version_name }}
-        run: |
-          set -eu
-          case "$VERSION_CODE" in
-            ''|*[!0-9]*)
-              echo "::error::version_code '$VERSION_CODE' is not an integer."
-              exit 1
-              ;;
-          esac
-          if [ "$VERSION_CODE" -lt "$MIN_VERSION_CODE" ]; then
-            echo "::error::version_code $VERSION_CODE is below the minimum $MIN_VERSION_CODE (highest code on Play is 10091)."
-            exit 1
-          fi
-          # Before public launch the founder names builds by their version
-          # code (version_name == version_code, e.g. 100278); after launch,
-          # dotted names like 2.4 / 2.4.1. Both are accepted.
-          if [ "$VERSION_NAME" != "$VERSION_CODE" ] && ! printf '%s' "$VERSION_NAME" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?([.-][0-9A-Za-z]+)?$'; then
-            echo "::error::version_name '$VERSION_NAME' must equal version_code or look like a version name (e.g. 2.4 or 2.4.1)."
-            exit 1
-          fi
-          echo "Building production AAB: versionCode=$VERSION_CODE versionName=$VERSION_NAME"
-          echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
-          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: Restore upload keystore and signing properties
-        env:
-          UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-        run: |
-          set -eu
-          if [ -z "$UPLOAD_KEYSTORE_BASE64" ]; then
-            echo "::error::UPLOAD_KEYSTORE_BASE64 secret is not set. See GITHUB_SECRETS.md."
-            exit 1
-          fi
-          if [ -z "$KEYSTORE_PASSWORD" ]; then
-            echo "::error::KEYSTORE_PASSWORD secret is not set. See GITHUB_SECRETS.md."
-            exit 1
-          fi
-          # Runner-local only: flutter/android/.gitignore excludes
-          # **/*.keystore, and this checkout is never committed back.
-          echo "$UPLOAD_KEYSTORE_BASE64" | base64 -d > flutter/android/app/upload-keystore.keystore
-          chmod 600 flutter/android/app/upload-keystore.keystore
-          # The Flutter tool invokes Gradle itself, so -P flags cannot be
-          # passed through the way the native workflow passes them to
-          # ./gradlew. The equivalent injection point is the module's
-          # gradle.properties IN THE RUNNER ONLY: the appended lines hold
-          # the secret on an ephemeral runner and never enter the repo.
-          # keyPassword == storePassword is intentional (PKCS12 quirk,
-          # verified 2026-09-29 on the native pipeline).
-          {
-            printf '\n# CI-injected production signing (runner-local, never committed)\n'
-            printf 'tabsUpload.storeFile=%s/flutter/android/app/upload-keystore.keystore\n' "$GITHUB_WORKSPACE"
-            printf 'tabsUpload.storePassword=%s\n' "$KEYSTORE_PASSWORD"
-            printf 'tabsUpload.keyAlias=tabs-upload\n'
-            printf 'tabsUpload.keyPassword=%s\n' "$KEYSTORE_PASSWORD"
-          } >> flutter/android/gradle.properties
-          echo "Keystore restored and tabsUpload.* properties injected (values not printed)."
-
-      - name: Set up Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-
-      - name: Install dependencies
-        working-directory: flutter
-        run: flutter pub get
 
       - name: Set up Shorebird
         if: env.HAS_SHOREBIRD_TOKEN == 'true'
