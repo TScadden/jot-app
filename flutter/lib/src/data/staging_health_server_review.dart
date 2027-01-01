@@ -1,0 +1,389 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+
+import 'session_store.dart';
+import 'tabs_environment.dart';
+
+/// Metadata only, never OS permission or data authorization. Matches the
+/// versioned staging server review copy exactly (jot-server #269).
+abstract final class StagingHealthServerReviewCopy {
+  static const version = 'staging-health-permission-review-v1';
+  static const text =
+      'I agree to review a future permission-only test in Tabs Staging. This review does not grant Health Connect access, read or upload health records, or share health information with AI providers.';
+  static final sha256Hex = sha256.convert(utf8.encode(text)).toString();
+}
+
+final class StagingHealthServerReviewStatus {
+  const StagingHealthServerReviewStatus._(this.generation, this.reviewGranted);
+
+  final int generation;
+  final bool reviewGranted;
+  String get copy => StagingHealthServerReviewCopy.text;
+}
+
+/// A one-use offer returned only by an authenticated, fresh status request.
+/// The UI must show [copy] before explicitly calling confirmReview.
+/// This is not a grant of OS permission.
+final class StagingHealthServerReviewOffer {
+  const StagingHealthServerReviewOffer._(this.status);
+
+  final StagingHealthServerReviewStatus status;
+  String get copy => status.copy;
+}
+
+/// The access token never leaves the exact staging origin and is not logged,
+/// persisted by this client, or returned to the UI.
+final class StagingHealthServerCredentials {
+  const StagingHealthServerCredentials({
+    required String userId,
+    required int generation,
+    required String token,
+  }) : _userId = userId,
+       _generation = generation,
+       _token = token;
+
+  final String _userId;
+  final int _generation;
+  final String _token;
+
+  bool _sameAs(StagingHealthServerCredentials other) =>
+      _userId == other._userId &&
+      _generation == other._generation &&
+      _token == other._token;
+}
+
+/// Phase-zero staging metadata handshake. No native bridge, Health Connect,
+/// OS permission request, real health read, normal sync, or AI call exists
+/// here. Not wired into onboarding/settings until separately reviewed.
+final class StagingHealthServerReview {
+  StagingHealthServerReview({
+    required bool Function() isForeground,
+    SessionStore? sessionStore,
+  }) : this._(
+         TabsEnvironment.isStaging && TabsEnvironment.validBuild,
+         TabsEnvironment.stagingBaseUrl,
+         isForeground,
+         () => _captureOwner(sessionStore ?? SessionStore()),
+         TabsEnvironment.apiClient(null),
+       );
+
+  /// Synthetic transport only. Retains the same origin validation and
+  /// no-redirect wrapper as the real staging client.
+  @visibleForTesting
+  factory StagingHealthServerReview.forTest({
+    required bool isStaging,
+    required String host,
+    required String baseUrl,
+    required bool Function() isForeground,
+    required Future<StagingHealthServerCredentials?> Function() captureOwner,
+    required http.Client transport,
+  }) {
+    final enabled =
+        isStaging && TabsEnvironment.validStagingOrigin(host, baseUrl);
+    return StagingHealthServerReview._(
+      enabled,
+      baseUrl,
+      isForeground,
+      captureOwner,
+      StagingApiClient(transport, enabled ? Uri.parse(baseUrl) : null),
+    );
+  }
+
+  StagingHealthServerReview._(
+    this._enabled,
+    this._origin,
+    this._isForeground,
+    this._capture,
+    this._client,
+  );
+
+  static final _uuid = RegExp(
+    r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+  );
+  static const _timeout = Duration(seconds: 12);
+  static const _maxBytes = 8192;
+  static const _maxGeneration = 2147483647;
+  static const _keys = {
+    'mode',
+    'generation',
+    'copy_version',
+    'copy_sha256',
+    'copy',
+    'review_granted',
+    'os_permission_authorized',
+    'health_reads_authorized',
+    'health_import_authorized',
+    'health_ai_authorized',
+  };
+
+  final bool _enabled;
+  final String _origin;
+  final bool Function() _isForeground;
+  final Future<StagingHealthServerCredentials?> Function() _capture;
+  final http.Client _client;
+  StagingHealthServerCredentials? _bound;
+  StagingHealthServerReviewOffer? _offer;
+  int? _lastGeneration;
+  int _revision = 0;
+  bool _disposed = false;
+
+  static Future<StagingHealthServerCredentials?> _captureOwner(
+    SessionStore session,
+  ) => session.withCredentials((generation) async {
+    if (generation == null ||
+        generation <= 0 ||
+        await session.readEmailVerified() != true) {
+      return null;
+    }
+    final userId = await session.readUserId();
+    final token = await session.readToken();
+    if (userId == null || token == null) return null;
+    return StagingHealthServerCredentials(
+      userId: userId,
+      generation: generation,
+      token: token,
+    );
+  });
+
+  /// Local claim consistency, NOT cryptographic authentication. The server
+  /// checks signature, founder UUID, live refresh family and consent epoch.
+  bool _valid(StagingHealthServerCredentials credentials) {
+    if (credentials._generation <= 0 ||
+        !_uuid.hasMatch(credentials._userId)) {
+      return false;
+    }
+    try {
+      final parts = credentials._token.split('.');
+      if (parts.length != 3 || parts.any((part) => part.isEmpty)) {
+        return false;
+      }
+      final claims = jsonDecode(
+        utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))),
+      );
+      if (claims is! Map<String, dynamic>) return false;
+      final family = claims['stageSessionFamily'];
+      final security = claims['securityVersion'];
+      final expiry = claims['exp'];
+      return claims['userId'] == credentials._userId &&
+          claims['iss'] == _origin &&
+          family is String &&
+          _uuid.hasMatch(family) &&
+          security is int &&
+          security > 0 &&
+          expiry is int &&
+          expiry > DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  bool get _eligible => _enabled && !_disposed && _isForeground();
+
+  Future<StagingHealthServerCredentials?> _current(int revision) async {
+    try {
+      if (!_eligible || revision != _revision) return null;
+      final credentials = await _capture();
+      if (!_eligible ||
+          revision != _revision ||
+          credentials == null ||
+          !_valid(credentials)) {
+        return null;
+      }
+      return credentials;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> _stillCurrent(
+    StagingHealthServerCredentials credentials,
+    int revision,
+  ) async {
+    final current = await _current(revision);
+    return current != null && credentials._sameAs(current);
+  }
+
+  static StagingHealthServerReviewStatus? _parse(List<int> bytes) {
+    try {
+      final data = jsonDecode(utf8.decode(bytes));
+      if (data is! Map<String, dynamic> ||
+          data.length != _keys.length ||
+          !data.keys.toSet().containsAll(_keys) ||
+          data['mode'] != 'permission_review_only' ||
+          data['copy_version'] != StagingHealthServerReviewCopy.version ||
+          data['copy_sha256'] != StagingHealthServerReviewCopy.sha256Hex ||
+          data['copy'] != StagingHealthServerReviewCopy.text ||
+          data['os_permission_authorized'] != false ||
+          data['health_reads_authorized'] != false ||
+          data['health_import_authorized'] != false ||
+          data['health_ai_authorized'] != false) {
+        return null;
+      }
+      final generation = data['generation'];
+      final granted = data['review_granted'];
+      if (generation is! int ||
+          generation < 0 ||
+          generation > _maxGeneration ||
+          granted is! bool ||
+          (granted && generation == 0)) {
+        return null;
+      }
+      return StagingHealthServerReviewStatus._(generation, granted);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<StagingHealthServerReviewStatus?> _request(
+    String action,
+    StagingHealthServerCredentials credentials,
+    int revision, {
+    Map<String, Object?>? body,
+  }) async {
+    try {
+      if (!await _stillCurrent(credentials, revision)) return null;
+      final request = http.Request(
+        body == null ? 'GET' : 'POST',
+        Uri.parse('$_origin/api/staging-health/$action'),
+      );
+      request.followRedirects = false;
+      request.headers['Authorization'] = 'Bearer ${credentials._token}';
+      request.headers['Accept'] = 'application/json';
+      if (body != null) {
+        request.headers['Content-Type'] = 'application/json';
+        request.body = jsonEncode(body);
+      }
+      // A plain staging client: no automatic auth refresh, retries or
+      // redirect handling. Never inspect/log error payloads.
+      final response = await _client.send(request).timeout(_timeout);
+      if (response.statusCode != 200 ||
+          (response.contentLength ?? 0) > _maxBytes ||
+          !await _stillCurrent(credentials, revision)) {
+        await response.stream.listen((_) {}).cancel();
+        return null;
+      }
+      final bytes = await response.stream
+          .timeout(_timeout)
+          .fold<List<int>>(<int>[], (buffer, chunk) {
+            if (buffer.length + chunk.length > _maxBytes) {
+              throw const FormatException('Review response too large');
+            }
+            return buffer..addAll(chunk);
+          }).timeout(_timeout);
+      if (!await _stillCurrent(credentials, revision)) return null;
+      return _parse(bytes);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// A new review requires a fresh server response. No grant occurs here.
+  Future<StagingHealthServerReviewOffer?> beginReview() async {
+    cancelLocal();
+    final revision = _revision;
+    final credentials = await _current(revision);
+    if (credentials == null) return null;
+    final status = await _request('status', credentials, revision);
+    if (status == null || !await _stillCurrent(credentials, revision)) {
+      return null;
+    }
+    _bound = credentials;
+    _lastGeneration = status.generation;
+    return _offer = StagingHealthServerReviewOffer._(status);
+  }
+
+  /// Explicit confirmation of the exact one-use offer. No silent retry,
+  /// changed copy, stale server generation or rotated bearer can succeed.
+  Future<StagingHealthServerReviewStatus?> confirmReview(
+    StagingHealthServerReviewOffer offer,
+  ) async {
+    final credentials = _bound;
+    if (!identical(offer, _offer) ||
+        credentials == null ||
+        offer.status.generation >= _maxGeneration) {
+      return null;
+    }
+    _offer = null;
+    final revision = ++_revision;
+    final status = await _request(
+      'grant',
+      credentials,
+      revision,
+      body: {
+        'accepted': true,
+        'copy_version': StagingHealthServerReviewCopy.version,
+        'copy_sha256': StagingHealthServerReviewCopy.sha256Hex,
+        'expected_generation': offer.status.generation,
+      },
+    );
+    if (status == null ||
+        !status.reviewGranted ||
+        status.generation != offer.status.generation + 1 ||
+        !await _stillCurrent(credentials, revision)) {
+      if (revision == _revision) cancelLocal();
+      return null;
+    }
+    _lastGeneration = status.generation;
+    return status;
+  }
+
+  /// Recheck metadata online; never present a cached review as live.
+  Future<StagingHealthServerReviewStatus?> status() async {
+    final credentials = _bound;
+    if (credentials == null) return null;
+    final revision = _revision;
+    final prior = _lastGeneration;
+    final status = await _request('status', credentials, revision);
+    if (status == null ||
+        (prior != null && status.generation < prior) ||
+        !await _stillCurrent(credentials, revision)) {
+      if (revision == _revision) cancelLocal();
+      return null;
+    }
+    if (status.generation != prior) _offer = null;
+    _lastGeneration = status.generation;
+    return status;
+  }
+
+  /// An explicit revoke invalidates local UI immediately. Only send the
+  /// empty JSON request for the same current authenticated review owner.
+  Future<StagingHealthServerReviewStatus?> revokeReview() async {
+    final credentials = _bound;
+    final prior = _lastGeneration;
+    cancelLocal();
+    final revision = _revision;
+    if (credentials == null || prior == null) return null;
+    final status = await _request(
+      'revoke',
+      credentials,
+      revision,
+      body: const <String, Object?>{},
+    );
+    if (status == null ||
+        status.reviewGranted ||
+        status.generation <= prior ||
+        !await _stillCurrent(credentials, revision)) {
+      return null;
+    }
+    return status;
+  }
+
+  /// Call synchronously on dismissal, background, owner change, logout or
+  /// a token-generation change. No background requests are sent. Only an
+  /// explicit foreground revoke sends the server revoke POST.
+  void cancelLocal() {
+    _revision++;
+    _offer = null;
+    _bound = null;
+    _lastGeneration = null;
+  }
+
+  void dispose() {
+    cancelLocal();
+    _disposed = true;
+    _client.close();
+  }
+}
