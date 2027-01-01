@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:tabs_lab/src/data/tabs_environment.dart';
 import 'package:tabs_lab/src/widgets/image_decode_bounds.dart';
 
 /// Signed-out Android welcome page for the universal onboarding flow.
@@ -109,6 +110,10 @@ class BanditWelcomeScreen extends StatelessWidget {
                                     ),
                                   ),
                                   const SizedBox(height: 10),
+                                  if (TabsEnvironment.isStaging)
+                                    const Text('Tabs Staging: use a separate test account and synthetic data only.',
+                                      style: TextStyle(color: _white, fontSize: 16, height: 1.35)),
+                                  if (!TabsEnvironment.isStaging)
                                   const Text(
                                     'A little help keeping tabs on your health.',
                                     style: TextStyle(
@@ -191,6 +196,7 @@ class BanditWelcomeScreen extends StatelessWidget {
                                     ),
                                     const SizedBox(height: 10),
                                   ],
+                                  if (!TabsEnvironment.isStaging)
                                   FilledButton(
                                     key: const ValueKey('welcome_google'),
                                     onPressed: busy ? null : onGoogle,
