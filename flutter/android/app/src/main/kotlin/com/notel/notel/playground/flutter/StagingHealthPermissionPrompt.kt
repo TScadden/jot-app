@@ -42,7 +42,6 @@ internal class StagingHealthPermissionPrompt(private val activity: MainActivity)
         private const val ORIGIN_META = "tabs_staging_health_prompt_origin"
         private const val CANDIDATE_META = "tabs_staging_health_prompt_candidate"
         private const val PREVIEW_META = "tabs_staging_health_local_preview_candidate"
-        private const val OURA_PACKAGE = "com.ouraring.oura"
         private const val MAX_RESPONSE_BYTES = 4096
         private val UUID = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
         private val HOST = Regex("^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$")
@@ -247,7 +246,7 @@ internal class StagingHealthPermissionPrompt(private val activity: MainActivity)
         val now = System.currentTimeMillis()
         if (origin == null || pending != null || previewPending != null || args == null ||
             args.keys != setOf("source", "lease_id", "token", "generation", "expires_at_ms") ||
-            source !in setOf("phone", "oura") || lease == null || !UUID.matches(lease) ||
+            StagingStepsPreviewPolicy.originPackages(source) == null || lease == null || !UUID.matches(lease) ||
             token.isNullOrBlank() || token.length > 8192 || generation == null || generation <= 0 ||
             expiry == null || expiry <= now || expiry > now + 60000L) {
             result.success(mapOf("status" to "unavailable"))
@@ -278,13 +277,14 @@ internal class StagingHealthPermissionPrompt(private val activity: MainActivity)
                 }
                 if (!previewCurrent(current, origin)) return@launch
                 val end = Instant.now()
-                val origins = if (source == "oura") setOf(DataOrigin(OURA_PACKAGE)) else emptySet()
+                val origins = StagingStepsPreviewPolicy.originPackages(source)?.map { DataOrigin(it) }?.toSet()
+                    ?: return@launch
                 // A single bounded aggregate from the approved foreground
                 // type. No readRecords, raw samples, cache or provenance
                 // identifiers escape native code.
                 val aggregate = client.aggregate(AggregateRequest(
                     metrics = setOf(StepsRecord.COUNT_TOTAL),
-                    timeRangeFilter = TimeRangeFilter.between(end.minusSeconds(86400), end),
+                    timeRangeFilter = TimeRangeFilter.between(StagingStepsPreviewPolicy.startOfWindow(end), end),
                     dataOriginFilter = origins
                 ))
                 if (!previewCurrent(current, origin)) return@launch
@@ -293,15 +293,11 @@ internal class StagingHealthPermissionPrompt(private val activity: MainActivity)
                     return@launch
                 }
                 if (!previewCurrent(current, origin)) return@launch
-                val count = aggregate[StepsRecord.COUNT_TOTAL]
-                if (count == null) {
-                    finishPreview(current, "no_data")
-                } else if (count < 0 || (source == "oura" &&
-                        aggregate.dataOrigins != setOf(DataOrigin(OURA_PACKAGE)))) {
-                    finishPreview(current, "unavailable")
-                } else {
-                    finishPreview(current, "data", count)
-                }
+                finishPreview(current, StagingStepsPreviewPolicy.result(
+                    source,
+                    aggregate[StepsRecord.COUNT_TOTAL],
+                    aggregate.dataOrigins.map { it.packageName }.toSet()
+                ))
             } catch (_: CancellationException) {
                 // Local cancellation cleared the result before cancelling job.
             } catch (_: Exception) {
@@ -317,14 +313,15 @@ internal class StagingHealthPermissionPrompt(private val activity: MainActivity)
         previewPending === current && readyOrigin(preview = true) == origin &&
             System.currentTimeMillis() < current.expiresAt
 
-    private fun finishPreview(current: PreviewPending, status: String, count: Long? = null) {
+    private fun finishPreview(current: PreviewPending, status: String) =
+        finishPreview(current, mapOf("status" to status))
+
+    private fun finishPreview(current: PreviewPending, outcome: Map<String, Any>) {
         if (previewPending !== current) return
         previewPending = null
         // Never retain the count in native state. The one result is local
         // UI-only, and no data is returned on any denied/cancelled path.
-        current.result.success(if (status == "data" && count != null)
-            mapOf("status" to status, "steps" to count)
-            else mapOf("status" to status))
+        current.result.success(outcome)
     }
 
     private fun cancelPreview() {
