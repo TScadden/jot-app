@@ -152,12 +152,12 @@ void main() {
       final ordered = applyTileOrder(defaultToolTiles, ['notes', 'habits']);
       expect(ordered.first.id, 'notes');
       expect(ordered[1].id, 'habits');
-      expect(ordered.length, 16);
+      expect(ordered.length, 15);
     });
 
     test('unknown ids are dropped', () {
       final ordered = applyTileOrder(defaultToolTiles, ['nope', 'habits']);
-      expect(ordered.length, 16);
+      expect(ordered.length, 15);
       expect(ordered.first.id, 'habits');
       expect(ordered.any((t) => t.id == 'nope'), isFalse);
     });
@@ -167,7 +167,7 @@ void main() {
     test('a stale saved community id is dropped', () {
       final ordered =
           applyTileOrder(defaultToolTiles, ['community', 'habits']);
-      expect(ordered.length, 16);
+      expect(ordered.length, 15);
       expect(ordered.any((t) => t.id == 'community'), isFalse);
       expect(ordered.first.id, 'habits');
     });
@@ -178,7 +178,7 @@ void main() {
     test('a stale saved sleep id is dropped', () {
       final ordered =
           applyTileOrder(defaultToolTiles, ['sleep', 'habits']);
-      expect(ordered.length, 16);
+      expect(ordered.length, 15);
       expect(ordered.any((t) => t.id == 'sleep'), isFalse);
       expect(ordered.first.id, 'habits');
     });
@@ -190,7 +190,7 @@ void main() {
     test('a stale saved medications id is dropped', () {
       final ordered =
           applyTileOrder(defaultToolTiles, ['medications', 'habits']);
-      expect(ordered.length, 16);
+      expect(ordered.length, 15);
       expect(ordered.any((t) => t.id == 'medications'), isFalse);
       expect(ordered.first.id, 'habits');
     });
@@ -209,7 +209,7 @@ void main() {
       final ids = next.map((t) => t.id).toList();
       expect(ids[1], 'notes');
       expect(ids[6], 'water');
-      expect(ids.length, 16);
+      expect(ids.length, 15);
       expect(ids.where((id) => id != 'water' && id != 'notes').toList(),
           defaultToolTiles
               .map((t) => t.id)
@@ -780,7 +780,7 @@ void main() {
     await tester.enterText(
         find.byKey(const ValueKey('tools_search')), 'Health Coach');
     await tester.pumpAndSettle();
-    expect(find.text('Health Coach'), findsNothing);
+    expect(find.text('No tools match "Health Coach".'), findsOneWidget);
     expect(defaultToolTiles.any((tile) => tile.id == 'health_coach'), isFalse);
   });
 

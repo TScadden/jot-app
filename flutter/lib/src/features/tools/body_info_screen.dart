@@ -1872,28 +1872,42 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
           ],
           if (widget.pushUpEnabled) ...[
             Divider(height: 24, color: NotelColors.legacyDarkHairline),
-            ListTile(
+            InkWell(
               key: const ValueKey('body_info_push_up_view'),
-              contentPadding: EdgeInsets.zero,
-              leading: Icon(Icons.fitness_center, color: _workoutColor),
-              title: Text(
-                'Push-Up View',
-                style: TextStyle(
-                  fontWeight: FontWeight.w600,
-                  color: NotelColors.textPrimary,
-                ),
-              ),
-              subtitle: Text(
-                PushUpViewStrings.tileDescription,
-                style: TextStyle(color: NotelColors.textSecondary),
-              ),
-              trailing: Icon(Icons.chevron_right,
-                  color: NotelColors.textSecondary),
+              borderRadius: BorderRadius.circular(12),
               onTap: () => Navigator.of(context).push<void>(
                 SlidePageRoute<void>(
                   reducedMotion: animationsDisabled(context),
                   builder: (_) => widget.pushUpScreenBuilder?.call() ??
                       const PushUpViewScreen(),
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Row(
+                  children: [
+                    Icon(Icons.fitness_center, color: _workoutColor),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('Push-Up View',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w600,
+                              color: NotelColors.textPrimary,
+                            )),
+                          const SizedBox(height: 4),
+                          Text(PushUpViewStrings.tileDescription,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: NotelColors.textSecondary,
+                            )),
+                        ],
+                      ),
+                    ),
+                    Icon(Icons.chevron_right, color: NotelColors.textSecondary),
+                  ],
                 ),
               ),
             ),
