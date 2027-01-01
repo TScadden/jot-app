@@ -112,3 +112,17 @@ jobs:
           done
           arg="$(IFS=,; echo "${defs[*]}")"
           ./gradlew :app:testStagingDebugUnitTest --tests '*StagingStepsPreviewPolicyTest' "-Pdart-defines=$arg"
+          python3 - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET
+          reports=list(pathlib.Path("../build/app").rglob("TEST-*StagingStepsPreviewPolicyTest.xml"))
+          assert len(reports)==1, reports
+          report=ET.parse(reports[0]).getroot()
+          assert report.get("tests")=="3", report.attrib
+          assert report.get("failures")=="0" and report.get("errors")=="0", report.attrib
+          print("Verified synthetic native policy tests:", report.attrib)
+          PY
+          if ./gradlew :app:bundleStagingRelease --dry-run "-Pdart-defines=$arg" > "$RUNNER_TEMP/fixture-aab-guard.log" 2>&1; then
+            echo "Unexpected fixture Play bundle task approval"; exit 1
+          fi
+          grep -q "Synthetic permission fixture must never produce a Play App Bundle" "$RUNNER_TEMP/fixture-aab-guard.log"
+          echo "Verified real Play bundle remains blocked for synthetic fixture."
