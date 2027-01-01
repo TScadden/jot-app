@@ -134,7 +134,10 @@ void main() {
     final review = StagingHealthPermissionReview.forTest(
       isStaging: true,
       isForeground: () => true,
-      captureOwner: () async => ++calls == 1 ? ownerA : capture.future,
+      captureOwner: () async {
+        if (++calls == 1) return ownerA;
+        return capture.future;
+      },
     );
     final receipt = (await review.beginReview())!;
     final pending = review.confirmReview(receipt);
