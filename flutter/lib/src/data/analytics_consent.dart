@@ -74,7 +74,9 @@ class AnalyticsConsentController {
       await _settings.setUsageAnalyticsEnabled(true, sessionGeneration: generation);
       if (revision != _revision ||
           !await isGrantedFor(generation) ||
-          revision != _revision) return false;
+          revision != _revision) {
+        return false;
+      }
       await Analytics.setEnabled(true,
         consentVerifier: () => isGrantedFor(generation));
       return revision == _revision && await isGrantedFor(generation);

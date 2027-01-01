@@ -446,7 +446,6 @@ class Analytics {
   /// dropped line in this cascade) turns the config test red
   /// instead of silently re-enabling an autocapture class.
   /// Used only by synthetic native probe and config tests.
-  @visibleForTesting
   static PostHogConfig buildPostHogConfig(String projectToken) {
     final config = PostHogConfig(
       projectToken,
@@ -516,7 +515,9 @@ class Analytics {
           return;
         }
         if (!_bootstrapped || !_transportAllowed || epoch != _gateEpoch ||
-            !await _consentStillCurrent() || epoch != _gateEpoch) return;
+            !await _consentStillCurrent() || epoch != _gateEpoch) {
+          return;
+        }
         final resolveVersion = _versionProvider;
         if (resolveVersion != null) {
           try {
@@ -526,7 +527,9 @@ class Analytics {
           } catch (_) {}
         }
         if (epoch != _gateEpoch || !await _consentStillCurrent() ||
-            epoch != _gateEpoch) return;
+            epoch != _gateEpoch) {
+          return;
+        }
         await _sdkGate?.call(true);
         if (epoch == _gateEpoch && await _consentStillCurrent() &&
             epoch == _gateEpoch) {
@@ -567,7 +570,9 @@ class Analytics {
     }
     if (state != AppLifecycleState.paused &&
         state != AppLifecycleState.hidden &&
-        state != AppLifecycleState.detached) return;
+        state != AppLifecycleState.detached) {
+      return;
+    }
     if (!_foreground) return;
     _foreground = false;
     final capturedEpoch = _foregroundEpoch;
