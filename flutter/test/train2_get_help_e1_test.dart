@@ -108,9 +108,9 @@ void main() {
       expect(find.textContaining('Upcoming'), findsNothing);
       // The footer legal rows are not part of the group and are
       // undisturbed.
-      expect(find.text('Terms of Use'), findsOneWidget);
-      expect(find.text('Privacy Policy'), findsOneWidget);
-      expect(find.text('Open Source Licenses'), findsOneWidget);
+      expect(find.text('Terms'), findsOneWidget);
+      expect(find.text('Privacy'), findsOneWidget);
+      expect(find.text('Licenses'), findsOneWidget);
     });
 
     testWidgets('Help Center tap attempts the exact help URL',

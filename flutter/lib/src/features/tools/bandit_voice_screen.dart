@@ -9,7 +9,6 @@ import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/voice_input.dart';
 import 'package:tabs_lab/src/features/tools/ai_consent_gate.dart';
 
-const banditVoiceConsentVersion = 'bandit-voice-meta-v1';
 const banditVoiceBudgetMessage =
     'You have reached Bandit’s daily AI budget. It resets at midnight UTC.';
 
@@ -18,7 +17,10 @@ const banditVoiceBudgetMessage =
 /// Captions are transient and voice requests cannot approve writes.
 class BanditVoiceScreen extends StatefulWidget {
   final TabsBackend backend;
-  const BanditVoiceScreen({super.key, required this.backend});
+  /// Test seam for the authenticated first-party WebSocket handshake.
+  @visibleForTesting
+  final Future<WebSocket> Function(Uri endpoint, String ticket)? connect;
+  const BanditVoiceScreen({super.key, required this.backend, this.connect});
 
   static bool get isSupported => VoiceInput.isSupported;
 
@@ -40,6 +42,7 @@ class _BanditVoiceScreenState extends State<BanditVoiceScreen>
   bool _canStart = false;
   bool _starting = false;
   bool _live = false;
+  bool _audioStarting = false;
   bool _muted = false;
   bool _checkingOwner = false;
   bool _speaking = false;
@@ -75,14 +78,19 @@ class _BanditVoiceScreenState extends State<BanditVoiceScreen>
     }
     if (!mounted) return;
     final remaining = result?.body?['remainingMicros'];
+    final matchingProvider = result?.body?['consentVersion'] ==
+        banditVoiceConsentVersion;
     setState(() {
       _canStart = result?.status == 200 &&
-          result?.body?['available'] == true &&
+          result?.body?['available'] == true && matchingProvider &&
           remaining is num && remaining >= 10020;
       _phase = _canStart ? 'Ready to talk' : 'Voice unavailable';
-      _error = _canStart ? null : remaining is num && remaining < 10020
-          ? banditVoiceBudgetMessage
-          : 'Bandit voice is not available on this account yet.';
+      _error = _canStart ? null :
+          result?.status == 200 && !matchingProvider
+              ? 'Bandit voice is unavailable while the service updates.'
+              : remaining is num && remaining < 10020
+                  ? banditVoiceBudgetMessage
+                  : 'Bandit voice is not available on this account yet.';
     });
   }
 
@@ -123,6 +131,11 @@ class _BanditVoiceScreenState extends State<BanditVoiceScreen>
           start: true, generation: owner.generation);
       if (!mounted || gen != _generation) return;
       final ticket = result?.body?['ticket'];
+      if (result?.status == 200 &&
+          result?.body?['consentVersion'] != banditVoiceConsentVersion) {
+        _failed('Bandit voice is unavailable while the service updates.');
+        return;
+      }
       if (result?.status != 200 || ticket is! String || ticket.isEmpty) {
         _failed(result?.status == 429 ? banditVoiceBudgetMessage :
             'Could not start Bandit voice. Try again later.');
@@ -133,10 +146,10 @@ class _BanditVoiceScreenState extends State<BanditVoiceScreen>
         if (mounted) _failed('Your account changed. Open voice again.');
         return;
       }
-      final pending = WebSocket.connect(
-        widget.backend.banditVoiceEndpoint.toString(),
-        headers: {'Authorization': 'BanditVoice $ticket'},
-      );
+      final endpoint = widget.backend.banditVoiceEndpoint;
+      final pending = widget.connect?.call(endpoint, ticket) ??
+          WebSocket.connect(endpoint.toString(),
+              headers: {'Authorization': 'BanditVoice $ticket'});
       // If the route is dismissed while a connect is pending, close any
       // socket which arrives after its generation has been invalidated.
       unawaited(pending.then<void>((socket) {
@@ -178,10 +191,18 @@ class _BanditVoiceScreenState extends State<BanditVoiceScreen>
     try {
       final data = jsonDecode(value);
       if (data is! Map) return;
+      final type = data['type'];
       final text = data['text'];
-      switch (data['type']) {
+      // No provider playback, native capture, or captions before the
+      // ticketed server confirms the exact disclosed provider version.
+      if (type != 'ready' && type != 'ended' && !_live) return;
+      switch (type) {
         case 'ready':
-          if (!_live) unawaited(_startAudio(gen));
+          if (data['consentVersion'] != banditVoiceConsentVersion) {
+            _failed('Bandit voice is unavailable while the service updates.');
+          } else if (!_live && !_audioStarting) {
+            unawaited(_startAudio(gen));
+          }
           break;
         case 'listening':
           _speaking = false;
@@ -235,24 +256,35 @@ class _BanditVoiceScreenState extends State<BanditVoiceScreen>
   }
 
   Future<void> _startAudio(int gen) async {
-    _readyTimer?.cancel();
-    _capture = _pcm.receiveBroadcastStream().listen(
-      (dynamic data) {
-        if (mounted && gen == _generation && !_muted && data is Uint8List &&
-            data.isNotEmpty && data.length <= 4800) {
-          _socket?.add(data);
-        }
-      },
-      onError: (Object _) {
-        if (mounted && gen == _generation) _failed('Microphone stopped.');
-      },
-    );
+    _audioStarting = true;
     try {
-      await _audio.invokeMethod<void>('start');
-      if (!mounted || gen != _generation) {
-        await _audio.invokeMethod<void>('stop');
+      final owner = _owner;
+      if (owner == null ||
+          await widget.backend.captureCoachActionSession() != owner) {
+        if (mounted && gen == _generation) _failed('Your account changed.');
         return;
       }
+      if (!mounted || gen != _generation) return;
+      _capture = _pcm.receiveBroadcastStream().listen(
+        (dynamic data) {
+          if (mounted && gen == _generation && _live && !_muted &&
+              data is Uint8List && data.isNotEmpty && data.length <= 4800) {
+            _socket?.add(data);
+          }
+        },
+        onError: (Object _) {
+          if (mounted && gen == _generation) _failed('Microphone stopped.');
+        },
+      );
+      await _audio.invokeMethod<void>('start');
+      final current = mounted && gen == _generation &&
+          await widget.backend.captureCoachActionSession() == owner;
+      if (!current || !mounted || gen != _generation) {
+        await _audio.invokeMethod<void>('stop');
+        if (mounted && gen == _generation) _failed('Your account changed.');
+        return;
+      }
+      _readyTimer?.cancel();
       setState(() { _live = true; _starting = false; _phase = 'Listening'; });
     } catch (_) {
       if (mounted && gen == _generation) _failed('Microphone or speaker unavailable.');
@@ -296,6 +328,7 @@ class _BanditVoiceScreenState extends State<BanditVoiceScreen>
   Future<void> _cleanup() async {
     _generation++;
     _live = false;
+    _audioStarting = false;
     _speaking = false;
     _silence?.cancel();
     _ownerTimer?.cancel();
@@ -420,7 +453,7 @@ class _BanditVoiceScreenState extends State<BanditVoiceScreen>
                       ConstrainedBox(
                         constraints: BoxConstraints(maxHeight: constraints.maxHeight * .24),
                         child: const SingleChildScrollView(
-                          child: Text('Your microphone audio and transcripts go through Tabs to Meta Muse. For health questions, Google Gemini may use your permitted Tabs and Health Connect data; its answer may include health data sent to Muse for spoken playback. Meta Standard does not train on this content but may retain it for safety or legal requirements. Tabs does not save voice calls. Mute or end anytime. Voice mode is read-only.',
+                          child: Text('Your microphone audio and transcripts go through Tabs to paid Google Gemini Live. To answer health questions, permitted Tabs and Health Connect data may also be included. Under paid Gemini terms, Google does not use this content for model training and retains it for a limited time for safety, security or required legal disclosures. Tabs does not save voice calls. Mute or end anytime. Voice mode is read-only and informational, not medical advice.',
                             style: TextStyle(color: white, fontSize: 12), textAlign: TextAlign.center),
                         ),
                       ),
@@ -441,10 +474,13 @@ class _BanditVoiceScreenState extends State<BanditVoiceScreen>
                       icon: const Icon(Icons.text_fields, color: Color(0xFF756D80)),
                     ),
                     IconButton.filled(
-                      tooltip: _muted ? 'Unmute microphone' : 'Mute microphone',
+                      tooltip: !_live ? 'Microphone unavailable' :
+                          _muted ? 'Unmute microphone' : 'Mute microphone',
                       onPressed: _live ? _toggleMute : null,
                       style: IconButton.styleFrom(backgroundColor: const Color(0xFF7865FA),
-                          foregroundColor: Colors.white),
+                          foregroundColor: Colors.white,
+                          disabledBackgroundColor: const Color(0xFFE7E1F7),
+                          disabledForegroundColor: const Color(0xFF51416F)),
                       icon: Icon(_muted ? Icons.mic_off : Icons.mic),
                     ),
                     IconButton(

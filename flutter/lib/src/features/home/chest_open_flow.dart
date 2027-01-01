@@ -552,19 +552,25 @@ class _ChestOpenScreenState extends State<ChestOpenScreen>
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      // Ship marker (chest auto-present package): the deferred
-      // (auto-presented) flow screen carries this key; the manual
-      // inbox flow never does.
-      key: widget.deferredStart ? const ValueKey('chest_auto_present') : null,
-      backgroundColor: _Reel.bg,
-      body: GestureDetector(
-        key: const Key('chestOpenStage'),
-        behavior: HitTestBehavior.opaque,
-        onTap: _onStageTap,
-        child: AnimatedBuilder(
-          animation: Listenable.merge([_clock, _spin, _upPulse, _seq]),
-          builder: (context, _) => _buildStage(context),
+    // Like the streak celebration, keep the chest takeover on stage
+    // during Android back / predictive-back and edge-swipe gestures.
+    // The explicit Close, Later and Continue buttons still pop it.
+    return PopScope(
+      canPop: false,
+      child: Scaffold(
+        // Ship marker (chest auto-present package): the deferred
+        // (auto-presented) flow screen carries this key; the manual
+        // inbox flow never does.
+        key: widget.deferredStart ? const ValueKey('chest_auto_present') : null,
+        backgroundColor: _Reel.bg,
+        body: GestureDetector(
+          key: const Key('chestOpenStage'),
+          behavior: HitTestBehavior.opaque,
+          onTap: _onStageTap,
+          child: AnimatedBuilder(
+            animation: Listenable.merge([_clock, _spin, _upPulse, _seq]),
+            builder: (context, _) => _buildStage(context),
+          ),
         ),
       ),
     );
