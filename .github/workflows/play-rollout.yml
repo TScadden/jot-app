@@ -1,10 +1,7 @@
-# Play rollout — push an already-uploaded build out to testers.
-#
-# Sets the release with the given versionCode to `completed` (full
-# rollout) on the internal and/or tester (`alpha`) tracks, so nobody
-# has to open Play Console (founder decision, Dec 18, 2026). The
-# script refuses the production track whatever is typed.
-name: Play rollout
+# Explicit Closed Alpha rollout of an already-uploaded purple Tabs build.
+# Internal belongs to the dedicated Tabs Staging listing; no production or
+# Internal track selector. Default dispatch is a no-op.
+name: Play Closed Alpha rollout
 
 on:
   workflow_dispatch:
@@ -13,11 +10,11 @@ on:
         description: "versionCode already uploaded to Play (e.g. 100278)"
         required: true
         type: number
-      tracks:
-        description: "Comma-separated testing tracks (never production)"
+      publish_closed_alpha:
+        description: "Tyson explicitly authorized PUSH TO TESTERS (Closed Alpha only)"
         required: false
-        type: string
-        default: "internal,alpha"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -28,6 +25,7 @@ concurrency:
 
 jobs:
   rollout:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_closed_alpha == true && vars.PLAY_UPLOADS_LIVE == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -35,11 +33,12 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install --quiet google-auth==2.40.3 requests==2.32.4
-      - name: Roll out
+      - name: Roll out to Closed Alpha only
         env:
           PACKAGE_NAME: com.notel.notel
           VERSION_CODE: ${{ inputs.version_code }}
-          TRACKS: ${{ inputs.tracks || 'internal,alpha' }}
+          TRACKS: alpha
+          PUBLISH_CLOSED_ALPHA: "true"
           PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           RELEASE_NOTES_FILE: .github/play/whatsnew/whatsnew-en-US
         run: python .github/scripts/play_rollout.py

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:tabs_lab/src/data/tabs_environment.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -1095,6 +1096,15 @@ class _ConnectAiScreenState extends State<ConnectAiScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (TabsEnvironment.isStaging) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Connect AI')),
+        body: const Center(child: Padding(
+          padding: EdgeInsets.all(24),
+          child: Text('External AI account connections are unavailable in Tabs Staging. Use synthetic test data only.'),
+        )),
+      );
+    }
     final connections = _connections;
     return Scaffold(
       backgroundColor: NotelColors.palette.background,

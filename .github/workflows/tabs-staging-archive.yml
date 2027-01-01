@@ -1,0 +1,112 @@
+# Dedicated Tabs Staging listing. This workflow never uploads to any track.
+# Protect the tabs-staging environment before dispatch. Only a verified
+# dedicated staging HTTPS endpoint and the separate staging upload key belong here.
+name: Tabs Staging signed archive (no publish)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tabs-staging-archive
+  cancel-in-progress: false
+jobs:
+  staging:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: tabs-staging
+    env:
+      STAGING_HOST: ${{ secrets.TABS_STAGING_APPROVED_HOST }}
+      STAGING_URL: ${{ secrets.TABS_STAGING_API_URL }}
+      STAGING_CERT_SHA256: ${{ vars.TABS_STAGING_UPLOAD_CERT_SHA256 }}
+      VERSION_CODE: ${{ github.run_number }}
+    steps:
+      - name: Check out exact approved main
+        uses: actions/checkout@v7
+      - name: Fail closed without approved dedicated non-production origin and separate signing fingerprint
+        run: |
+          set -euo pipefail
+          [ -n "$STAGING_HOST" ]
+          [ -n "$STAGING_URL" ]
+          [ -n "$STAGING_CERT_SHA256" ]
+          [[ "$STAGING_HOST" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$ ]]
+          [ "${#STAGING_HOST}" -le 253 ]
+          case "$STAGING_HOST" in api.jottracker.com|jottracker.com|www.jottracker.com) exit 1 ;; esac
+          [ "$STAGING_URL" = "https://$STAGING_HOST" ]
+          [ "$STAGING_CERT_SHA256" != "3E:6A:0B:3B:0B:95:DD:4D:09:34:C0:04:CA:A9:43:6D:E4:52:62:6F:1D:3A:B8:73:A0:39:FA:06:E3:BA:AD:CE" ]
+          [ "$STAGING_CERT_SHA256" != "8E:88:7B:9B:97:D0:B9:FA:2A:09:80:19:31:76:1B:7E:63:A7:0C:BC:5F:80:42:D0:D9:DC:CB:5E:13:5D:F1:3A" ]
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+      - name: Restore separate staging upload key (runner-local only)
+        env:
+          STAGING_KEYSTORE: ${{ secrets.TABS_STAGING_UPLOAD_KEYSTORE_BASE64 }}
+          STAGING_PASSWORD: ${{ secrets.TABS_STAGING_UPLOAD_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [ -n "$STAGING_KEYSTORE" ]
+          [ -n "$STAGING_PASSWORD" ]
+          umask 077
+          printf '%s' "$STAGING_KEYSTORE" | base64 -d > flutter/android/app/staging-upload.keystore
+          {
+            printf '\ntabsStagingUpload.storeFile=%s/flutter/android/app/staging-upload.keystore\n' "$GITHUB_WORKSPACE"
+            printf 'tabsStagingUpload.storePassword=%s\n' "$STAGING_PASSWORD"
+            printf 'tabsStagingUpload.keyPassword=%s\n' "$STAGING_PASSWORD"
+            printf 'tabsStagingUpload.keyAlias=tabs-staging-upload\n'
+          } >> flutter/android/gradle.properties
+      - working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+      - working-directory: flutter
+        run: flutter analyze
+      - working-directory: flutter
+        run: flutter test --reporter expanded
+      - name: Build staging only
+        working-directory: flutter
+        run: |
+          set -euo pipefail
+          args=(--release --flavor staging --build-number "$VERSION_CODE" --build-name "$VERSION_CODE" --dart-define=TABS_ENVIRONMENT=staging --dart-define="TABS_STAGING_APPROVED_HOST=$STAGING_HOST" --dart-define="TABS_STAGING_API_URL=$STAGING_URL")
+          flutter build appbundle "${args[@]}"
+          flutter build apk "${args[@]}"
+      - name: Verify separate staging package, icon and key identities
+        run: |
+          set -euo pipefail
+          AAB=flutter/build/app/outputs/bundle/stagingRelease/app-staging-release.aab
+          APK=flutter/build/app/outputs/flutter-apk/app-staging-release.apk
+          AAPT2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          BADGING=$("$AAPT2" dump badging "$APK")
+          grep -q "^package: name='com.notel.notel.staging' " <<< "$BADGING"
+          grep -q "^application-label:'Tabs Staging'" <<< "$BADGING"
+          "$AAPT2" dump resources "$APK" > "$RUNNER_TEMP/staging-apk-resources.txt"
+          grep -F 'mipmap/ic_staging_launcher' "$RUNNER_TEMP/staging-apk-resources.txt"
+          if grep -qE 'android.permission.health\.|android.permission.(READ_CALENDAR|WRITE_CALENDAR)' <<< "$BADGING"; then
+            echo "::error::Staging APK declares real data permissions."; exit 1
+          fi
+          "$APKSIGNER" verify "$APK"
+          # Verify the AAB itself, not only the sibling APK. Same pinned
+          # bundletool and digest already used by the production archive.
+          BT="$RUNNER_TEMP/staging-bundletool.jar"
+          curl -fsSL -o "$BT" https://github.com/google/bundletool/releases/download/1.18.2/bundletool-all-1.18.2.jar
+          echo "378b5434cd1378bef6b2bc527b8c7f0ff2584b273830335bce54d6d0813c8584  $BT" | sha256sum -c -
+          PKG=$(java -jar "$BT" dump manifest --bundle="$AAB" --xpath="/manifest/@package" | tr -d '[:space:]')
+          LABEL=$(java -jar "$BT" dump manifest --bundle="$AAB" --xpath="/manifest/application/@android:label" | tr -d '\r\n')
+          VC=$(java -jar "$BT" dump manifest --bundle="$AAB" --xpath="/manifest/@android:versionCode" | tr -d '[:space:]')
+          [ "$PKG" = com.notel.notel.staging ]
+          [ "$LABEL" = "Tabs Staging" ]
+          [ "$VC" = "$VERSION_CODE" ]
+          java -jar "$BT" dump manifest --bundle="$AAB" > "$RUNNER_TEMP/staging-manifest.xml"
+          if grep -qE 'android.permission.health\.|android.permission.(READ_CALENDAR|WRITE_CALENDAR)|WatchNoteListener|WatchRefreshListener' "$RUNNER_TEMP/staging-manifest.xml"; then
+            echo "::error::Staging bundle declares real data access."; exit 1
+          fi
+          ACTUAL=$(keytool -printcert -jarfile "$AAB" | grep -i 'SHA256:' | awk '{print $2}')
+          [ "$ACTUAL" = "$STAGING_CERT_SHA256" ]
+      - name: Archive staging AAB only (never publish)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Tabs-Staging-INTERNAL-ONLY-${{ env.VERSION_CODE }}
+          path: flutter/build/app/outputs/bundle/stagingRelease/app-staging-release.aab
+          if-no-files-found: error

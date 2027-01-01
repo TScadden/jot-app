@@ -1,3 +1,4 @@
+import 'package:tabs_lab/src/data/tabs_environment.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:developer' as developer;
@@ -262,7 +263,7 @@ class _SyncPullCacheEntry {
 }
 
 class TabsBackend {
-  static const String defaultBaseUrl = 'https://api.jottracker.com';
+  static const String defaultBaseUrl = TabsEnvironment.apiBaseUrl;
   static const Duration requestTimeout = Duration(seconds: 20);
   // Wrapped's server-side ffmpeg runner may encode for up to 120 seconds.
   // Allow a bounded extra 30 seconds for upload and response overhead.
@@ -449,7 +450,7 @@ class TabsBackend {
       AuthApiClient? authApi,
       DateTime Function()? refreshClock,
       this._baseUrl = defaultBaseUrl})
-      : _client = client ?? http.Client(),
+      : _client = TabsEnvironment.apiClient(client),
         _sessionStore = sessionStore ?? SessionStore(),
         _refreshClock = refreshClock ?? DateTime.now {
     // Round 31 fix pass (Vera NIT 3): the default AuthApiClient

@@ -405,6 +405,17 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        // Staging has a separate package and synthetic-only data. This
+        // guard covers every engine, including WorkManager, even if a
+        // future plugin manifest accidentally adds a health permission.
+        if (applicationContext.packageName == "com.notel.notel.staging") {
+            when (call.method) {
+                "isAvailable" -> { result.success(false); return }
+                "getGrantedPermissions" -> { result.success(emptyList<String>()); return }
+                "exportCsvFile", "savePdfToDownloads" -> {} // synthetic file output only
+                else -> { result.error("STAGING_DISABLED", "Health Connect is disabled in Tabs Staging.", null); return }
+            }
+        }
         when (call.method) {
             "acquireWorkoutRefreshClaim" -> workoutRefreshClaims.acquire(this) { result.success(it) }
             "releaseWorkoutRefreshClaim" -> {

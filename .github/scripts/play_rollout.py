@@ -1,20 +1,18 @@
-"""Roll out an already-uploaded Play release on testing tracks.
+"""Roll out an explicitly authorized purple Tabs release to Closed Alpha.
 
-Sets the release holding VERSION_CODE on each track in TRACKS to
-status `completed` (full rollout) in one Play edit, then commits it.
-Any testing track (internal, alpha, or a custom closed track) is
-allowed; production is refused. The service-account JSON comes
-from PLAY_SERVICE_ACCOUNT_JSON and is never printed.
+Internal belongs to the separate red Tabs Staging app. Public Production,
+arbitrary tracks, and any other package are rejected before credentials or
+the Android Publisher API are accessed.
 """
 import json
 import os
 import sys
 
-import google.auth.transport.requests
-from google.oauth2 import service_account
-
-FORBIDDEN_TRACKS = {"production"}
 API = "https://androidpublisher.googleapis.com/androidpublisher/v3/applications"
+
+
+def authorized_release(package, tracks, approval):
+    return package == "com.notel.notel" and tracks == ["alpha"] and approval == "true"
 
 
 def main() -> int:
@@ -24,10 +22,13 @@ def main() -> int:
     if not version_code.isdigit():
         print(f"::error::version_code {version_code!r} is not an integer")
         return 1
-    bad = [t for t in tracks if t.lower() in FORBIDDEN_TRACKS]
-    if bad or not tracks:
-        print(f"::error::refusing tracks {bad or tracks}: production is never rolled out here")
+    if not authorized_release(package, tracks, os.environ.get("PUBLISH_CLOSED_ALPHA")):
+        print("::error::refusing rollout: original Tabs, Closed Alpha and explicit authorization required")
         return 1
+
+    # Import / access credentials only after all release-policy guards pass.
+    import google.auth.transport.requests
+    from google.oauth2 import service_account
 
     creds = service_account.Credentials.from_service_account_info(
         json.loads(os.environ["PLAY_SERVICE_ACCOUNT_JSON"]),
@@ -49,10 +50,7 @@ def main() -> int:
         releases = current.get("releases", [])
         target = next((r for r in releases if version_code in r.get("versionCodes", [])), None)
         if target is None:
-            if track == "internal":
-                print(f"::error::versionCode {version_code} is not on the internal track")
-                sys.exit(1)
-            # Not on this track yet: add it as a new release of the same build.
+            # Not on Closed Alpha yet: add the explicitly approved already-uploaded build.
             target = {"versionCodes": [version_code]}
         target = {k: v for k, v in target.items() if k not in ("userFraction",)}
         target["status"] = "completed"

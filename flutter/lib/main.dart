@@ -4,6 +4,8 @@ import 'dart:ui' as ui;
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MethodChannel;
+import 'package:tabs_lab/src/data/tabs_environment.dart';
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:tabs_lab/src/data/offline_sync.dart';
@@ -117,6 +119,32 @@ import 'package:sentry_flutter/sentry_flutter.dart'
 /// DSN the SDK is never initialised and the app runs identically
 /// (local debugPrint handlers only). See crash_reporting.dart.
 Future<void> main() async {
+  if (TabsEnvironment.isStaging || !TabsEnvironment.validBuild) {
+    // Validate the separate Android package and exact route before touching
+    // credentials, caches, diagnostics, or Firebase. No production fallback.
+    SentryWidgetsFlutterBinding.ensureInitialized();
+    var valid = false;
+    if (TabsEnvironment.isStaging && TabsEnvironment.validBuild) {
+      try {
+        final package = await const MethodChannel('com.notel.notel/app_info')
+            .invokeMethod<String>('getPackageName')
+            .timeout(const Duration(seconds: 3));
+        valid = package == TabsEnvironment.stagingPackage;
+      } catch (_) {}
+    }
+    if (!valid) {
+      runApp(const MaterialApp(
+        home: Scaffold(body: Center(child: Padding(
+          padding: EdgeInsets.all(24),
+          child: Text('Tabs Staging configuration is not approved. No connection was opened.'),
+        ))),
+      ));
+      return;
+    }
+    // Staging intentionally does not initialize production crash reporting.
+    await _bootstrap();
+    return;
+  }
   await CrashReporting.run(_bootstrap);
 }
 
@@ -163,7 +191,7 @@ Future<void> _bootstrap() async {
   // no auto_update key); this never blocks startup and is a no-op on
   // builds not produced by Shorebird's Flutter fork. See
   // lib/src/data/shorebird_updater.dart.
-  initShorebirdUpdater();
+  if (!TabsEnvironment.isStaging) initShorebirdUpdater();
   // Round 19c fix (Vera BLOCKING 1) — account-bound warm: read the
   // stored session account first, and warm each cache against it.
   // A blob owned by a different account (or by no recorded account)
@@ -389,7 +417,7 @@ Future<void> _bootstrap() async {
     snapshot: HomeDataCache.instance.snapshot,
   ));
   // Device diagnostics upload (Dec 19, 2026): on in the real app only.
-  DeviceDiagnosticsUpload.instance.enabled = true;
+  DeviceDiagnosticsUpload.instance.enabled = !TabsEnvironment.isStaging;
   DailyScoreRefreshOwner.instance.onRefreshed = () {
     unawaited(WearCompanionSync.instance.pushToday());
   };
@@ -641,7 +669,7 @@ class _TabsLabAppState extends State<TabsLabApp>
     // controller's color IS the active palette's background.
     final background = AppBackgroundController.instance.color;
     return MaterialApp(
-      title: 'Tabs',
+      title: TabsEnvironment.isStaging ? 'Tabs Staging' : 'Tabs',
       debugShowCheckedModeBanner: false,
       // Round 22 — the app's first theme carried only the slide
       // pageTransitionsTheme (navigation flash fix) and the scaffold
@@ -723,6 +751,22 @@ class _TabsLabAppState extends State<TabsLabApp>
               ),
             ),
           ),
+          if (TabsEnvironment.isStaging)
+            Positioned(
+              top: MediaQuery.paddingOf(context).top + 4,
+              right: 4,
+              child: const IgnorePointer(
+                child: Material(
+                  color: Color(0xFF882C38),
+                  borderRadius: BorderRadius.all(Radius.circular(6)),
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                    child: Text('STAGING', style: TextStyle(
+                      color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
+                  ),
+                ),
+              ),
+            ),
           if (_fadeImage != null)
             Positioned.fill(
               child: IgnorePointer(
@@ -2853,7 +2897,7 @@ class _AppFlowState extends State<AppFlow>
     // register the periodic WorkManager task and arm the
     // score-ready notification tap routing. Both are best-effort
     // and silent: neither may block or break app start.
-    unawaited(_initScoreBackground());
+    if (!TabsEnvironment.isStaging) unawaited(_initScoreBackground());
     // Rich streak reminder — arm the Daily Summary tap routing
     // (body tap + "Open Daily Summary" action) and consume a
     // terminated-state launch tap. Best-effort and silent, like

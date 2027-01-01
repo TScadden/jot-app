@@ -55,6 +55,16 @@ class WearBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        // Neither read the real watch inbox nor publish any data item from
+        // the separate staging package, including background engines.
+        if (applicationContext.packageName == "com.notel.notel.staging") {
+            when (call.method) {
+                "pendingWatchNotes" -> result.success(emptyList<Map<String, Any>>())
+                "completeWatchNote", "sendWatchMessage" -> result.success(false)
+                else -> result.error("STAGING_DISABLED", null, null)
+            }
+            return
+        }
         when (call.method) {
             "pendingWatchNotes" -> {
                 result.success(WatchNoteInbox(applicationContext).pending())

@@ -1,69 +1,13 @@
-# Play internal release — fully automated Tabs pipeline.
+# Legacy native Android archive only.
+# Founder Jan 1, 2027: Internal Testing belongs to the dedicated Tabs Staging
+# listing. The old native production-package upload is retired, and this
+# workflow only builds/verifies/archives; it contains no Play upload action.
+# Authorized Closed Alpha releases use the current Flutter production workflow.
 #
-# What it does, end to end:
-#   1. Checks out the repo, sets up JDK 17 + Android SDK + Gradle.
-#   2. Restores the upload keystore from the UPLOAD_KEYSTORE_BASE64 secret.
-#   3. Builds a SIGNED release AAB (./gradlew bundleRelease) with the
-#      tabsUpload signing config from app/build.gradle.kts.
-#   4. Verifies the AAB's signing certificate SHA-256 matches the upload key
-#      registered in Play Console, and FAILS LOUDLY if it does not.
-#   5. Always saves the AAB as a workflow artifact for inspection, and builds
-#      + archives a debug APK (app-debug-<versionCode>) for founder testing.
-#   6. Uploads the AAB to the Play INTERNAL track as a DRAFT — but ONLY on a
-#      MANUAL workflow run (Actions -> "Play internal release" -> Run workflow)
-#      AND when the PLAY_UPLOADS_LIVE repository variable is 'true' (see below).
-#      Plain pushes to main only build, verify, and archive the AAB — they
-#      NEVER upload anything to Play. This is deliberate (founder decision
-#      2026-09-29): testing happens via debug builds; Play gets a release
-#      only when a human explicitly runs the workflow.
-#
-# Track policy (founder rule, enforced by construction):
-#   - The target track is hardcoded to `internal` below. There is no workflow
-#     input, variable, or secret that can redirect an upload to production,
-#     beta/alpha, or any other track. workflow_dispatch takes no inputs.
-#   - Release status is hardcoded to `draft`: nothing goes to testers without
-#     a human promoting the draft in Play Console.
-#   - Production is NEVER touched by automation. Promoting to production is
-#     always the founder's explicit manual decision in Play Console.
-#
-# Release pinning (founder decision 2026-09-29):
-#   The founder syncs work-in-progress to main freely (Antigravity pulls
-#   from main) — pushes NEVER trigger a Play upload. When he says "push this
-#   to the Play Store", Tyler points a `play` branch at the exact commit he
-#   tested and dispatches THIS workflow on that branch, so the AAB contains
-#   precisely the tested code. Anything pushed to main afterwards is NOT
-#   included. Dispatch on main only if he explicitly asks for latest.
-#
-# Upload-key approval gate:
-#   Google must first approve the upload-key reset requested 2026-09-29.
-#   Until then, keep the PLAY_UPLOADS_LIVE repository variable UNSET (or
-#   anything other than 'true'): the workflow will still build, verify, and
-#   archive the AAB on every push, but the Play upload step is skipped.
-#   After Google approves, set PLAY_UPLOADS_LIVE=true (repo Settings ->
-#   Secrets and variables -> Actions -> Variables) to arm real uploads.
-#
-# Branching model (2026-09-30, see CONTRIBUTING.md):
-#   - main is protected: no direct pushes, every change lands via pull
-#     request, and the `build-and-release` job below must be green before
-#     a PR can merge. PRs trigger this workflow via pull_request so the
-#     required check exists to require.
-#   - playground is a long-lived experimental branch. Pushes to it build a
-#     DEBUG-ONLY "Tabs Lab" APK (applicationId com.notel.notel.playground)
-#     via the `build-playground` job — never a signed AAB, never a Play
-#     upload. The manual Play dispatch stays main-branch-only (see the
-#     ref gate on the upload step).
-#
-# Required repository SECRETS (see ~/workspace/tabs-signing/GITHUB_SECRETS.md):
-#   UPLOAD_KEYSTORE_BASE64   base64 of tabs-upload.keystore
-#   KEYSTORE_PASSWORD        keystore password (also used as key password:
-#                            the upload keystore is PKCS12 and its private key
-#                            is protected by the store password)
-#   PLAY_SERVICE_ACCOUNT_JSON  contents of the Play service-account JSON key
-
-name: Play internal release
+name: Legacy native archive (no publish)
 
 on:
-  workflow_dispatch: # manual run; takes no inputs, so the track cannot change
+  workflow_dispatch: # manual archive only; no track inputs
 
 permissions:
   contents: read
@@ -82,10 +26,7 @@ env:
 
 jobs:
   build-and-release:
-    # Pushes to the playground branch are handled by the build-playground
-    # job below. This job runs on main pushes, PRs targeting main, and
-    # manual dispatches (manual Play dispatch stays main-only: see the
-    # ref gate on the upload step).
+    # The legacy native package is archived only; no Play upload here.
     if: github.event_name != 'push' || github.ref_name != 'playground'
     runs-on: ubuntu-latest
     steps:
@@ -170,25 +111,8 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
-      - name: Upload to Play (internal track, draft)
-        # Runs ONLY on a manual workflow dispatch (a human clicking
-        # "Run workflow"), AND only when armed by the PLAY_UPLOADS_LIVE
-        # repository variable, which the founder sets to 'true' AFTER
-        # Google approves the upload-key reset. Pushes to main can never
-        # trigger an upload: build + verify + archive still run, nothing
-        # is sent to Play. The ref gate below makes the dispatch
-        # main-branch-only: a dispatch started on any other branch builds
-        # but cannot upload.
-        if: github.event_name == 'workflow_dispatch' && vars.PLAY_UPLOADS_LIVE == 'true' && github.ref_name == 'main'
-        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1
-        with:
-          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
-          packageName: ${{ env.PACKAGE_NAME }}
-          releaseFiles: app/build/outputs/bundle/release/app-release.aab
-          tracks: internal
-          status: draft
-          releaseName: "CI build ${{ github.run_number }} (versionCode ${{ env.VERSION_CODE }})"
-          mappingFile: app/build/outputs/mapping/release/mapping.txt
+      - name: Legacy native archive only
+        run: echo "Native production-package Internal upload retired; staging uses the separate Tabs Staging app."
 
   # Tabs Lab playground build — debug APK only, NEVER touches Play.
   #
@@ -196,8 +120,7 @@ jobs:
   # identity (applicationId com.notel.notel.playground, tinted icon, separate
   # app data) via -PtabsPlayground=true in app/build.gradle.kts. No keystore
   # restore, no signed AAB, no fingerprint check, no upload: this job cannot
-  # reach the Play Console by construction (no upload step exists here, and
-  # the upload step in build-and-release is gated to main-branch dispatches).
+  # reach the Play Console by construction (no upload step exists).
   build-playground:
     name: Build playground (Tabs Lab) debug APK
     if: github.event_name == 'push' && github.ref_name == 'playground'

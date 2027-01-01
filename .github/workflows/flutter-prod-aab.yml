@@ -1,5 +1,5 @@
-# Flutter production AAB — build, verify, archive, and (when armed)
-# upload to the Play INTERNAL track as a DRAFT.
+# Flutter production AAB — build, verify, archive, and (only explicitly authorized)
+# publish to Closed Alpha. Never Internal or public Production.
 #
 # What it does, end to end:
 #   1. Validates the dispatch inputs: version_code must be an integer
@@ -61,21 +61,15 @@
 #      PLAY_UPLOADS_LIVE repository variable is 'true'. Otherwise the
 #      step is skipped and the run is archive-only, exactly as before.
 #
-# Play upload policy (same founder rules as play-internal-release.yml):
-#   - Tracks: by default every build goes to BOTH the internal track
-#     and the closed testing ("tester") track, `alpha` (founder
-#     decision, Dec 18, 2026: updates go to both unless he says
-#     otherwise). The `tracks` dispatch input can narrow it to internal
-#     only. It is a fixed choice list: production (or any other track)
-#     cannot be selected. Status is hardcoded to `completed`: the
-#     release goes straight out to testers on those tracks (founder
-#     decision, Dec 18, 2026: no Play Console step on his side).
-#   - Production is never touched by this workflow.
-#   - Only runs on a manual dispatch (this workflow has no other
-#     trigger). Dispatch it on the branch whose commit was tested: the
-#     AAB contains exactly that branch's code.
-#   - The upload runs only after every verification check above has
-#     passed (any failed check stops the job before this step).
+# Play upload policy (founder Jan 1, 2027):
+#   - Default is archive only. No production app upload or Shorebird remote
+#     release without explicit publish_closed_alpha=true plus PLAY_UPLOADS_LIVE.
+#   - The only destination is Closed testing (alpha) on com.notel.notel.
+#     Internal belongs to the separate Tabs Staging app. Public Production
+#     and Internal cannot be selected by an input or variable.
+#   - The workflow is manual only, exact checked-out source, and uploads
+#     only after all verification gates pass. This does not modify any
+#     existing Play enrollment or track until an explicitly authorized run.
 #
 # Required repository SECRETS (already provisioned for the native
 # pipeline, see ~/workspace/tabs-signing/GITHUB_SECRETS.md):
@@ -103,14 +97,11 @@ on:
         description: "versionName for the production AAB (e.g. 2.4)"
         required: true
         type: string
-      tracks:
-        description: "Play tracks to upload to (never production)"
+      publish_closed_alpha:
+        description: "Tyson explicitly authorized PUSH TO TESTERS (Closed Alpha only)"
         required: false
-        type: choice
-        default: "internal,alpha"
-        options:
-          - "internal,alpha"
-          - "internal"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -154,7 +145,7 @@ jobs:
       # it the AAB is built with plain `flutter build appbundle` (same
       # flavor, flags and output path), so a release is never blocked on
       # Shorebird. Founder decision, Dec 19, 2026.
-      HAS_SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN != '' }}
+      HAS_SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN != '' && inputs.publish_closed_alpha == true && vars.PLAY_UPLOADS_LIVE == 'true' }}
     steps:
       - name: Check out code
         uses: actions/checkout@v7
@@ -398,7 +389,7 @@ jobs:
         if: env.HAS_SHOREBIRD_TOKEN != 'true'
         working-directory: flutter
         run: |
-          echo "SHOREBIRD_TOKEN not set: building without Shorebird (this release cannot receive Shorebird patches)." | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Archive-only or no Shorebird token: building without a remote Shorebird release." | tee -a "$GITHUB_STEP_SUMMARY"
           flutter build appbundle --release --flavor prod \
             --build-number="$VERSION_CODE" \
             --build-name="$VERSION_NAME" \
@@ -503,25 +494,24 @@ jobs:
           path: ${{ env.AAB_PATH }}
           if-no-files-found: error
 
-      - name: Upload to Play (internal + tester tracks, rolled out)
-        # Armed only by the PLAY_UPLOADS_LIVE repository variable. Track
-        # and status are hardcoded: see "Play upload policy" above.
-        if: vars.PLAY_UPLOADS_LIVE == 'true'
+      - name: Publish to Closed Alpha (explicit authorization only)
+        # Separate staging listing owns Internal; no production track selector.
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_closed_alpha == true && vars.PLAY_UPLOADS_LIVE == 'true'
         uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1
         with:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           packageName: ${{ env.PACKAGE_NAME }}
           releaseFiles: ${{ env.AAB_PATH }}
-          tracks: ${{ inputs.tracks || 'internal,alpha' }}
+          tracks: alpha
           status: completed
           # Play "What's new" text: update this file for every build.
           whatsNewDirectory: .github/play/whatsnew
           releaseName: "Tabs ${{ inputs.version_name }} (versionCode ${{ inputs.version_code }})"
 
       - name: Note when the Play upload was skipped
-        if: vars.PLAY_UPLOADS_LIVE != 'true'
+        if: inputs.publish_closed_alpha != true || vars.PLAY_UPLOADS_LIVE != 'true'
         run: |
-          echo "PLAY_UPLOADS_LIVE is not 'true': AAB archived only, nothing sent to Play." | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Closed Alpha not explicitly authorized and armed: AAB archived only, nothing sent to Play." | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Remove restored keystore and injected signing properties
         if: always()
