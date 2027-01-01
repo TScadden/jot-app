@@ -1,0 +1,45 @@
+name: Verify staging health server review client
+on:
+  push:
+    branches: [rusty/staging-health-server-review-client]
+permissions:
+  contents: read
+concurrency:
+  group: staging-health-review-client-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  FLUTTER_VERSION: "3.47.7"
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - name: Install dependencies
+        working-directory: flutter
+        run: flutter pub get
+      - name: Analyze
+        working-directory: flutter
+        run: flutter analyze
+      - name: Focused review metadata tests
+        working-directory: flutter
+        run: flutter test test/staging_health_permission_review_test.dart test/staging_health_server_review_test.dart
+      - name: Full Flutter suite (existing baseline gate)
+        working-directory: flutter
+        run: |
+          set -u
+          rm -f test-machine.json test-stderr.log test-exit.txt
+          set +e
+          flutter test --machine > test-machine.json 2> test-stderr.log
+          echo $? > test-exit.txt
+          set -e
+          tail -n 30 test-stderr.log || true
+          TEST_EXIT_CODE="$(cat test-exit.txt)" python3 ../.github/scripts/baseline_gate.py test-machine.json
