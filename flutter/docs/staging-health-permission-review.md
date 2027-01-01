@@ -8,6 +8,16 @@ Status: **design/scaffold only**. The red Android app still cannot request or re
 
 The lifecycle is revoked on background/dismissal/logout; a new owner or generation cannot inherit the review. All async checks revalidate state. The production app does not enter the review.
 
+## Phase 0b: founder-only server review metadata
+
+The separate `StagingHealthServerReview` handshake implements the versioned metadata contract from draft jot-server #269. It is not wired into a real device UI and must not be interpreted as access authorization.
+
+- Only a canonical approved HTTPS staging origin and current foreground verified authenticated session can send requests. The exact bearer, auth generation, UUID, issuer, expiry and staging session-family claim must remain consistent before/after every request. The local JWT claim check is not signature verification; the server independently verifies the founder and live refresh family.
+- Fresh status returns an exact pinned copy/version/hash and generation. The caller must display that copy and wait for explicit confirmation of the same one-use offer. POST grant contains only the exact version/hash/expected generation and `accepted: true`. POST revoke contains exactly `{}`. Recheck status online rather than caching authorization; refuse any altered copy, malformed status, stale generation, or capability flag not exactly false.
+- No token refresh, retries, redirects, production traffic, data reads, uploads, platform channels, AI requests, storage of health data or logging of tokens. An HTTP error or unavailable feature fails closed. UI integration must synchronously cancel the local offer on background/dismissal/logout/owner or token change and discard in-flight responses.
+- Local cancellation is intentionally not an automatic background server mutation. An explicit foreground revoke advances server metadata generation; if a response is lost or an old request reached the server, the local state remains unavailable. A new review must fetch server status and use its generation. Server logout/family expiry or token rotation denies live review. Never treat metadata as proof of OS grant; all OS, read, import and AI authorization flags remain false.
+- Do not deploy or release either draft without separate approval. Real-data/permission-only lane still requires the Play declaration, actual granted permission disclosure, reviewed native entry point, lifecycle integration, and exact signed artifact verification as below.
+
 ## Phase 1: permission-only on-device test
 
 Only after separate staging Play Console health declarations and review of permitted use, data-type need and prominent disclosure:
