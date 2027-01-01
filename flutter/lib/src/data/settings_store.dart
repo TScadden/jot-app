@@ -88,13 +88,12 @@ class SettingsStore extends ChangeNotifier {
   // migrated installs).
   static const navBarStyleKey = 'settings_nav_bar_style';
   static const themeModeKey = 'settings_theme_mode';
-  // PostHog analytics opt-out (Nov 28, 2026; Juno ruling §5): the
-  // Settings → Privacy "Usage analytics" toggle. Default ON
-  // (disclosed-default). Device-only like every key in this store —
-  // never synced, and the value itself is NEVER sent as an
-  // analytics property. OFF closes the Analytics wrapper gate and
-  // calls the SDK opt-out (see analytics.dart).
+  // Legacy default-ON key is intentionally ignored. It cannot demonstrate
+  // explicit consent. Versioned consent is local-only and bound to the local
+  // auth generation, never an email, account ID, token or analytics property.
   static const usageAnalyticsKey = 'settings_usage_analytics_enabled';
+  static const usageAnalyticsConsentKey = 'settings_usage_analytics_consent';
+  static const usageAnalyticsConsentVersion = 'v1';
   // Opening sound (Dec 2, 2026): the Settings → Customize
   // "Opening sound" toggle for the opening splash's one
   // heartbeat. Default ON (the shipped behavior). Device-only
@@ -384,14 +383,29 @@ class SettingsStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Usage analytics opt-out (Juno ruling §5): default ON. The
-  /// setter notifies like [setShowNavLabels] so any live listener
-  /// re-reads the stored value; the Settings toggle additionally
-  /// drives Analytics.setEnabled directly at runtime.
-  Future<bool> getUsageAnalyticsEnabled() =>
-      _readBool(usageAnalyticsKey, true);
-  Future<void> setUsageAnalyticsEnabled(bool v) async {
-    await _writeBool(usageAnalyticsKey, v);
+  /// The only positive answer is an explicit current-version grant for
+  /// this authenticated local session generation. Legacy ON, an unreadable
+  /// value, no active session, an old version, and a different generation
+  /// all fail closed. The local generation is never sent to analytics.
+  Future<bool> getUsageAnalyticsEnabled({int? sessionGeneration}) async {
+    if (sessionGeneration == null || sessionGeneration < 0) return false;
+    try {
+      return await _read(usageAnalyticsConsentKey) ==
+          '$usageAnalyticsConsentVersion:$sessionGeneration:granted';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> setUsageAnalyticsEnabled(bool v, {int? sessionGeneration}) async {
+    if (v && (sessionGeneration == null || sessionGeneration < 0)) {
+      throw StateError('Usage analytics needs an active session');
+    }
+    await _write(
+      usageAnalyticsConsentKey,
+      v ? '$usageAnalyticsConsentVersion:$sessionGeneration:granted'
+        : '$usageAnalyticsConsentVersion:declined',
+    );
     notifyListeners();
   }
 
@@ -994,6 +1008,7 @@ class SettingsStore extends ChangeNotifier {
       navBarStyleKey,
       themeModeKey,
       usageAnalyticsKey,
+      usageAnalyticsConsentKey,
       openingSoundKey,
       userContextHiddenKey,
       checkInReminderKey,
