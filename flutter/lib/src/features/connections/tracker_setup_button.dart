@@ -50,7 +50,7 @@ class UniversalHealthPicker extends StatelessWidget {
   /// The build-time staging restriction cannot be overridden by this value.
   final bool stagingHealthDisabled;
   final bool stagingPreAccount;
-  final Future<void> Function()? stagingPermissionTest;
+  final Future<void> Function(HealthPickerSource)? stagingPermissionTest;
 
   @override
   Widget build(BuildContext context) {
@@ -135,7 +135,7 @@ class TrackerSetupButton extends StatelessWidget {
   final bool isIOS;
   final bool canRequest;
   final Future<void> Function() onContinue;
-  final Future<void> Function()? stagingPermissionTest;
+  final Future<void> Function(HealthPickerSource)? stagingPermissionTest;
 
   @override
   Widget build(BuildContext context) => TextButton.icon(
@@ -330,7 +330,7 @@ Future<void> _openGuide(
   HealthPickerVerifier? verifySource,
   bool stagingHealthDisabled = false,
   bool stagingPreAccount = false,
-  Future<void> Function()? stagingPermissionTest,
+  Future<void> Function(HealthPickerSource)? stagingPermissionTest,
 }) async {
   final hub = isIOS ? 'Apple Health' : 'Health Connect';
   final disabledInStaging = TabsEnvironment.isStaging || stagingHealthDisabled;
@@ -388,7 +388,7 @@ Future<void> _openGuide(
   );
   if (proceed != true || !context.mounted) return;
   if (canTestStagingPermission) {
-    await stagingPermissionTest();
+    await stagingPermissionTest(source);
   } else if (supported && canRequest) {
     await onContinue();
   }
