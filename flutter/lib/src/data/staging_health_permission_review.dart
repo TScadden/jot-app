@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 
 import 'session_store.dart';
@@ -74,10 +76,47 @@ final class StagingHealthPermissionReview {
         }
         final token = await session.readToken();
         final userId = await session.readUserId();
-        if (token == null || token.isEmpty || userId == null) return null;
+        if (token == null || userId == null ||
+            !credentialMatches(
+              token: token,
+              userId: userId,
+              issuer: TabsEnvironment.stagingBaseUrl,
+              now: DateTime.now(),
+            )) {
+          return null;
+        }
         final owner = (userId: userId, generation: generation);
         return _validOwner(owner) ? owner : null;
       });
+
+  /// JWT payload consistency only, NOT signature verification. This prevents
+  /// stale locally stored account IDs or a production token from creating a
+  /// local review. A future server-issued grant must cryptographically verify
+  /// the access token and independently authorize the staging owner.
+  @visibleForTesting
+  static bool credentialMatches({
+    required String token,
+    required String userId,
+    required String issuer,
+    required DateTime now,
+  }) {
+    try {
+      final parts = token.split('.');
+      if (issuer.isEmpty || parts.length != 3 ||
+          parts.any((part) => part.isEmpty)) {
+        return false;
+      }
+      final decoded = jsonDecode(
+        utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))),
+      );
+      if (decoded is! Map<String, dynamic>) return false;
+      final expiresAt = decoded['exp'];
+      return decoded['userId'] == userId && decoded['iss'] == issuer &&
+          expiresAt is int && expiresAt > now.millisecondsSinceEpoch ~/ 1000;
+    } catch (_) {
+      return false;
+    }
+  }
 
   bool get _eligible => _isStaging && _isForeground();
 
