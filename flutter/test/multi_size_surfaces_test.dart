@@ -31,7 +31,7 @@ import 'test_helpers.dart';
 /// - Wide-size behaviour is ASSERTED, not characterized (tablet
 ///   width adaptation, adopted Nov 27, 2026 — DECISION.md): the
 ///   TabletContentShell caps the content column at 680dp, Tools goes
-///   4-up and Badges 5-up at/above the single-sourced 600dp
+///   6-up and Badges 5-up at/above the single-sourced 600dp
 ///   effective-width breakpoint, and the nav dock is capped at the
 ///   column. The tablet-adaptation groups at the bottom of this file
 ///   (Vera P2-3 / P2-6) assert all of it directly, and assert the
@@ -140,13 +140,44 @@ Future<void> _loadRealFonts(WidgetTester tester) async {
   _realFontsLoaded = true;
 }
 
-/// The grid's cells in row-major order: each Tools cell's root is
-/// the LayoutBuilder that sizes the drag feedback, so cell sizes
-/// and positions are exact grid geometry, independent of fonts.
-Finder _gridCells() => find.descendant(
-      of: find.byType(GridView),
-      matching: find.byType(LayoutBuilder),
-    );
+/// Verify Tools' actual default grid contract rather than its widget class.
+/// The resize layout uses stable packed cells, so the same 4/6-column
+/// behavior is measured directly: every tile is present, each row uses
+/// the expected number of columns and the exact gap, and cells cannot
+/// overlap or spill beyond the grid. This is independent of text metrics.
+void _expectToolsMoreGrid(WidgetTester tester, int columns) {
+  final grid = find.byKey(const ValueKey('tools_more_grid'));
+  final bounds = tester.getRect(grid);
+  final cells = find.descendant(
+    of: grid,
+    matching: find.byWidgetPredicate((widget) {
+      final key = widget.key;
+      return key is ValueKey<String> && key.value.startsWith('tools_cell_');
+    }),
+  );
+  final count = defaultToolTiles.length - kFeaturedToolSlots;
+  expect(cells, findsNWidgets(count));
+  const gap = 10.0;
+  final cellWidth = (bounds.width - gap * (columns - 1)) / columns;
+  final first = tester.getRect(cells.first);
+  expect(first.left, closeTo(bounds.left, 1.0));
+  expect(first.top, closeTo(bounds.top, 1.0));
+  final rects = [for (var i = 0; i < count; i++) tester.getRect(cells.at(i))];
+  expect(rects.where((r) => (r.top - first.top).abs() < 1).length, columns);
+  for (var i = 0; i < rects.length; i++) {
+    final rect = rects[i];
+    expect(rect.width, closeTo(cellWidth, 1.0));
+    expect(rect.height, closeTo(first.height, 1.0));
+    expect(rect.left, closeTo(bounds.left + (i % columns) * (cellWidth + gap), 1.0));
+    expect(rect.top, closeTo(bounds.top + (i ~/ columns) * (first.height + gap), 1.0));
+    expect(rect.right, lessThanOrEqualTo(bounds.right + 1));
+    for (var j = 0; j < i; j++) {
+      expect(rect.overlaps(rects[j]), isFalse);
+    }
+  }
+  expect(rects[columns - 1].right, closeTo(bounds.right, 1.0));
+  expect(rects[columns].top, closeTo(first.bottom + gap, 1.0));
+}
 
 /// The bento's first two featured cards (tall + top-right) share
 /// a top edge: two across.
@@ -428,15 +459,7 @@ void main() {
         expect(_shellRenderWidth(tester), 680);
         _expectFeaturedTwoAcross(tester);
         await _scrollToMoreTools(tester);
-        expect(_gridCounts(tester), [6]);
-        final cells = _gridCells();
-        final tops = [
-          for (var i = 0; i < 7; i++) tester.getTopLeft(cells.at(i)).dy,
-        ];
-        for (final top in tops.sublist(1, 6)) {
-          expect(top, closeTo(tops.first, 1.0));
-        }
-        expect(tops[6], greaterThan(tops.first));
+        _expectToolsMoreGrid(tester, 6);
         expect(tester.takeException(), isNull);
       });
 
@@ -593,15 +616,7 @@ void main() {
         expect(_shellRenderWidth(tester), entry.value.width);
         _expectFeaturedTwoAcross(tester);
         await _scrollToMoreTools(tester);
-        expect(_gridCounts(tester), [4]);
-        final cells = _gridCells();
-        final tops = [
-          for (var i = 0; i < 5; i++) tester.getTopLeft(cells.at(i)).dy,
-        ];
-        for (final top in tops.sublist(1, 4)) {
-          expect(top, closeTo(tops.first, 1.0));
-        }
-        expect(tops[4], greaterThan(tops.first));
+        _expectToolsMoreGrid(tester, 4);
         expect(tester.takeException(), isNull);
       });
 
