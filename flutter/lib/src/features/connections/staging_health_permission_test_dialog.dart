@@ -193,7 +193,10 @@ class _StagingHealthPermissionTestDialogState
   Future<void> _beginPreview() async {
     final platform = widget.platform;
     if (_busy || !_canPreview || !_permissionGranted ||
-        platform is! StagingHealthPreviewPlatform) return;
+        platform is! StagingHealthPreviewPlatform) {
+      return;
+    }
+    final previewPlatform = platform as StagingHealthPreviewPlatform;
     final epoch = ++_epoch;
     setState(() {
       _busy = true;
@@ -201,7 +204,7 @@ class _StagingHealthPermissionTestDialogState
       _previewOffer = null;
       _message = null;
     });
-    final preview = await _review.beginPreview(widget.previewSource, platform);
+    final preview = await _review.beginPreview(widget.previewSource, previewPlatform);
     if (!_current(epoch)) return;
     setState(() {
       _busy = false;
@@ -215,7 +218,10 @@ class _StagingHealthPermissionTestDialogState
   Future<void> _acceptPreview() async {
     final offer = _previewOffer;
     final platform = widget.platform;
-    if (_busy || offer == null || platform is! StagingHealthPreviewPlatform) return;
+    if (_busy || offer == null || platform is! StagingHealthPreviewPlatform) {
+      return;
+    }
+    final previewPlatform = platform as StagingHealthPreviewPlatform;
     final epoch = ++_epoch;
     setState(() {
       _busy = true;
@@ -223,7 +229,7 @@ class _StagingHealthPermissionTestDialogState
       _previewResult = null;
       _message = null;
     });
-    final result = await _review.confirmPreview(offer, platform);
+    final result = await _review.confirmPreview(offer, previewPlatform);
     if (!_current(epoch)) return;
     setState(() {
       _busy = false;
