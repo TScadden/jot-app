@@ -283,6 +283,56 @@ void main() {
     );
   });
 
+  testWidgets('Spent uses a Unicode minus only for rounded overage above 100%',
+      (tester) async {
+    for (final (spent, expected) in <(double?, String)>[
+      (null, '0%'),
+      (0, '0%'),
+      (32.49, '32%'),
+      (32.5, '33%'),
+      (95, '95%'),
+      (99.49, '99%'),
+      (99.5, '100%'),
+      (100, '100%'),
+      (100.01, '100%'),
+      (100.49, '100%'),
+      (100.5, '−1%'),
+      (105, '−5%'),
+      (120, '−20%'),
+      (127, '−27%'),
+      (127.49, '−27%'),
+      (127.5, '−28%'),
+    ]) {
+      final data = BatteryBreakdownData(
+        remainingPercent: 90.0 - (spent ?? 0.0),
+        startPercent: 90,
+        spentPercent: spent,
+        pace: BatteryPace.behind,
+        zoneMinutesRest: 60,
+        zoneMinutesSteady: 10,
+        zoneMinutesHigh: 5,
+        zoneMinutesPeak: 0,
+        sentence: _sentence,
+      );
+      await tester.pumpWidget(MaterialApp(
+        home: EnergyBatteryScreen(data: data),
+      ));
+      await tester.pumpAndSettle();
+      final figure = _keyInside(_screen, EnergyBatteryScreen.spentKey);
+      expect(_inside(figure, find.text('Spent')), findsOneWidget);
+      expect(_inside(figure, find.text(expected, findRichText: true)),
+          findsOneWidget, reason: 'raw spent = $spent');
+      expect(_inside(figure, find.text('−0%', findRichText: true)),
+          findsNothing);
+      expect(tester.widget<EnergyBatteryScreen>(_screen).data.spentPercent,
+          spent, reason: 'display formatting must not mutate raw spending');
+      expect(_inside(_keyInside(_screen, EnergyBatteryScreen.startedKey),
+          find.text('90%', findRichText: true)), findsOneWidget);
+      expect(_inside(_keyInside(_screen, EnergyBatteryScreen.paceKey),
+          find.text('Behind')), findsOneWidget);
+    }
+  });
+
   testWidgets(
     'w2 breakdown shows the exact figures, zones and text inventory',
     (tester) async {
@@ -538,6 +588,52 @@ void main() {
         findsNothing,
       );
     }
+
+    testWidgets('Home Battery opens Over detail with signed overage, raw spending intact',
+        (tester) async {
+      final today = historyDateStr(DateTime.now());
+      final battery = await makeBatteryStore(today: today);
+      final history = await makeHistoryStore(
+        today: today,
+        todayRow: DailyBiometrics(date: today, sleepMinutes: 480,
+            hrvRmssdMs: 50, restingHrBpm: 62),
+        landedScore: 75, landedSleep: 100, landedHrv: 70, landedRhr: 70,
+      );
+      // Synthetic 60 min of High activity at 1 EU/min, B0 = 50 EU:
+      // the calculated spent amount remains 120%, displayed as −20%.
+      final from = DateTime.parse(today)
+          .add(const Duration(hours: 8)).millisecondsSinceEpoch;
+      await battery.writeSamples(
+        daySeed: BatteryDaySummary(
+          date: today, rhrBaselineUsed: 62, tHigh: 92, tPeak: 112,
+          b0InForce: 50, startPercent: 90, hold: BatteryHold.none,
+          scoreValue: 75, legsPresent: 3, startTimestampMs: from,
+          euSpent: 0, zoneMinutesRest: 0, zoneMinutesSteady: 0,
+          zoneMinutesHigh: 0, zoneMinutesPeak: 0, endRemainingPercent: null,
+          crashFlag: false, calibrationValidFlag: false, computedAtMs: from,
+        ),
+        samples: [
+          // Accrual counts one represented minute for the initial sample.
+          for (var m = 0; m < 60; m++)
+            HrSample(timeMs: from + m * 60000, bpm: 92),
+        ],
+        computedAtMs: from + 59 * 60000, stamp: battery.ownerStamp,
+      );
+
+      await pumpHome(tester, historyStore: history, batteryStore: battery);
+      await openBreakdownFromHome(tester);
+      final data = tester.widget<EnergyBatteryScreen>(_screen).data;
+      expect(data.remainingPercent, lessThan(0));
+      expect(data.spentPercent, closeTo(120, 0.001));
+      expect(_inside(_screen, find.text('Over', findRichText: true)),
+          findsOneWidget);
+      final figure = _keyInside(_screen, EnergyBatteryScreen.spentKey);
+      expect(_inside(figure, find.text('−20%', findRichText: true)),
+          findsOneWidget);
+      expect(_inside(figure, find.text('120%', findRichText: true)),
+          findsNothing);
+      expect(tester.takeException(), isNull);
+    });
 
     testWidgets(
       'g1-4a zero legs landed shows no percent and no Started or Spent numbers in breakdown',
