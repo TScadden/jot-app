@@ -252,10 +252,11 @@ fun environmentProblems(staging: Boolean): List<String> {
     val host = values["TABS_STAGING_APPROVED_HOST"] ?: ""
     val url = values["TABS_STAGING_API_URL"] ?: ""
     if (staging) {
-        val hostname = Regex("^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+\\.ts\\.net$")
+        val hostname = Regex("^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+        val forbiddenHosts = setOf("api.jottracker.com", "jottracker.com", "www.jottracker.com")
         if (environment != "staging" || host.length > 253 ||
-            !hostname.matches(host) || url != "https://$host") {
-            problems += "Staging requires a pinned approved tailnet HTTPS origin."
+            !hostname.matches(host) || host in forbiddenHosts || url != "https://$host") {
+            problems += "Staging requires a pinned approved non-production HTTPS origin."
         }
     } else if (environment != "production" || host.isNotEmpty() || url.isNotEmpty()) {
         problems += "Production/Lab may never carry a staging route."
