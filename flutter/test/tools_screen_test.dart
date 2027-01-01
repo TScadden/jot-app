@@ -781,12 +781,6 @@ void main() {
 
   testWidgets('height follows a held edge and settles to a saved grid only on Done',
       (tester) async {
-    final oldHandler = FlutterError.onError;
-    FlutterError.onError = (details) {
-      debugPrint(details.toString());
-      oldHandler?.call(details);
-    };
-    try {
     tester.view.physicalSize = const Size(420, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -823,10 +817,7 @@ void main() {
     await tester.tap(find.text('Done'));
     await tester.pumpAndSettle();
     expect((await store.loadSizes())['habits'], const ToolTileSpan(1, 1));
-    expect(tester.takeException(), isNull, reason: 'After Done');
-    } finally {
-      FlutterError.onError = oldHandler;
-    }
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('More tools can widen without affecting the featured cards',

@@ -2182,7 +2182,34 @@ class _FeaturedCard extends StatelessWidget {
               ),
             Padding(
               padding: EdgeInsets.all(tall ? 16 : 16),
-              child: body,
+              child: LayoutBuilder(
+                builder: (context, cell) {
+                  // The available interior can be smaller than the nominal
+                  // row during a snap. Keep the habit glance genuinely
+                  // compact instead of letting its tall item list overflow.
+                  if (cell.maxHeight < 144 &&
+                      (l?.items.isNotEmpty ?? false) &&
+                      valueText != null) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        header,
+                        const SizedBox(height: 6),
+                        Expanded(
+                          flex: 2,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: valueText,
+                          ),
+                        ),
+                        Flexible(child: caption),
+                      ],
+                    );
+                  }
+                  return body;
+                },
+              ),
             ),
         ],
       ),
