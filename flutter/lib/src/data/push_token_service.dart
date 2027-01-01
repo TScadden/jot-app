@@ -39,6 +39,7 @@ import 'tabs_backend.dart';
 /// isolate by entry-point name).
 @pragma('vm:entry-point')
 Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
+  if (TabsEnvironment.isStaging) return;
   try {
     await Firebase.initializeApp();
   } catch (_) {
