@@ -122,14 +122,14 @@ void main() {
       // moved Sleep out of Tools into the heart nav slot; 15 before
       // that since added scope #7 (Nov 20, 2026) moved Community
       // out of Tools into the Home drawer (was 16).
-      expect(defaultToolTiles.length, 16);
+      expect(defaultToolTiles.length, 15);
     });
 
     test('a saved order places the tile like any other, and adds no '
         'second copy', () {
       final ordered =
           applyTileOrder(defaultToolTiles, ['lean_test', 'habits']);
-      expect(ordered.length, 16);
+      expect(ordered.length, 15);
       expect(ordered.first.id, 'lean_test');
       expect(ordered.where((t) => t.id == 'lean_test'), hasLength(1));
     });
