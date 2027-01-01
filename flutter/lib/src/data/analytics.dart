@@ -5,44 +5,16 @@ import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:package_info_plus/package_info_plus.dart';
-import 'package:posthog_flutter/posthog_flutter.dart';
 
-/// PostHog product analytics — the ONE capture wrapper (Juno ruling
-/// Nov 27, 2026, §1.4; clean-room build Nov 28, 2026).
-///
-/// Every analytics event in the app goes through [Analytics.capture].
-/// Direct `Posthog().capture(...)` calls anywhere else in `lib/` are
-/// a review violation (see flutter/ANALYTICS_EVENTS.md, maintained
-/// like CRASH_REPORTING_CALLSITES.md; the source-scan test in
-/// test/analytics_test.dart enforces it — the pre-existing Sentry
-/// `Sentry.captureException` in crash_reporting.dart is a different
-/// SDK and is NOT a violation).
-///
-/// Posture, by construction:
-/// - RELEASE HOLD: no customer SDK initialization, regardless of build
-///   flags or saved consent, until a separately reviewed activation changes
-///   the source latch. Staging is independently forbidden. The synthetic
-///   native harness uses an isolated fake-token loopback receiver, never
-///   this app's production runtime.
-/// - A future approved relay needs a canonical ingestion origin and protected
-///   project token, plus current-version explicit client consent. No provider
-///   SDK setup/capture is present in the shipping wrapper. Android auto-init
-///   remains disabled. The pure SDK config is retained only for the probe.
-/// - Autocapture OFF (including lifecycle autocapture and the
-///   rage-click autocapture whose SDK default is ON), session
-///   replay OFF, surveys OFF, push-notification capture OFF, feature
-///   flags unused, exception autocapture OFF (Sentry stays the error
-///   pipeline; `captureException` is never called here).
-/// - Person profiles: `PostHogPersonProfiles.never` (verified in the
-///   pinned posthog_flutter 5.58.4 source, posthog_config.dart:47) —
-///   no `identify()`, no person properties, ever.
-/// - Zero health content: events, keys, and values are validated
-///   against the fixed allowlist in ANALYTICS_EVENTS.md (wrapper-side
-///   schema validation), and a [scrubEvent] beforeSend second pass
-///   re-validates anything the SDK itself originates.
-/// - Opt-out closes this wrapper's gate and any injected transport gate.
-///   Events still sitting in the wrapper's pending queue when the
-///   gate closes are dropped, never sent — "off" means off.
+/// First-party aggregate analytics — the only capture wrapper.
+/// No third-party SDK, native plugin, provider credentials or provider
+/// connection in shipping code. Both independently configured environments
+/// are source-held off. Explicit versioned local consent and an authorized
+/// first-party transport are required; the transport sends only event name
+/// and optional allowlisted screen/step dimensions. No identifying or health
+/// properties, session replay, records, diagnostics or raw durations.
+/// A second pure validation pass rejects unexpected properties; the
+/// transport then minimizes the envelope. No events are persisted/replayed.
 
 /// The 15 allowlisted events (ANALYTICS_EVENTS.md §1.2). Fixed enum;
 /// no dynamic interpolation of any user-derived string into a name.
@@ -178,7 +150,7 @@ enum AnalyticsSettingKey {
 typedef AnalyticsSink = FutureOr<void> Function(
     String event, Map<String, Object> properties);
 
-/// Synthetic transport gate test seam. No native SDK is wired to it.
+/// First-party transport lifecycle gate (legacy parameter name sdkGate).
 typedef AnalyticsSdkGate = FutureOr<void> Function(bool enabled);
 
 /// Test seam: the app-version source for the `app_version` /
@@ -191,19 +163,8 @@ typedef AnalyticsVersionProvider = FutureOr<
 class Analytics {
   Analytics._();
 
-  /// Deliberately impossible to activate by a runtime or CI flag alone.
-  /// A separate review of the native envelope, consent, proxy/IP handling,
-  /// provider controls and disclosures must change this source latch.
-  static const bool activationReviewed = false; // Legacy native SDK remains held forever.
+  /// Exact, independent first-party release holds.
   static const bool buildEnabled = FirstPartyAnalyticsConfig.enabled;
-
-  /// The approved provider endpoint for a separately reviewed relay. Neither
-  /// a project token nor a destination is accepted by this app runtime.
-  static const String approvedIngestionHost = 'https://us.i.posthog.com';
-
-  @visibleForTesting
-  static bool isApprovedIngestionOrigin(String host) =>
-      host == approvedIngestionHost;
 
   // ── Allowlist schema (mirrors ANALYTICS_EVENTS.md §1.2) ────────
 
@@ -417,8 +378,8 @@ class Analytics {
     _sdkGate = sdkGate;
     _versionProvider = versionProvider ?? (sink == null ? _readPackageVersion : null);
     _consentVerifier = consentVerifier;
-    // No provider SDK transport is wired into the shipping app. Only a
-    // synthetic/injected receiver can observe the sanitized envelope.
+    // A separately approved first-party receiver or synthetic test sink
+    // is required. Runtime flags alone do not construct a receiver.
     _transportAllowed = sink != null;
     _bootstrapped = true;
     _gateOpen = false;
@@ -436,62 +397,6 @@ class Analytics {
     } catch (_) {
       return false;
     }
-  }
-
-  /// The SDK config construction, extracted as a
-  /// @visibleForTesting seam so the test suite can pin EVERY
-  /// OFF switch in one place — a future SDK default flip (or a
-  /// dropped line in this cascade) turns the config test red
-  /// instead of silently re-enabling an autocapture class.
-  /// Used only by synthetic native probe and config tests.
-  static PostHogConfig buildPostHogConfig(String projectToken) {
-    final config = PostHogConfig(
-      projectToken,
-      beforeSend: [scrubEvent],
-    )
-      ..host = approvedIngestionHost
-      // Synthetic probe starts opted out; runtime never initializes this SDK.
-      ..optOut = true
-      // Juno condition 3: no person profiles from anonymous-only
-      // events. `never` verified in the pinned 5.58.4 source.
-      ..personProfiles = PostHogPersonProfiles.never
-      // Juno condition 1: autocapture OFF, including the Flutter
-      // SDK's default-on lifecycle autocapture. app_opened /
-      // app_backgrounded are captured explicitly via the wrapper.
-      ..captureApplicationLifecycleEvents = false
-      // Juno condition 4: session replay OFF at SDK config.
-      ..sessionReplay = false
-      // Juno condition 7: surveys OFF (SDK default is on),
-      // feature flags unused, push-notification capture OFF
-      // (both default ON in 5.58.4 and would send device tokens).
-      ..surveys = false
-      ..sendFeatureFlagEvent = false
-      ..preloadFeatureFlags = false
-      ..capturePushNotificationSubscriptions = false
-      ..capturePushNotificationOpened = false
-      ..debug = false;
-    // Vera Finding 1 (Nov 28, 2026): rage-click autocapture OFF.
-    // In pinned 5.58.4, PostHogRageClickConfig.enabled defaults
-    // TRUE (posthog_config.dart:737) and toMap() forwards it to
-    // native (:485); the resulting `$rageclick` events are
-    // SDK-originated, non-enum, and native-initiated on iOS, so
-    // the Dart beforeSend scrub cannot intercept them. Same
-    // style as the other OFF switches: set explicitly so a
-    // default flip cannot enable it silently.
-    config.rageClickConfig.enabled = false;
-    // Juno condition 5: exception autocapture OFF — every
-    // sub-flag stays false (they default false in 5.58.4; set
-    // explicitly so a future SDK default flip cannot enable
-    // them silently). Sentry remains the error pipeline.
-    config.errorTrackingConfig.captureFlutterErrors = false;
-    config.errorTrackingConfig.capturePlatformDispatcherErrors = false;
-    config.errorTrackingConfig.captureNativeExceptions = false;
-    config.errorTrackingConfig.captureNativeCrashes = false;
-    config.errorTrackingConfig.captureIsolateErrors = false;
-    config.errorTrackingConfig.captureSilentFlutterErrors = false;
-    // No log records, irrespective of the caller or provider setting.
-    config.logsConfig.beforeSend = [(record) => null];
-    return config;
   }
 
   /// Close the gate synchronously, discard memory-queued events, then
@@ -616,9 +521,8 @@ class Analytics {
         unawaited(setEnabled(false));
         break;
       }
-      final event = scrubEvent(PostHogEvent(event: name, properties: props));
-      if (event == null) continue;
-      final clean = event.properties ?? const <String, Object>{};
+      final clean = scrubEvent(name, props);
+      if (clean == null) continue;
       try {
         final sink = _sink;
         if (sink != null) await sink(name, clean);
@@ -674,24 +578,10 @@ class Analytics {
     return out;
   }
 
-  /// beforeSend second-pass scrub (ANALYTICS_EVENTS.md §1.4
-  /// layer 3; the SDK's BeforeSendCallback shape in pinned
-  /// posthog_flutter 5.58.4: a function taking a PostHogEvent and
-  /// returning a FutureOr of it, or null to drop). Drops any
-  /// event whose name is not in the enum — including
-  /// SDK-originated events that bypass the
-  /// wrapper — strips every non-allowlisted property, drops `$ip`,
-  /// sets `$geoip_disable`, and removes all person properties
-  /// ($set / $set_once can never ride an event).
-  static PostHogEvent? scrubEvent(PostHogEvent event) {
-    final clean = validateProperties(
-        event.event, event.properties ?? const <String, Object>{});
-    if (clean == null) return null;
-    event.properties = {...clean, '\$geoip_disable': true};
-    event.userProperties = null;
-    event.userPropertiesSetOnce = null;
-    return event;
-  }
+  /// Pure second-pass validation before the first-party transport.
+  /// No provider annotations, person properties or native SDK objects.
+  static Map<String,Object>? scrubEvent(String eventName, Map<String,Object> properties) =>
+      validateProperties(eventName, properties);
 
   /// The `duration_bucket` enum value for a sync run's elapsed
   /// time — buckets only, never a raw duration.

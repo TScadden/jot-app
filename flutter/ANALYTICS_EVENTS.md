@@ -1,18 +1,10 @@
-# Analytics Events — PostHog Allowlist
+# First-party Analytics Events — allowlist
 
-The text below is the complete allowlist. The original Juno 15-event review
-is retained; the current activation-readiness change narrows device metadata
-and corrects foreground lifecycle observation without adding event properties. At build time it is filed verbatim at
-`flutter/ANALYTICS_EVENTS.md` and maintained exactly like
-`CRASH_REPORTING_CALLSITES.md`: adding an event or a property key
-means adding a row in the same change, with Juno's review. Direct
-`Posthog().capture(...)` calls anywhere in `lib/` outside the
-wrapper are a review violation (Vera checks the diff, the C7
-discipline).
+The historical 15-event allowlist is the internal validation ceiling. The actual first-party aggregate transport is narrower: sends only event names and the optional screen or onboarding step enum. All other properties, including global release/theme/plan metadata, are discarded before the HTTP request. No third-party SDK, direct capture, person profile, provider forwarding or runtime initialization.
 
 ## 1.1 The boundary (Juno §1.1)
 
-No event, property key, or property value sent to PostHog may
+No event, property key, or property value sent to the first-party aggregate service may
 contain, encode, or be derived from: symptom names or symptom
 presence; medication names, doses, or schedules; log/note/document
 text or titles; Daily Score or any other score; health values of
@@ -48,8 +40,7 @@ does not ship.
 `onboarding`, `tools`. A screen whose name would itself disclose
 health content does not get a `screen_viewed` event.
 
-**Global property keys** (the only keys any event may carry, in
-addition to its row above): `app_version`, `build_number`, `os`
+**Global property keys (internal validation only; not transmitted by aggregate transport)**: `app_version`, `build_number`, `os`
 (`android` / `ios`), `language`
 (language code only), `theme` (`light` / `dark` / `system`),
 `premium` (boolean).
@@ -67,8 +58,7 @@ available time-spent summaries; do not infer time from missing lifecycle events.
 strings), `device_model`, native device IDs, native session IDs, and all
 other device metadata are not permitted. The anonymous installation token
 required by an eventual verified transport is not a user/account ID, and
-must never support person profiles or identify/alias calls. Dashboard metrics
-must be described as consenting installation observations, not individual people.
+must never support person profiles or identify/alias calls. Dashboard metrics are event counts, not unique people, unique installations, retention or individual funnels.
 
 ### Populated enums (Bram, Nov 28, 2026 — Juno's binding advisory)
 
@@ -142,13 +132,9 @@ the scrubber and fails review if proposed: `symptom`, `med`,
 `spo2`, `bp`, `calendar`, `document`, `token`, `id` (any key
 ending in `_id` — there are no permitted ID keys).
 
-## 1.4 Enforcement (all four layers required — summary; spec in §4)
+## 1.4 Enforcement
 
-1. Autocapture OFF in config, including the Flutter SDK's
-   default-on lifecycle autocapture; `PosthogObserver` not
-   installed.
-2. Wrapper-side schema validation in `Analytics.capture`.
-3. `beforeSend` second-pass allowlist scrub (strips non-allowlisted
-   properties, drops `$ip`, sets `$geoip_disable`, drops any event
-   whose name is not in the enum).
-4. The hard activation hold and synthetic native-envelope canary before any customer enablement. See `ANALYTICS_ACTIVATION_GATE.md`.
+1. No provider SDK in shipping dependency graph, native plugin registration or manifest.
+2. Wrapper-side schema validation in Analytics.capture.
+3. Pure second-pass scrub validates names and values, drops all provider-specific, user-derived or unknown properties without adding provider metadata. First-party transport minimizes actual request to event name and optional screen/step only.
+4. Independent hard environment holds, versioned optional consent, explicit one-use private staging enrollment, no account identifiers or retrospective reconstruction, no real collection until approved ingress, retention, disclosure and device wire checks. See ANALYTICS_ACTIVATION_GATE.md and ANALYTICS_FIRST_PARTY_CANARY.md.
