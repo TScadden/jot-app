@@ -1,0 +1,20 @@
+name: Verify staging pending lifecycle only
+on:
+  push:
+    branches: [rusty/verify-staging-pending-resume]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+        working-directory: flutter
+      - run: flutter test test/tabs_environment_test.dart --dart-define=TABS_ENVIRONMENT=staging --dart-define=TABS_STAGING_APPROVED_HOST=tabs-staging.example.test --dart-define=TABS_STAGING_API_URL=https://tabs-staging.example.test --reporter expanded
+        working-directory: flutter
