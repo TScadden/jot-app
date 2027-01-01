@@ -27,6 +27,7 @@ void main() {
                     id: 'synthetic-chest',
                     tier: ChestTier.daily,
                     kind: ChestKind.daily,
+                    createdAt: DateTime.utc(2026, 12, 31),
                   ),
                   opener: opener,
                   onBalance: (_) {},
@@ -50,6 +51,8 @@ void main() {
     tapOutcomes: [false, false, false],
     finalTier: ChestTier.daily,
     finalKind: ChestKind.daily,
+    rarity: ChestRarity.common,
+    revealSteps: [ChestRarity.common, ChestRarity.common, ChestRarity.common],
     gemsGranted: 10,
     newBalance: 30,
   );
@@ -109,13 +112,15 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 700));
     }
-    await tester.pump();
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 400));
+    }
     expect(find.text('Tap to open'), findsOneWidget);
     await tester.tap(find.byKey(const Key('chestOpenStage')));
     await tester.pump();
     await assertBackBlocked(tester);
 
-    for (var i = 0; i < 8; i++) {
+    for (var i = 0; i < 12; i++) {
       await tester.pump(const Duration(milliseconds: 500));
     }
     expect(find.byKey(const Key('chestContinue')), findsOneWidget);
