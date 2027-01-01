@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/staging_health_permission_review.dart';
@@ -34,6 +35,31 @@ void main() {
           return owner;
         },
       );
+
+  test('local credential consistency rejects stale owner and wrong issuer',
+      () {
+    const issuer = 'https://tabs-staging.example.test';
+    final now = DateTime.utc(2027, 1, 1);
+    final future = now.millisecondsSinceEpoch ~/ 1000 + 60;
+    String token(String id, String origin, int expiry) =>
+        'header.${base64Url.encode(utf8.encode(jsonEncode({
+          'userId': id, 'iss': origin, 'exp': expiry,
+        })))}.signature';
+    bool matches(String value) => StagingHealthPermissionReview.credentialMatches(
+      token: value,
+      userId: ownerA.userId,
+      issuer: issuer,
+      now: now,
+    );
+
+    expect(matches(token(ownerA.userId, issuer, future)), isTrue);
+    expect(matches(token(ownerB.userId, issuer, future)), isFalse);
+    expect(matches(token(ownerA.userId, 'https://api.jottracker.com', future)),
+        isFalse);
+    expect(matches(token(ownerA.userId, issuer, future - 60)), isFalse);
+    expect(matches('not-a-token'), isFalse);
+    expect(matches('header.%%%.signature'), isFalse);
+  });
 
   test('production cannot begin a staging review or capture credentials',
       () async {
