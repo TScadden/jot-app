@@ -9,22 +9,24 @@ import 'package:tabs_lab/src/features/auth/bandit_welcome_screen.dart';
 
 import 'test_helpers.dart';
 
-const fixtureHost = 'tabs-staging.fixture.ts.net';
+const fixtureHost = 'tabs-staging.example.test';
 const fixtureUrl = 'https://$fixtureHost';
 
 void main() {
-  test('approved canonical tailnet origin only', () {
+  test('approved canonical dedicated HTTPS origin only', () {
     expect(TabsEnvironment.validStagingOrigin(fixtureHost, fixtureUrl), isTrue);
     for (final url in [
       '', 'http://$fixtureHost', '$fixtureUrl/', '$fixtureUrl:444',
       '$fixtureUrl/path', '$fixtureUrl?q=x', '$fixtureUrl#x',
       'https://me@$fixtureHost', TabsEnvironment.productionBaseUrl,
-      'https://unapproved.fixture.ts.net',
+      'https://unapproved.example.test',
     ]) {
       expect(TabsEnvironment.validStagingOrigin(fixtureHost, url), isFalse);
     }
-    expect(TabsEnvironment.validStagingOrigin(
-        'api.jottracker.com', TabsEnvironment.productionBaseUrl), isFalse);
+    for (final forbidden in ['api.jottracker.com', 'jottracker.com',
+      'www.jottracker.com', '127.0.0.1', 'localhost', 'staging.example.test.']) {
+      expect(TabsEnvironment.validStagingOrigin(forbidden, 'https://$forbidden'), isFalse);
+    }
   });
 
   test('stage HTTP fence refuses prod, alternate host, credentials and redirects', () async {
@@ -36,7 +38,7 @@ void main() {
       return http.Response('', 302, headers: {'location': TabsEnvironment.productionBaseUrl});
     }), Uri.parse(fixtureUrl));
     for (final url in [
-      TabsEnvironment.productionBaseUrl, 'https://other.fixture.ts.net',
+      TabsEnvironment.productionBaseUrl, 'https://other.example.test',
       'http://$fixtureHost', '$fixtureUrl:444', 'https://user@$fixtureHost',
     ]) {
       await expectLater(client.get(Uri.parse(url)), throwsStateError);
