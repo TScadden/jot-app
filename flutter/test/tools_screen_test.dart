@@ -811,6 +811,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 60));
     expect(tester.takeException(), isNull, reason: 'Snap animation');
     await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull, reason: 'Settled compact tile');
     expect(tester.getRect(habits).height, lessThan(preview.height));
     expect(await store.loadSizes(), isEmpty);
     await tester.tap(find.text('Done'));
