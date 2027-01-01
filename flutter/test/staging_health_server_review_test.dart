@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/material.dart';
+import 'package:tabs_lab/src/features/connections/staging_health_permission_test_dialog.dart';
 import 'package:http/http.dart' as http;
 import 'package:tabs_lab/src/data/staging_health_server_review.dart';
 import 'package:tabs_lab/src/data/staging_health_prompt_platform.dart';
@@ -576,6 +578,51 @@ void main() {
     review.cancelLocal();
     completion.complete(StagingHealthPromptResult.granted);
     expect(await pending, StagingHealthPromptResult.cancelled);
+  });
+
+  testWidgets('permission dialog shows both disclosures and only explicit second confirmation requests OS',
+      (tester) async {
+    final review = client(promptCandidate: true);
+    final platform = _FakePrompt();
+    var generation = 0;
+    var granted = false;
+    transport.respond = (r) {
+      if (r.url.path.endsWith('/grant')) {
+        generation = 1;
+        granted = true;
+      }
+      if (r.url.path.endsWith('/permission-offer')) {
+        return _reply(_promptOffer(1));
+      }
+      if (r.url.path.endsWith('/permission-lease')) {
+        return _reply(_lease(1));
+      }
+      if (r.url.path.endsWith('/revoke')) {
+        generation = 2;
+        granted = false;
+      }
+      return _reply(_metadata(generation, granted));
+    };
+    await tester.pumpWidget(MaterialApp(
+      home: StagingHealthPermissionTestDialog(review: review, platform: platform),
+    ));
+    expect(transport.requests, isEmpty);
+    await tester.tap(find.text('Start permission test'));
+    await tester.pumpAndSettle();
+    expect(find.text(StagingHealthServerReviewCopy.text), findsOneWidget);
+    expect(platform.requests, 0);
+    await tester.tap(find.text('Review and continue'));
+    await tester.pumpAndSettle();
+    expect(find.text(StagingHealthPromptCopy.text), findsOneWidget);
+    expect(platform.requests, 0);
+    await tester.tap(find.text('Open Steps permission dialog'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Steps permission granted. No health records were read or synced.'), findsOneWidget);
+    expect(platform.requests, 1);
+    await tester.tap(find.text('Revoke review'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Staging review revoked'), findsOneWidget);
+    expect(transport.requests.last.url.path, '/api/staging-health/revoke');
   });
 
   test('disposed client cannot capture credentials or send requests', () async {
