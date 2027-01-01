@@ -134,7 +134,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(banditVoiceBudgetMessage), findsOneWidget);
     expect(find.text('Agree & start call'), findsNothing);
-    final button = tester.widget<IconButton>(find.byTooltip('Microphone unavailable'));
+    final button = tester.widget<IconButton>(find.byWidgetPredicate(
+        (widget) => widget is IconButton && widget.tooltip == 'Microphone unavailable'));
     expect(button.onPressed, isNull);
     expect(find.byIcon(Icons.mic), findsOneWidget);
     expect(button.style!.foregroundColor!.resolve({WidgetState.disabled}),
