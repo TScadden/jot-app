@@ -196,10 +196,11 @@ class BanditWelcomeScreen extends StatelessWidget {
                                     ),
                                     const SizedBox(height: 10),
                                   ],
-                                  if (!TabsEnvironment.isStaging)
+                                  // Keep the production layout, but never open Google in staging.
                                   FilledButton(
                                     key: const ValueKey('welcome_google'),
-                                    onPressed: busy ? null : onGoogle,
+                                    onPressed: (busy || TabsEnvironment.isStaging)
+                                        ? null : onGoogle,
                                     style: FilledButton.styleFrom(
                                       minimumSize: const Size(0, 56),
                                       padding: const EdgeInsets.symmetric(
@@ -208,8 +209,11 @@ class BanditWelcomeScreen extends StatelessWidget {
                                       backgroundColor: Colors.white,
                                       foregroundColor: _ink,
                                       disabledBackgroundColor:
-                                          const Color(0xFFD7D1E2),
-                                      disabledForegroundColor: _ink,
+                                          TabsEnvironment.isStaging
+                                              ? const Color(0x55FFFFFF)
+                                              : const Color(0xFFD7D1E2),
+                                      disabledForegroundColor:
+                                          TabsEnvironment.isStaging ? _white : _ink,
                                       shape: const StadiumBorder(),
                                       textStyle: const TextStyle(
                                         fontFamily: 'Roboto',
@@ -217,7 +221,7 @@ class BanditWelcomeScreen extends StatelessWidget {
                                         fontWeight: FontWeight.w600,
                                       ),
                                     ),
-                                    child: busy
+                                    child: busy && !TabsEnvironment.isStaging
                                         ? const SizedBox.square(
                                             dimension: 22,
                                             child: CircularProgressIndicator(
@@ -229,13 +233,17 @@ class BanditWelcomeScreen extends StatelessWidget {
                                         : Row(
                                             mainAxisSize: MainAxisSize.min,
                                             children: [
-                                              Image.asset(
-                                                'assets/images/ic_google_logo.png',
-                                                width: 22,
-                                                height: 22,
-                                                cacheWidth: kGoogleLogoDecodeExtent,
-                                                cacheHeight: kGoogleLogoDecodeExtent,
-                                                excludeFromSemantics: true,
+                                              Opacity(
+                                                opacity: TabsEnvironment.isStaging
+                                                    ? .45 : 1,
+                                                child: Image.asset(
+                                                  'assets/images/ic_google_logo.png',
+                                                  width: 22,
+                                                  height: 22,
+                                                  cacheWidth: kGoogleLogoDecodeExtent,
+                                                  cacheHeight: kGoogleLogoDecodeExtent,
+                                                  excludeFromSemantics: true,
+                                                ),
                                               ),
                                               const SizedBox(width: 12),
                                               const Flexible(
