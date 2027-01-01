@@ -220,6 +220,31 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
     _applyingPrefill = false;
   }
 
+  /// The earlier pre-account UI stored quick-pick starters straight in
+  /// the text field. Move exact standalone generated lines into selected
+  /// goal context on restore; retain edited or other free-text lines.
+  /// Never reinterpret a saved account profile or a current split draft.
+  void _restoreLegacyPreAccountContext(String local) {
+    final lines = local.split('\n');
+    // A composed current-format context with a missing/stale split record
+    // is ambiguous. Preserve it rather than guessing at its boundary.
+    if (lines.contains('Selected goals:')) {
+      _setPrefillText(local);
+      return;
+    }
+    final recognized = _quickPicks.map((pick) => pick.starter).toSet();
+    final remaining = <String>[];
+    for (final line in lines) {
+      if (recognized.contains(line) && _selectedPickStarters.add(line)) {
+        continue;
+      }
+      remaining.add(line);
+    }
+    final text = remaining.join('\n');
+    _setPrefillText(text.trim().isEmpty ? '' : text);
+    setState(() {});
+  }
+
   /// Native pre-fill: stored context first, then the server's —
   /// each only lands while the field is still blank.
   Future<void> _prefill() async {
@@ -236,8 +261,12 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
           _setPrefillText(draft.text);
           setState(() {});
         } else if (local.isNotEmpty) {
-          // Legacy context has no provenance; preserve it verbatim.
-          _setPrefillText(local);
+          if (widget.deferServerSync && !widget.flexibleTrackingProfile) {
+            _restoreLegacyPreAccountContext(local);
+          } else {
+            // Account-backed legacy context has no provenance. Preserve it.
+            _setPrefillText(local);
+          }
         }
       }
     } catch (_) {}

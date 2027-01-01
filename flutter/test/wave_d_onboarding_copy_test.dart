@@ -236,6 +236,93 @@ void main() {
       expect(await store.getProfileContextDraft(), isNull);
     });
 
+    testWidgets('legacy pre-account starter-only draft restores selected goals '
+        'with an empty story box', (tester) async {
+      const goals = [
+        'I want to track my symptoms day to day.',
+        'I want to notice patterns over time.',
+        'I want to be ready for doctor visits.',
+        'I want to keep track of the treatments I try.',
+      ];
+      final old = goals.join('\n');
+      final store = _fakeStore({OnboardingStore.userContextKey: old});
+      final backend = _FakeBackend();
+      var advanced = false;
+      await _pumpProfile(tester, onNext: () => advanced = true, store: store,
+          backend: backend, deferServerSync: true);
+      expect(_boxText(tester), '');
+      expect(find.text('0 / 100 words'), findsOneWidget);
+      for (var i = 0; i < 5; i++) {
+        final selected = tester.widget<Semantics>(find.descendant(
+          of: find.byKey(ValueKey('profile_quick_pick_$i')),
+          matching: find.byType(Semantics),
+        ).first).properties.selected;
+        expect(selected, i < 4);
+      }
+      // Restore is non-destructive until the user actually advances.
+      expect(await store.getUserContext(), old);
+      final next = find.widgetWithText(FilledButton, 'Next Step');
+      await tester.ensureVisible(next);
+      await tester.pump();
+      await tester.tap(next);
+      await tester.pumpAndSettle();
+      expect(advanced, isTrue);
+      expect(backend.profilePosts, 0);
+      expect((await store.getProfileContextDraft())?.text, '');
+      expect((await store.getProfileContextDraft())?.goals, goals);
+    });
+
+    testWidgets('mixed legacy draft preserves handwritten and edited lines',
+        (tester) async {
+      const edited = 'I want to notice patterns over time because I track fictional symptoms.';
+      const own = 'My own fictional notes stay here.';
+      const starter = 'I want to track my symptoms day to day.';
+      final store = _fakeStore({
+        OnboardingStore.userContextKey: '$starter\n$edited\n$own',
+      });
+      await _pumpProfile(tester, onNext: () {}, store: store,
+          deferServerSync: true);
+      expect(_boxText(tester), '$edited\n$own');
+      final active = tester.widget<Semantics>(find.descendant(
+        of: find.byKey(const ValueKey('profile_quick_pick_0')),
+        matching: find.byType(Semantics),
+      ).first).properties.selected;
+      expect(active, isTrue);
+      final inactive = tester.widget<Semantics>(find.descendant(
+        of: find.byKey(const ValueKey('profile_quick_pick_1')),
+        matching: find.byType(Semantics),
+      ).first).properties.selected;
+      expect(inactive, isFalse);
+    });
+
+    testWidgets('current split draft and account-backed legacy story '
+        'retain personally typed exact starter words', (tester) async {
+      const own = 'I want to keep everything in one place.';
+      final store = _fakeStore({});
+      await store.setProfileContext(own, const []);
+      await _pumpProfile(tester, onNext: () {}, store: store,
+          deferServerSync: true);
+      expect(_boxText(tester), own);
+      expect(tester.widget<Semantics>(find.descendant(
+        of: find.byKey(const ValueKey('profile_quick_pick_4')),
+        matching: find.byType(Semantics),
+      ).first).properties.selected, isFalse);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+      await store.setUserContext(own);
+      await _pumpProfile(tester, onNext: () {}, store: store);
+      expect(_boxText(tester), own);
+    });
+
+    testWidgets('ambiguous composed local context is not rewritten',
+        (tester) async {
+      const own = 'My own saved story.\n\nSelected goals:\nI want to track my symptoms day to day.';
+      final store = _fakeStore({OnboardingStore.userContextKey: own});
+      await _pumpProfile(tester, onNext: () {}, store: store,
+          deferServerSync: true);
+      expect(_boxText(tester), own);
+    });
+
     testWidgets('zero taps is complete: typed text alone enables '
         'Next and advances', (tester) async {
       var advanced = false;
