@@ -323,10 +323,17 @@ void main() {
     // Direct app-level product work during the pending session must
     // fail locally, even if an independent observer attempts a pull.
     expect(await backend.fetchSyncPull(), isNull);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    for (final state in [AppLifecycleState.inactive,
+      AppLifecycleState.hidden, AppLifecycleState.paused]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
     await tester.pump(const Duration(seconds: 4));
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    for (final state in [AppLifecycleState.hidden,
+      AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
     await tester.pump(const Duration(seconds: 1));
+    expect(tester.takeException(), isNull);
     stillPending();
 
     // Destroy all widget state, then restore from the same durable-session
@@ -348,9 +355,15 @@ void main() {
 
     verifyStatus = 200;
     await tester.enterText(find.byKey(const ValueKey('verify_digit_0')), '001234');
-    await until(find.text('What are you tracking?'));
-    expect(session.emailVerified, isTrue);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(calls.where((p) => p == '/api/auth/verify-email'), hasLength(2));
     expect(serverVerified, isTrue);
+    expect(session.emailVerified, isTrue);
+    await until(find.byType(OnboardingFlow));
+    expect(tester.widget<OnboardingFlow>(find.byType(OnboardingFlow)).initialStep,
+        OnboardingStep.trackingGoals);
+    expect(find.text('What are you tracking?'), findsOneWidget);
     expect(find.byType(MainShell), findsNothing);
     expect(await backend.fetchSyncPull(), isNotNull);
     expect(calls.where((p) => p == '/api/auth/verify-email'), hasLength(2));
