@@ -2068,7 +2068,7 @@ class _SettingsScreenState extends State<SettingsScreen>
         // below is likewise unchanged).
         _menuRow(Icons.notifications, 'Notifications', _Page.notifications),
         Divider(color: NotelColors.divider, height: 1),
-        _menuRow(Icons.security, 'Privacy', _Page.privacy,
+        _menuRow(Icons.security, 'Privacy settings', _Page.privacy,
             key: const ValueKey('menu_usage_analytics_privacy')),
         Divider(color: NotelColors.divider, height: 1),
         _menuRow(Icons.sync, 'Sync Settings', _Page.syncSettings),

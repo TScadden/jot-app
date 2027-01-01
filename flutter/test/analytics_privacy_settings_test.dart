@@ -38,7 +38,7 @@ void main() {
       )),
     ));
     await tester.pumpAndSettle();
-    expect(find.text('Privacy'), findsOneWidget);
+    expect(find.text('Privacy settings'), findsOneWidget);
     expect(sent, isEmpty);
     await tester.tap(find.byKey(const ValueKey('menu_usage_analytics_privacy')));
     await tester.pumpAndSettle();
