@@ -101,6 +101,8 @@ jobs:
           PY
       - name: Test coverage verifier
         run: python3 -m unittest discover -s .github/scripts -p test_shard_coverage.py
+      - name: Test exact-main release provenance verifier
+        run: python3 -m unittest discover -s .github/scripts -p test_verified_main.py
 
   test:
     name: Flutter test shard ${{ matrix.shard }}

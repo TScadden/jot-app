@@ -10,7 +10,24 @@ concurrency:
   group: tabs-staging-archive
   cancel-in-progress: false
 jobs:
+  verified-main:
+    name: Require exact-main Flutter verification
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify gate logic
+        run: python3 -m unittest discover -s .github/scripts -p test_verified_main.py
+      - name: Require successful verified-main run
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/verified_main.py
+
   staging:
+    needs: verified-main
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: tabs-staging
@@ -42,6 +59,14 @@ jobs:
         with:
           flutter-version: '3.47.7'
           channel: stable
+          cache: true
+      - name: Cache Gradle dependencies only (no signing files or build outputs)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+          key: tabs-android-deps-${{ runner.os }}-${{ hashFiles('flutter/pubspec.lock', 'flutter/android/**/*.gradle*', 'flutter/android/gradle/wrapper/gradle-wrapper.properties') }}
       - name: Restore separate staging upload key (runner-local only)
         env:
           STAGING_KEYSTORE: ${{ secrets.TABS_STAGING_UPLOAD_KEYSTORE_BASE64 }}
@@ -60,10 +85,6 @@ jobs:
           } >> flutter/android/gradle.properties
       - working-directory: flutter
         run: flutter pub get --enforce-lockfile
-      - working-directory: flutter
-        run: flutter analyze
-      - working-directory: flutter
-        run: flutter test --reporter expanded
       - name: Build staging only
         working-directory: flutter
         run: |
