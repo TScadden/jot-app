@@ -10,7 +10,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: c84bcab1dac6be1d68b32264ec0cc9ce3b6417a3
+          ref: 9e22a2eb476c107371171393eea7fab869f9de22
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.47.7'
