@@ -24,6 +24,7 @@ class FirstPartyAnalyticsTransport {
   static final _token = RegExp(r'^[A-Za-z0-9_-]{43}$');
   String? _capture;
   String? _revoke;
+  String? _scope; // local consent generation only; never sent over HTTP.
   bool _open = false;
   bool _sending = false;
   int _epoch = 0;
@@ -52,7 +53,10 @@ class FirstPartyAnalyticsTransport {
     return FirstPartyAnalyticsTransport._(origin,'fixture',read,write,delete);
   }
 
-  bool get hasActiveGrant => _open && _capture != null && _revoke != null;
+  bool get hasActiveGrant => _open && _capture != null && _revoke != null && _scope != null;
+  bool hasActiveGrantFor(String scope) => hasActiveGrant && _scope == scope;
+  static bool _validScope(String? scope) => scope == 'anonymous' ||
+      (scope != null && RegExp(r'^local:[0-9]+$').hasMatch(scope));
 
   // The endpoint is fixed; no authentication cookie or other application
   // client is used. Response body is bounded; redirects never followed.
@@ -99,12 +103,12 @@ class FirstPartyAnalyticsTransport {
     return work;
   }
 
-  Future<void> _persist(String revoke, String? capture) =>
+  Future<void> _persist(String revoke, String? capture, {String? scope}) =>
       _write(jsonEncode({'environment':_environment,'revoke':revoke,
-        if(capture != null) 'capture':capture}));
+        if(capture != null && _validScope(scope)) ...{'capture':capture,'scope':scope}}));
 
   Future<void> _load() async {
-    _capture = null; _revoke = null;
+    _capture = null; _revoke = null; _scope = null;
     final raw = await _read();
     if (raw == null) return;
     final data = jsonDecode(raw) as Map<String,dynamic>;
@@ -114,14 +118,16 @@ class FirstPartyAnalyticsTransport {
     }
     _revoke = data['revoke'] as String;
     final capture = data['capture'];
-    if (capture is String && _token.hasMatch(capture) && capture != _revoke) {
-      _capture = capture;
+    final scope = data['scope'];
+    if (capture is String && _token.hasMatch(capture) && capture != _revoke &&
+        scope is String && _validScope(scope)) {
+      _capture = capture; _scope = scope;
     }
   }
 
   Future<void> _revokeLoaded() async {
     final token = _revoke;
-    _capture = null;
+    _capture = null; _scope = null;
     if (token == null) return;
     // Persist only revoke capability BEFORE network. On failure, restart
     // remains closed and may retry revoke, never reconstruct events.
@@ -134,7 +140,7 @@ class FirstPartyAnalyticsTransport {
 
   /// On startup, consent must already be explicitly verified for the local
   /// owner scope. A pending revoke cannot become a grant.
-  Future<bool> restore({required bool consent}) {
+  Future<bool> restore({required bool consent, String? scope}) {
     final epoch = ++_epoch;
     _open = false;
     return _serial(() async {
@@ -142,7 +148,7 @@ class FirstPartyAnalyticsTransport {
         if (epoch != _epoch) return false;
         await _load();
         if (epoch != _epoch) return false;
-        if (!consent || _capture == null) {
+        if (!consent || _capture == null || !_validScope(scope) || _scope != scope) {
           await _revokeLoaded();
           return false;
         }
@@ -154,11 +160,11 @@ class FirstPartyAnalyticsTransport {
 
   /// Enrollment pass is manually supplied by the private pilot operator,
   /// never persisted, bundled, or accepted in a URL.
-  Future<bool> enroll(String pass) {
+  Future<bool> enroll(String pass, {required String scope}) {
     final epoch = ++_epoch;
     _open = false;
     return _serial(() async {
-      if (epoch != _epoch || !_token.hasMatch(pass)) return false;
+      if (epoch != _epoch || !_token.hasMatch(pass) || !_validScope(scope)) return false;
       try {
         await _load();
         await _revokeLoaded(); // Do not enroll while an earlier revoke is pending.
@@ -171,9 +177,9 @@ class FirstPartyAnalyticsTransport {
         _revoke = revoke;
         // A concurrent withdrawal after redemption saves a revoke-only token;
         // it never makes the returned capture credential usable.
-        await _persist(revoke, epoch == _epoch ? capture : null);
+        await _persist(revoke, epoch == _epoch ? capture : null, scope:scope);
         if (epoch != _epoch) { await _revokeLoaded(); return false; }
-        _capture = capture; _open = true;
+        _capture = capture; _scope = scope; _open = true;
         return true;
       } catch (_) {
         _capture = null;
@@ -188,7 +194,7 @@ class FirstPartyAnalyticsTransport {
   Future<void> revoke() {
     ++_epoch;
     _open = false;
-    _capture = null;
+    _capture = null; _scope = null;
     return _serial(() async {
       try {
         await _load();

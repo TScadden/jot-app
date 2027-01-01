@@ -21,7 +21,13 @@ class AnalyticsConsentController {
   final FirstPartyAnalyticsTransport? _injectedTransport;
   static FirstPartyAnalyticsTransport? _activeTransport;
   FirstPartyAnalyticsTransport? get _transport => _injectedTransport ?? _activeTransport;
-  bool get requiresEnrollmentPass => _transport != null && !_transport!.hasActiveGrant;
+  Future<bool> requiresEnrollmentPass({required bool preAccount}) async {
+    final transport = _transport;
+    if (transport == null) return false;
+    final generation = await _sessionGeneration();
+    if (preAccount) return !transport.hasActiveGrantFor('anonymous');
+    return generation == null || !transport.hasActiveGrantFor('local:$generation');
+  }
   final Future<int?> Function() _sessionGeneration;
 
   // Serializes writes even if settings routes overlap. Disabling closes the
@@ -31,16 +37,13 @@ class AnalyticsConsentController {
 
   static Future<int?> _activeSessionGeneration() async {
     final session = SessionStore();
-    try {
-      return await session.withCredentials((generation) async {
-        if (generation == null) return null;
-        // A generation zero without credentials is not a signed-in session.
-        final hasCredentials = (await session.readToken())?.isNotEmpty == true;
-        return hasCredentials ? generation : null;
-      });
-    } catch (_) {
-      return null;
-    }
+    return await session.withCredentials((generation) async {
+      // A read failure is not an anonymous scope. Tombstone with stale
+      // credential is likewise unavailable, not a fresh anonymous signup.
+      final hasCredentials = (await session.readToken())?.isNotEmpty == true;
+      if (hasCredentials && generation == null) throw StateError('Analytics scope unavailable');
+      return hasCredentials ? generation : null;
+    });
   }
 
   Future<int?> grantedGeneration() async {
@@ -60,11 +63,14 @@ class AnalyticsConsentController {
   Future<bool> isGrantedFor(int generation) async =>
       await grantedGeneration() == generation;
 
-  Future<bool> enabled() async => await grantedGeneration() != null &&
-      (_transport == null || _transport!.hasActiveGrant);
+  Future<bool> enabled() async {
+    final generation = await grantedGeneration();
+    return generation != null && (_transport == null ||
+        _transport!.hasActiveGrantFor('local:$generation'));
+  }
 
   Future<bool> anonymousChoiceEnabled() async => await anonymousEnabled() &&
-      (_transport == null || _transport!.hasActiveGrant);
+      (_transport == null || _transport!.hasActiveGrantFor('anonymous'));
 
   /// Returns the actual persisted new choice. Callers show a save error if
   /// storage was unavailable, never silently claim a positive grant.
@@ -85,8 +91,11 @@ class AnalyticsConsentController {
       if (revision != _revision) return false;
       if (generation == null) throw StateError('Usage analytics unavailable');
       final transport = _transport;
-      if (transport != null && !transport.hasActiveGrant &&
-          (enrollmentPass == null || !await transport.enroll(enrollmentPass))) return false;
+      if (transport != null && !transport.hasActiveGrantFor('local:$generation')) {
+        await Analytics.setEnabled(false);
+        if (revision != _revision || enrollmentPass == null ||
+            !await transport.enroll(enrollmentPass,scope:'local:$generation')) return false;
+      }
       if (revision != _revision) { await transport?.revoke(); return false; }
       try {
         await _settings.setUsageAnalyticsEnabled(true, sessionGeneration: generation);
@@ -98,7 +107,8 @@ class AnalyticsConsentController {
         return false;
       }
       await Analytics.setEnabled(true,
-        consentVerifier: () => isGrantedFor(generation));
+        consentVerifier: () async => await isGrantedFor(generation) &&
+          (transport == null || transport.hasActiveGrantFor('local:$generation')));
       return revision == _revision && await isGrantedFor(generation);
     });
     _writes = write.then<void>((_) {}, onError: (Object _, StackTrace _) {});
@@ -130,8 +140,11 @@ class AnalyticsConsentController {
       }
       if (await _sessionGeneration() != null) return false;
       final transport = _transport;
-      if (transport != null && !transport.hasActiveGrant &&
-          (enrollmentPass == null || !await transport.enroll(enrollmentPass))) return false;
+      if (transport != null && !transport.hasActiveGrantFor('anonymous')) {
+        await Analytics.setEnabled(false);
+        if (revision != _revision || enrollmentPass == null ||
+            !await transport.enroll(enrollmentPass,scope:'anonymous')) return false;
+      }
       if (revision != _revision) { await transport?.revoke(); return false; }
       try { await _settings.setAnonymousAnalyticsEnabled(true); }
       catch (_) { await transport?.revoke(); rethrow; }
@@ -139,7 +152,8 @@ class AnalyticsConsentController {
         await transport?.revoke();
         return false;
       }
-      await Analytics.setEnabled(true, consentVerifier: anonymousEnabled);
+      await Analytics.setEnabled(true, consentVerifier: () async => await anonymousEnabled() &&
+        (transport == null || transport.hasActiveGrantFor('anonymous')));
       return revision == _revision && await anonymousEnabled();
     });
     _writes = work.then<void>((_) {}, onError: (Object _, StackTrace _) {});
@@ -176,12 +190,13 @@ class AnalyticsConsentController {
     final generation = await grantedGeneration();
     final anonymous = generation == null && await anonymousEnabled();
     final granted = generation != null || anonymous;
-    final restored = await transport.restore(consent: granted);
+    final scope = generation != null ? 'local:$generation' : anonymous ? 'anonymous' : null;
+    final restored = await transport.restore(consent: granted,scope:scope);
     await Analytics.bootstrap(
       usageEnabled: granted && restored,
       sink: transport.capture,
       sdkGate: (enabled) async { if (!enabled) await transport.revoke(); },
-      consentVerifier: () async => transport.hasActiveGrant &&
+      consentVerifier: () async => scope != null && transport.hasActiveGrantFor(scope) &&
         (generation != null ? await isGrantedFor(generation) : await anonymousEnabled()),
     );
   }

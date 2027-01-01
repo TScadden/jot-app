@@ -8579,7 +8579,8 @@ class _SettingsScreenState extends State<SettingsScreen>
     });
     try {
       String? pass;
-      if (enabled && _analyticsConsent.requiresEnrollmentPass) {
+      if (enabled && await _analyticsConsent.requiresEnrollmentPass(preAccount:false)) {
+        if (!mounted) return;
         pass = await requestAnalyticsEnrollmentPass(context);
         if (pass == null || !mounted) return;
       }

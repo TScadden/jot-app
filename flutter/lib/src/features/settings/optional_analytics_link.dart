@@ -6,9 +6,8 @@ import '../../data/first_party_analytics_config.dart';
 /// Optional, separate from mandatory health consent / Terms. A private
 /// pilot pass is never bundled, persisted as a pass, or part of an account.
 Future<String?> requestAnalyticsEnrollmentPass(BuildContext context) async {
-  final field = TextEditingController();
-  try {
-    return await showDialog<String>(
+  var pass = '';
+  return await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Private analytics pilot'),
@@ -16,19 +15,18 @@ Future<String?> requestAnalyticsEnrollmentPass(BuildContext context) async {
           const Text('Enter the one-use enrollment pass provided privately. '
               'Sharing is optional; cancel to keep using Tabs without analytics.'),
           TextField(
-            controller: field,
+            onChanged: (value) => pass = value,
             obscureText: true, autocorrect: false, enableSuggestions: false,
             decoration: const InputDecoration(labelText:'One-use pass'),
           ),
         ]),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx),child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx,field.text.trim()),
+          FilledButton(onPressed: () => Navigator.pop(ctx,pass.trim()),
               child: const Text('Enroll')),
         ],
       ),
     );
-  } finally { field.dispose(); }
 }
 
 class OptionalAnalyticsLink extends StatelessWidget {
@@ -69,12 +67,13 @@ class OptionalAnalyticsLink extends StatelessWidget {
           ),
         );
         if (choice == null || !context.mounted) return;
-        String? pass;
-        if (choice && consent.requiresEnrollmentPass) {
+        try {
+          String? pass;
+          if (choice && await consent.requiresEnrollmentPass(preAccount:preAccount)) {
+          if (!context.mounted) return;
           pass = await requestAnalyticsEnrollmentPass(context);
           if (pass == null || !context.mounted) return;
-        }
-        try {
+          }
           final saved = preAccount
               ? await consent.setAnonymousChoice(choice,enrollmentPass:pass)
               : await consent.setChoice(choice,enrollmentPass:pass);

@@ -134,9 +134,15 @@ void main() {
         expect(requests[0].headers['x-analytics-enrollment'],[pass]);
         expect(requests[1].headers['x-analytics-capture'],[capture]);
         expect(disk,isNot(contains(pass)));
+        expect(jsonDecode(disk!)['scope'],'anonymous');
         // A new account invalidates anonymous scope before capture.
         generation=7;
         revokeUnavailable=true;
+        final mismatch=transport();
+        expect(await mismatch.restore(consent:true,scope:'local:7'),isFalse);
+        expect(mismatch.hasActiveGrant,isFalse);
+        expect(jsonDecode(disk!)['capture'],isNull);
+        expect(jsonDecode(disk!)['scope'],isNull);
         Analytics.capture(AnalyticsEvent.coachOpened);
         await controller.setAnonymousChoice(false);
         expect(Analytics.gateOpenForTesting,isFalse);
