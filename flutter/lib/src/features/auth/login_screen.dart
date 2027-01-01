@@ -812,7 +812,9 @@ class _LoginScreenState extends State<LoginScreen> {
 
   Future<void> _chooseWelcomeAccount({required bool google}) async {
     if ((google && TabsEnvironment.isStaging) ||
-        _isLoading || _welcomeChoiceOpen) return;
+        _isLoading || _welcomeChoiceOpen) {
+      return;
+    }
     _welcomeChoiceOpen = true;
     final register = await showModalBottomSheet<bool>(
       context: context,
