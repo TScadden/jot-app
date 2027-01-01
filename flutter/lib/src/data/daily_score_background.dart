@@ -711,7 +711,18 @@ class DailyScoreBackgroundRunner {
       // after the capture settles (never overlapping its reads)
       // and awaited so the wake does not end before it does. The
       // send never throws and never changes the capture's result.
-      runCaptureWithPost: (skip) => captureAndSendSpikeInput(sync, skipCapture: skip),
+      //
+      // Morning score latency (Jan 1, 2027): while today has no
+      // score, the wake takes the SCORE DOOR instead of the full
+      // pass — see [HealthHistorySync.backgroundShouldTakeScoreDoor].
+      runCaptureWithPost: (skip) async => captureAndSendSpikeInput(sync,
+          skipCapture: skip,
+          scoreDoor: HealthHistorySync.backgroundShouldTakeScoreDoor(
+            todayHasScore: (await store.readAll())[
+                        _dateStr(DateTime.now())]
+                    ?.hasMinimumScore ==
+                true,
+          )),
       // Daily Score server sync (Oct 28, 2026): past-day scores
       // computed in the background queue for upload exactly like
       // foreground ones. The queue is durable + owner-stamped, so
@@ -755,8 +766,11 @@ class DailyScoreBackgroundRunner {
   static Future<({bool ran, Future<bool>? post})> captureAndSendSpikeInput(
     HealthHistorySync sync, {
     bool skipCapture = false,
+    bool scoreDoor = false,
   }) async {
-    final flight = skipCapture ? null : sync.captureInBackgroundWithPost();
+    final flight = skipCapture
+        ? null
+        : sync.captureInBackgroundWithPost(scoreDoor: scoreDoor);
     final capture = flight?.capture ?? Future.value(false);
     final spikeInput = sync.sendTodaySpikeInput(after: capture);
     final ran = await capture;

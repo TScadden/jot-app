@@ -11,7 +11,7 @@
 #      module. KEYSTORE_PASSWORD is used as BOTH store and key password:
 #      the upload keystore is PKCS12 and its private key is protected by
 #      the store password (verified 2026-09-29). Do not "fix" this.
-#   3. Requires successful exact-main analysis, all four native full-suite
+#   3. Requires successful exact-main analysis, all four complete-file full-suite
 #      shards, coverage and final gate (no PR or cached result substitution).
 #   4. In parallel with verification, builds the Lab APK and checks identity is
 #      unchanged (package com.notel.notel.playground.flutter, label
