@@ -1,0 +1,82 @@
+name: Native debug analytics SDK absence audit
+on:
+  push:
+    branches: [rusty/check-analytics-shipping-native]
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [lab, staging]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - name: Lock and plugin graph
+        working-directory: flutter
+        run: |
+          set -euo pipefail
+          flutter pub get --enforce-lockfile
+          flutter pub deps --json > /tmp/tabs-pub-deps.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          deps=json.load(open('/tmp/tabs-pub-deps.json'))
+          assert all('posthog' not in p['name'].lower() for p in deps['packages'])
+          plugins=Path('.flutter-plugins-dependencies').read_text().lower()
+          assert 'posthog' not in plugins
+          print('Locked Dart dependency graph and generated platform plugin registration: no provider SDK')
+          PY
+      - name: Build isolated fixture debug APK
+        working-directory: flutter
+        env:
+          FLAVOR: ${{ matrix.flavor }}
+        run: |
+          set -euo pipefail
+          if [ "$FLAVOR" = staging ]; then
+            flutter build apk --debug --flavor staging --target-platform android-arm64 \
+              --dart-define=TABS_ENVIRONMENT=staging \
+              --dart-define=TABS_STAGING_APPROVED_HOST=tabs-staging.example.test \
+              --dart-define=TABS_STAGING_API_URL=https://tabs-staging.example.test
+          else
+            flutter build apk --debug --flavor lab --target-platform android-arm64
+          fi
+      - name: Verify native runtime classpath and APK
+        working-directory: flutter
+        env:
+          FLAVOR: ${{ matrix.flavor }}
+        run: |
+          set -euo pipefail
+          (cd android && ./gradlew ":app:dependencies" --configuration "${FLAVOR}DebugRuntimeClasspath" --console=plain) > /tmp/tabs-native-classpath.txt
+          if grep -i posthog /tmp/tabs-native-classpath.txt; then exit 1; fi
+          apk="build/app/outputs/flutter-apk/app-${FLAVOR}-debug.apk"
+          test -s "$apk"
+          tool="$(find "$ANDROID_HOME/cmdline-tools" -type f -name apkanalyzer | head -1)"
+          test -n "$tool"
+          pkg="$("$tool" manifest application-id "$apk")"
+          if [ "$FLAVOR" = staging ]; then
+            test "$pkg" = com.notel.notel.staging
+          else
+            test "$pkg" = com.notel.notel.playground.flutter
+          fi
+          "$tool" manifest print "$apk" > /tmp/tabs-fixture-manifest.xml
+          if grep -i posthog /tmp/tabs-fixture-manifest.xml; then exit 1; fi
+          unzip -Z1 "$apk" > /tmp/tabs-apk-entries.txt
+          if grep -i posthog /tmp/tabs-apk-entries.txt; then exit 1; fi
+          unzip -p "$apk" 'classes*.dex' | strings > /tmp/tabs-apk-dex-strings.txt
+          if grep -Ei 'com[./]posthog|PosthogFlutterPlugin|posthog_flutter' /tmp/tabs-apk-dex-strings.txt; then exit 1; fi
+          "$tool" dex packages --defined-only "$apk" > /tmp/tabs-dex-packages.txt
+          if grep -i posthog /tmp/tabs-dex-packages.txt; then exit 1; fi
+          echo "Verified $pkg fixture debug APK: no PostHog Gradle dependency, plugin class, DEX package, APK entry or manifest metadata."
+          sha256sum "$apk"
