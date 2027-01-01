@@ -42,6 +42,15 @@ final class StagingHealthPromptOffer {
   String get copy => StagingHealthPromptCopy.text;
 }
 
+/// One explicit, source-bound local preview offer. The source never goes
+/// to the staging server; only authorization metadata does.
+final class StagingHealthPreviewOffer {
+  const StagingHealthPreviewOffer._(this.generation, this.source);
+  final int generation;
+  final StagingHealthPreviewSource source;
+  String get copy => StagingHealthPreviewCopy.text;
+}
+
 final class _PromptLease {
   const _PromptLease(this.id, this.generation, this.expiresAtMs);
   final String id;
@@ -78,6 +87,7 @@ final class StagingHealthServerReview {
   }) : this._(
          TabsEnvironment.isStaging && TabsEnvironment.validBuild,
          TabsEnvironment.stagingHealthPermissionCandidate,
+         TabsEnvironment.stagingHealthLocalPreviewCandidate,
          TabsEnvironment.stagingBaseUrl,
          isForeground,
          () => _captureOwner(sessionStore ?? SessionStore()),
@@ -90,6 +100,7 @@ final class StagingHealthServerReview {
   factory StagingHealthServerReview.forTest({
     required bool isStaging,
     bool promptCandidate = false,
+    bool localPreviewCandidate = false,
     required String host,
     required String baseUrl,
     required bool Function() isForeground,
@@ -101,6 +112,7 @@ final class StagingHealthServerReview {
     return StagingHealthServerReview._(
       enabled,
       promptCandidate,
+      localPreviewCandidate,
       baseUrl,
       isForeground,
       captureOwner,
@@ -111,6 +123,7 @@ final class StagingHealthServerReview {
   StagingHealthServerReview._(
     this._enabled,
     this._promptCandidate,
+    this._localPreviewCandidate,
     this._origin,
     this._isForeground,
     this._capture,
@@ -138,6 +151,7 @@ final class StagingHealthServerReview {
 
   final bool _enabled;
   final bool _promptCandidate;
+  final bool _localPreviewCandidate;
   final String _origin;
   final bool Function() _isForeground;
   final Future<StagingHealthServerCredentials?> Function() _capture;
@@ -145,6 +159,7 @@ final class StagingHealthServerReview {
   StagingHealthServerCredentials? _bound;
   StagingHealthServerReviewOffer? _offer;
   StagingHealthPromptOffer? _promptOffer;
+  StagingHealthPreviewOffer? _previewOffer;
   int? _lastGeneration;
   int _revision = 0;
   bool _disposed = false;
@@ -369,6 +384,7 @@ final class StagingHealthServerReview {
     }
     _offer = null;
     _promptOffer = null;
+    _previewOffer = null;
     final revision = ++_revision;
     final status = await _request(
       'grant',
@@ -416,6 +432,7 @@ final class StagingHealthServerReview {
     if (status.generation != latest) {
       _offer = null;
       _promptOffer = null;
+      _previewOffer = null;
     }
     _lastGeneration = status.generation;
     return status;
@@ -458,12 +475,13 @@ final class StagingHealthServerReview {
     return _promptOffer = StagingHealthPromptOffer._(current.generation);
   }
 
-  static _PromptLease? _parseLease(List<int>? bytes, int expected) {
+  static _PromptLease? _parseLease(List<int>? bytes, int expected, {bool preview = false}) {
     final data = _permissionJson(bytes, {
       'mode', 'generation', 'permission', 'lease_id', 'expires_at_ms',
       'os_permission_authorized', 'health_reads_authorized',
       'health_import_authorized', 'health_ai_authorized',
-    }, 'permission_lease_pending');
+      if (preview) 'range_hours',
+    }, preview ? 'steps_preview_lease_pending' : 'permission_lease_pending');
     if (data == null) return null;
     final id = data['lease_id'];
     final generation = data['generation'];
@@ -475,7 +493,8 @@ final class StagingHealthServerReview {
         generation != expected ||
         expiry is! int ||
         expiry <= now ||
-        expiry > now + 60000) {
+        expiry > now + 60000 ||
+        (preview && (data['range_hours'] is! int || data['range_hours'] != 24))) {
       return null;
     }
     return _PromptLease(id, generation, expiry);
@@ -536,6 +555,111 @@ final class StagingHealthServerReview {
     return outcome;
   }
 
+  /// A third independent feature gate and explicit local-read disclosure.
+  /// The source is fixed by the visible guide, never included in HTTP.
+  Future<StagingHealthPreviewOffer?> beginPreview(
+    StagingHealthPreviewSource source,
+    StagingHealthPreviewPlatform platform,
+  ) async {
+    _previewOffer = null;
+    if (!_promptCandidate || !_localPreviewCandidate || !_alive(_revision)) {
+      return null;
+    }
+    try {
+      if (!await platform.previewAvailable()) return null;
+    } catch (_) {
+      return null;
+    }
+    final current = await status();
+    final credentials = _bound;
+    final revision = _revision;
+    if (current == null || !current.reviewGranted ||
+        credentials == null || !_alive(revision)) {
+      return null;
+    }
+    final bytes = await _requestBytes('steps-preview-offer', credentials, revision);
+    final data = _permissionJson(bytes, {
+      'mode', 'generation', 'permission', 'range_hours',
+      'copy_version', 'copy_sha256', 'copy',
+      'os_permission_authorized', 'health_reads_authorized',
+      'health_import_authorized', 'health_ai_authorized',
+    }, 'steps_preview_offer_only');
+    if (data == null ||
+        data['generation'] is! int || data['generation'] != current.generation ||
+        data['range_hours'] is! int || data['range_hours'] != 24 ||
+        data['copy_version'] != StagingHealthPreviewCopy.version ||
+        data['copy_sha256'] != StagingHealthPreviewCopy.sha256Hex ||
+        data['copy'] != StagingHealthPreviewCopy.text ||
+        !await _stillCurrent(credentials, revision) ||
+        !_alive(revision)) {
+      return null;
+    }
+    return _previewOffer = StagingHealthPreviewOffer._(current.generation, source);
+  }
+
+  /// Explicit confirmation only: one bounded native aggregate, returned to
+  /// this caller's local UI. Count and source are NEVER sent to any server.
+  Future<StagingHealthStepsPreview> confirmPreview(
+    StagingHealthPreviewOffer offer,
+    StagingHealthPreviewPlatform platform,
+  ) async {
+    const unavailable = StagingHealthStepsPreview(StagingHealthPreviewStatus.unavailable);
+    const cancelled = StagingHealthStepsPreview(StagingHealthPreviewStatus.cancelled);
+    final credentials = _bound;
+    if (!_promptCandidate || !_localPreviewCandidate ||
+        !identical(offer, _previewOffer) || credentials == null) {
+      return unavailable;
+    }
+    _previewOffer = null;
+    _promptOffer = null;
+    final revision = ++_revision;
+    final bytes = await _requestBytes('steps-preview-lease', credentials, revision, body: {
+      'accepted': true,
+      'copy_version': StagingHealthPreviewCopy.version,
+      'copy_sha256': StagingHealthPreviewCopy.sha256Hex,
+      'expected_generation': offer.generation,
+    });
+    final lease = _parseLease(bytes, offer.generation, preview: true);
+    if (lease == null || !await _stillCurrent(credentials, revision) ||
+        !_alive(revision)) {
+      return unavailable;
+    }
+    try {
+      if (!await platform.previewAvailable() ||
+          !await _stillCurrent(credentials, revision) || !_alive(revision)) {
+        return unavailable;
+      }
+      final result = await platform.preview(
+        source: offer.source,
+        leaseId: lease.id,
+        token: credentials._token,
+        generation: lease.generation,
+        expiresAtMs: lease.expiresAtMs,
+      );
+      if (!await _stillCurrent(credentials, revision) || !_alive(revision)) {
+        return cancelled;
+      }
+      if (result.status == StagingHealthPreviewStatus.data ||
+          result.status == StagingHealthPreviewStatus.noData) {
+        // Fresh metadata status only; no count/source or payload is sent.
+        final current = await status();
+        if (current == null || !current.reviewGranted ||
+            current.generation != offer.generation || !_alive(revision)) {
+          return cancelled;
+        }
+      }
+      final steps = result.steps;
+      if (result.status == StagingHealthPreviewStatus.data
+          ? steps == null || steps < 0
+          : steps != null) {
+        return unavailable;
+      }
+      return result;
+    } catch (_) {
+      return unavailable;
+    }
+  }
+
   /// An explicit revoke invalidates local UI immediately. Only send the
   /// empty JSON request for the same current authenticated review owner.
   Future<StagingHealthServerReviewStatus?> revokeReview() async {
@@ -567,6 +691,7 @@ final class StagingHealthServerReview {
     _revision++;
     _offer = null;
     _promptOffer = null;
+    _previewOffer = null;
     _bound = null;
     _lastGeneration = null;
   }
