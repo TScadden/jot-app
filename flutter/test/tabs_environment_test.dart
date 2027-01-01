@@ -1,16 +1,27 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:tabs_lab/main.dart';
 import 'package:tabs_lab/src/data/auth_api.dart';
+import 'package:tabs_lab/src/data/onboarding_store.dart';
+import 'package:tabs_lab/src/data/weather_api.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/tabs_environment.dart';
 import 'package:tabs_lab/src/features/auth/bandit_welcome_screen.dart';
 import 'package:tabs_lab/src/features/auth/login_screen.dart';
+import 'package:tabs_lab/src/features/auth/email_verification_screen.dart';
+import 'package:tabs_lab/src/features/onboarding/onboarding_flow.dart';
+import 'package:tabs_lab/src/features/shell/main_shell.dart';
+import 'package:tabs_lab/src/theme/notel_theme.dart';
 
 import 'google_sign_in_r24_test.dart'
     show FakeAuthApiClient, FakeGoogleSignInService;
 
+import 'onboarding_r32_test.dart' show FakeOnboardingHC;
 import 'test_helpers.dart';
 
 const fixtureHost = 'tabs-staging.example.test';
@@ -75,7 +86,8 @@ void main() {
     expect(authCalls, 1);
     final session = FakeSessionStore()
       ..token = 'synthetic-token'
-      ..email = 'fixture@example.test';
+      ..email = 'fixture@example.test'
+      ..emailVerified = true;
     var calls = 0;
     final tabs = TabsBackend(sessionStore: session, client: MockClient((request) async {
       calls++;
@@ -150,4 +162,279 @@ void main() {
       }
     });
   }
+
+  test('staging pending token permits only mailbox calls; stale success cannot verify replacement session',
+      () async {
+    final session = FakeSessionStore();
+    await session.saveSession(token: 'old-fixture-token',
+        refreshToken: 'old-fixture-refresh', email: 'old@example.test',
+        emailVerified: false);
+    final pending = Completer<http.Response>();
+    final started = Completer<void>();
+    final calls = <String>[];
+    final client = MockClient((request) async {
+      calls.add(request.url.path);
+      if (request.url.path == '/api/auth/verify-email') {
+        expect(request.headers['authorization'], 'Bearer old-fixture-token');
+        started.complete();
+        return pending.future;
+      }
+      throw StateError('unexpected pending product request');
+    });
+    final backend = TabsBackend(client: client, sessionStore: session);
+    TabsBackend.debugResetSharedCaches();
+    expect(await backend.fetchSyncPull(), isNull);
+    expect(calls, isEmpty);
+    final proof = backend.verifyEmailCode('001234');
+    await started.future;
+    await session.saveSession(token: 'new-fixture-token',
+        refreshToken: 'new-fixture-refresh', email: 'new@example.test',
+        emailVerified: false);
+    pending.complete(http.Response('{}', 200));
+    expect(await proof, isA<VerifyEmailUnreachable>());
+    expect(session.emailVerified, isFalse);
+    expect(session.token, 'new-fixture-token');
+    expect(calls, ['/api/auth/verify-email']);
+    backend.close();
+  }, skip: !TabsEnvironment.isStaging);
+
+  testWidgets('actual compact staging signup survives email switch and process reopen before verification',
+      (tester) async {
+    TabsBackend.debugResetSharedCaches();
+    mockHealthConnectUnavailable();
+    mockHcPersistedGrantUnset();
+    const email = 'pending-fixture@example.test';
+    final disk = <String, String>{};
+    final store = OnboardingStore.withStorage(
+      read: (key) async => disk[key],
+      write: (key, value) async { disk[key] = value; },
+      delete: (key) async { disk.remove(key); },
+    );
+    final session = FakeSessionStore();
+    final calls = <String>[];
+    var registrations = 0;
+    var pendingProductCalls = 0;
+    var refreshes = 0;
+    var serverVerified = false;
+    var verifyStatus = 401;
+    final proofCodes = <Object?>[];
+    final proofBearers = <bool>[];
+    final client = MockClient((request) async {
+      final path = request.url.path;
+      calls.add(path);
+      if (path == '/api/auth/register') {
+        registrations++;
+        return http.Response(jsonEncode({
+          'token': 'synthetic-pending-bearer',
+          'refreshToken': 'synthetic-pending-refresh',
+          'email': email, 'emailVerified': false,
+        }), 200);
+      }
+      if (path == '/api/auth/verify-email') {
+        proofBearers.add(request.headers['authorization'] ==
+            'Bearer synthetic-pending-bearer');
+        final code = (jsonDecode(request.body) as Map)['code'];
+        proofCodes.add(code);
+        if (!proofBearers.last || code != '001234') {
+          return http.Response('{}', 400);
+        }
+        if (verifyStatus == 200) serverVerified = true;
+        return http.Response('{}', verifyStatus);
+      }
+      if (path == '/api/auth/resend-verification') {
+        expect(request.headers['authorization'], 'Bearer synthetic-pending-bearer');
+        return http.Response('{}', 200);
+      }
+      if (path == '/api/auth/refresh') {
+        refreshes++;
+        return http.Response('{}', 401);
+      }
+      if (!serverVerified || session.emailVerified != true) {
+        pendingProductCalls++;
+        return http.Response('{"error":"AUTH_TOKEN_INVALID"}', 401);
+      }
+      return http.Response('{"entries":[],"categories":[],"profile":{"onboardingComplete":false}}', 200);
+    });
+    final auth = AuthApiClient(client: client);
+    final backend = TabsBackend(client: client, sessionStore: session, authApi: auth);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(416, 940);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    Future<void> until(Finder finder) async {
+      for (var i = 0; i < 50; i++) {
+        await tester.pump(const Duration(milliseconds: 160));
+        if (finder.evaluate().isNotEmpty) {
+          await tester.pump(const Duration(milliseconds: 420));
+          return;
+        }
+      }
+      expect(finder, findsOneWidget);
+    }
+
+    Future<void> tap(Finder finder) async {
+      await tester.ensureVisible(finder);
+      await tester.tap(finder);
+      await tester.pump();
+    }
+
+    Future<void> mount() async {
+      await tester.pumpWidget(MaterialApp(
+        theme: notelDarkTheme(),
+        home: AppFlow(
+          universalOnboarding: true, banditWelcome: true,
+          bootstrapSession: (email: session.email),
+          authApi: auth, sessionStore: session, onboardingStore: store,
+          tabsBackend: backend, healthConnectService: FakeOnboardingHC(),
+          notificationService: FakeReminderNotificationService(),
+          weatherApi: WeatherApiClient(client: MockClient((_) async =>
+              http.Response('{}', 404))),
+        ),
+      ));
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pump();
+    }
+
+    void stillPending() {
+      expect(find.byType(EmailVerificationScreen), findsOneWidget);
+      expect(find.byType(OnboardingFlow), findsNothing);
+      expect(find.byType(MainShell), findsNothing);
+      expect(session.emailVerified, isFalse);
+      expect(session.token, 'synthetic-pending-bearer');
+      expect(pendingProductCalls, 0);
+      expect(refreshes, 0);
+      expect(registrations, 1);
+    }
+
+    await mount();
+    await until(find.text('Welcome\nto Tabs'));
+    await tap(find.byKey(const ValueKey('welcome_email')));
+    await until(find.byKey(const ValueKey('welcome_choose_login')));
+    await tap(find.byKey(const ValueKey('welcome_choose_login')));
+    await until(find.text('Welcome Back'));
+    await tap(find.text("Don't have an account? Sign Up"));
+    await until(find.text('Create Your Account'));
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), email);
+    await tester.enterText(fields.at(1), 'fixture-password-not-real');
+    await tap(find.text('I confirm I am 13 or older.'));
+    await tap(find.widgetWithText(ElevatedButton, 'Sign Up'));
+    await until(find.text('Terms and privacy'));
+    await tap(find.byKey(const ValueKey('registration_terms_accept_checkbox')));
+    await tap(find.byKey(const ValueKey('registration_manual_data_consent')));
+    await tap(find.byKey(const ValueKey('registration_terms_continue')));
+    await until(find.byType(EmailVerificationScreen));
+    stillPending();
+
+    // Direct app-level product work during the pending session must
+    // fail locally, even if an independent observer attempts a pull.
+    expect(await backend.fetchSyncPull(), isNull);
+    for (final state in [AppLifecycleState.inactive,
+      AppLifecycleState.hidden, AppLifecycleState.paused]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
+    await tester.pump(const Duration(seconds: 4));
+    for (final state in [AppLifecycleState.hidden,
+      AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
+    await tester.pump(const Duration(seconds: 1));
+    expect(tester.takeException(), isNull);
+    stillPending();
+
+    // Destroy all widget state, then restore from the same durable-session
+    // fixture. Do not resubmit registration or auto-renew a pending token.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    await mount();
+    await until(find.byType(EmailVerificationScreen));
+    stillPending();
+    expect(await backend.fetchSyncPull(), isNull);
+    expect(await backend.resendVerificationCode(), isA<ResendVerificationSent>());
+
+    // A 401 from the mailbox endpoint itself must not initiate a destructive
+    // refresh. The code screen remains usable for an explicit retry/login.
+    await tester.enterText(find.byKey(const ValueKey('verify_digit_0')), '001234');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    stillPending();
+
+    verifyStatus = 200;
+    await tester.enterText(find.byKey(const ValueKey('verify_digit_0')), '001234');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(calls.where((p) => p == '/api/auth/verify-email'), hasLength(2));
+    expect(proofBearers, [true, true]);
+    expect(proofCodes, ['001234', '001234']);
+    expect(serverVerified, isTrue);
+    expect(session.emailVerified, isTrue);
+    await until(find.byType(OnboardingFlow));
+    expect(tester.widget<OnboardingFlow>(find.byType(OnboardingFlow)).initialStep,
+        OnboardingStep.trackingGoals);
+    expect(find.text('What are you tracking?'), findsOneWidget);
+    expect(find.byType(MainShell), findsNothing);
+    expect(await backend.fetchSyncPull(), isNotNull);
+    expect(calls.where((p) => p == '/api/auth/verify-email'), hasLength(2));
+    expect(calls.where((p) => p == '/api/auth/resend-verification'), hasLength(1));
+    expect(calls.where((p) => p == '/api/auth/register'), hasLength(1));
+    expect(pendingProductCalls, 0);
+    expect(refreshes, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  }, skip: !TabsEnvironment.isStaging);
+
+  testWidgets('staging password-proved pending login routes to mailbox proof without a product pull',
+      (tester) async {
+    TabsBackend.debugResetSharedCaches();
+    mockHealthConnectUnavailable();
+    mockHcPersistedGrantUnset();
+    const email = 'pending-login@example.test';
+    final session = FakeSessionStore();
+    final disk = <String, String>{};
+    final store = OnboardingStore.withStorage(
+      read: (key) async => disk[key],
+      write: (key, value) async { disk[key] = value; },
+      delete: (key) async { disk.remove(key); },
+    );
+    final calls = <String>[];
+    final client = MockClient((request) async {
+      calls.add(request.url.path);
+      if (request.url.path == '/api/auth/login') {
+        return http.Response(jsonEncode({
+          'token': 'synthetic-relogin-bearer',
+          'refreshToken': 'synthetic-relogin-refresh',
+          'email': email, 'emailVerified': false,
+        }), 200);
+      }
+      return http.Response('{"error":"AUTH_TOKEN_INVALID"}', 401);
+    });
+    final auth = AuthApiClient(client: client);
+    final backend = TabsBackend(client: client, authApi: auth, sessionStore: session);
+    await tester.pumpWidget(MaterialApp(home: AppFlow(
+      authApi: auth, tabsBackend: backend, sessionStore: session,
+      onboardingStore: store, healthConnectService: FakeOnboardingHC(),
+      notificationService: FakeReminderNotificationService(),
+      weatherApi: WeatherApiClient(client: MockClient((_) async =>
+          http.Response('{}', 404))),
+    )));
+    await tester.pump(const Duration(milliseconds: 3900));
+    await tester.pump(const Duration(milliseconds: 550));
+    await tester.pump();
+    await tester.tap(find.text('Log In'));
+    await tester.pumpAndSettle();
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), email);
+    await tester.enterText(fields.at(1), 'fictional-password');
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Log In'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    expect(find.byType(EmailVerificationScreen), findsOneWidget);
+    expect(session.emailVerified, isFalse);
+    expect(session.token, 'synthetic-relogin-bearer');
+    expect(calls, ['/api/auth/login']);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  }, skip: !TabsEnvironment.isStaging);
 }

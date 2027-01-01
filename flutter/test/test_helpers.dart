@@ -168,6 +168,16 @@ class FakeSessionStore extends SessionStore {
   }
 
   @override
+  Future<bool> saveVerifiedEmailIfCurrent({
+    required int generation,
+    required String token,
+  }) async {
+    if (generation != _generation || this.token != token) return false;
+    emailVerified = true;
+    return true;
+  }
+
+  @override
   Future<bool?> readEmailVerified() async => emailVerified;
 
   @override
