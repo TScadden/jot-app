@@ -246,7 +246,10 @@ void main() {
     await tester.pumpAndSettle();
     await tester.ensureVisible(option);
     await tester.tap(option);
-    await tester.pumpAndSettle();
+    // The underlying registration spinner intentionally runs while the modal is open.
+    // Pump its opening animation without waiting for an unrelated endless ticker.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
     final email=find.byKey(const ValueKey('stage_enroll_email'));
     final code=find.byKey(const ValueKey('stage_enroll_code'));
     final password=find.byKey(const ValueKey('stage_enroll_password'));
@@ -255,13 +258,15 @@ void main() {
     expect(password,findsNothing);
     await tester.enterText(email,address);
     await tester.tap(next);
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
     expect(code,findsOneWidget);
     expect(password,findsNothing);
     expect(store.token,isNull);
     await tester.enterText(code,'012345');
     await tester.tap(next);
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
     expect(password,findsOneWidget);
     expect(store.token,isNull);
     await tester.enterText(password,'stage-test-password');
