@@ -1,0 +1,117 @@
+name: Verify integrated staging Steps permission and local preview
+on:
+  push:
+    branches: [rusty/staging-health-integrated]
+permissions:
+  contents: read
+concurrency:
+  group: staging-health-integrated-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  FLUTTER_VERSION: "3.47.7"
+jobs:
+  flutter:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - working-directory: flutter
+        run: flutter pub get
+      - name: Focused entrypoint and consent tests
+        working-directory: flutter
+        run: flutter test test/staging_health_permission_review_test.dart test/staging_health_server_review_test.dart test/tracker_setup_button_test.dart test/tabs_environment_test.dart
+      - name: Actual red candidate welcome and auth routing fixture
+        working-directory: flutter
+        run: flutter test --dart-define=TABS_ENVIRONMENT=staging --dart-define=TABS_STAGING_APPROVED_HOST=tabs-staging.example.test --dart-define=TABS_STAGING_API_URL=https://tabs-staging.example.test --dart-define=TABS_STAGING_HC_PERMISSION_CANDIDATE=true --dart-define=TABS_STAGING_HC_LOCAL_PREVIEW_CANDIDATE=true test/tabs_environment_test.dart
+  native:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [default, fixture]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - working-directory: flutter
+        run: flutter pub get
+      - name: Build synthetic staging debug APK, never a Play bundle
+        working-directory: flutter
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          args=(--debug --flavor staging --dart-define=TABS_ENVIRONMENT=staging --dart-define=TABS_STAGING_APPROVED_HOST=staging.example.test --dart-define=TABS_STAGING_API_URL=https://staging.example.test)
+          if [ "$MODE" = fixture ]; then
+            export ORG_GRADLE_PROJECT_tabsStagingHealthPromptCandidate=fixture
+            export ORG_GRADLE_PROJECT_tabsStagingHealthLocalPreviewCandidate=true
+            args+=(--dart-define=TABS_STAGING_HC_PERMISSION_CANDIDATE=true --dart-define=TABS_STAGING_HC_LOCAL_PREVIEW_CANDIDATE=true)
+          fi
+          flutter build apk "${args[@]}"
+      - name: Verify red APK exact permission manifest
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          APK=flutter/build/app/outputs/flutter-apk/app-staging-debug.apk
+          test -s "$APK"
+          AAPT2="$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -1)"
+          "$AAPT2" dump badging "$APK" > "$RUNNER_TEMP/staging-badging.txt"
+          "$AAPT2" dump xmltree "$APK" --file AndroidManifest.xml > "$RUNNER_TEMP/staging-xmltree.txt"
+          python3 - <<'PY'
+          import os, pathlib, re
+          mode=os.environ['MODE']
+          raw=(pathlib.Path(os.environ['RUNNER_TEMP'])/'staging-badging.txt').read_text()
+          manifest=(pathlib.Path(os.environ['RUNNER_TEMP'])/'staging-xmltree.txt').read_text()
+          assert "package: name='com.notel.notel.staging'" in raw
+          permissions=set(re.findall(r"android\.permission\.health\.[A-Z_]+", raw))
+          assert permissions == ({"android.permission.health.READ_STEPS"} if mode=="fixture" else set()), permissions
+          assert not re.search(r'android\.permission\.(READ_CALENDAR|WRITE_CALENDAR)|WatchNoteListener|WatchRefreshListener|FirebaseInitProvider', manifest)
+          assert ("tabs_staging_health_prompt_candidate" in manifest) == (mode=="fixture")
+          assert ("tabs_staging_health_local_preview_candidate" in manifest) == (mode=="fixture")
+          if mode=="fixture":
+              assert "https://staging.example.test" in manifest
+          print("Verified isolated red staging manifest:", mode, sorted(permissions))
+          PY
+      - name: Synthetic native local-preview policy tests
+        if: matrix.mode == 'fixture'
+        working-directory: flutter/android
+        run: |
+          set -euo pipefail
+          export ORG_GRADLE_PROJECT_tabsStagingHealthPromptCandidate=fixture
+          export ORG_GRADLE_PROJECT_tabsStagingHealthLocalPreviewCandidate=true
+          defs=()
+          for value in 'TABS_ENVIRONMENT=staging' 'TABS_STAGING_APPROVED_HOST=staging.example.test' 'TABS_STAGING_API_URL=https://staging.example.test' 'TABS_STAGING_HC_PERMISSION_CANDIDATE=true' 'TABS_STAGING_HC_LOCAL_PREVIEW_CANDIDATE=true'; do
+            defs+=("$(printf '%s' "$value" | base64 -w0)")
+          done
+          arg="$(IFS=,; echo "${defs[*]}")"
+          ./gradlew :app:testStagingDebugUnitTest --tests '*StagingStepsPreviewPolicyTest' "-Pdart-defines=$arg"
+          python3 - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET
+          reports=list(pathlib.Path("../build/app").rglob("TEST-*StagingStepsPreviewPolicyTest.xml"))
+          assert len(reports)==1, reports
+          report=ET.parse(reports[0]).getroot()
+          assert report.get("tests")=="3", report.attrib
+          assert report.get("failures")=="0" and report.get("errors")=="0", report.attrib
+          print("Verified synthetic native policy tests:", report.attrib)
+          PY
+          if ./gradlew :app:bundleStagingRelease --dry-run "-Pdart-defines=$arg" > "$RUNNER_TEMP/fixture-aab-guard.log" 2>&1; then
+            echo "Unexpected fixture Play bundle task approval"; exit 1
+          fi
+          grep -q "Synthetic permission fixture must never produce a Play App Bundle" "$RUNNER_TEMP/fixture-aab-guard.log"
+          echo "Verified real Play bundle remains blocked for synthetic fixture."
