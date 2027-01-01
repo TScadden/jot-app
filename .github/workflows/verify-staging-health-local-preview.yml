@@ -99,3 +99,16 @@ jobs:
               assert "https://staging.example.test" in manifest
           print("Verified isolated red staging manifest:", mode, sorted(permissions))
           PY
+      - name: Synthetic native local-preview policy tests
+        if: matrix.mode == 'fixture'
+        working-directory: flutter/android
+        run: |
+          set -euo pipefail
+          export ORG_GRADLE_PROJECT_tabsStagingHealthPromptCandidate=fixture
+          export ORG_GRADLE_PROJECT_tabsStagingHealthLocalPreviewCandidate=true
+          defs=()
+          for value in 'TABS_ENVIRONMENT=staging' 'TABS_STAGING_APPROVED_HOST=staging.example.test' 'TABS_STAGING_API_URL=https://staging.example.test' 'TABS_STAGING_HC_PERMISSION_CANDIDATE=true' 'TABS_STAGING_HC_LOCAL_PREVIEW_CANDIDATE=true'; do
+            defs+=("$(printf '%s' "$value" | base64 -w0)")
+          done
+          arg="$(IFS=,; echo "${defs[*]}")"
+          ./gradlew :app:testStagingDebugUnitTest --tests '*StagingStepsPreviewPolicyTest' "-Pdart-defines=$arg"
