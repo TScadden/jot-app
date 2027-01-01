@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:tabs_lab/src/data/staging_health_server_review.dart';
+import 'package:tabs_lab/src/data/staging_health_prompt_platform.dart';
 
 const _host = 'staging.example.test';
 const _origin = 'https://$_host';
@@ -69,6 +70,55 @@ final class _SyntheticTransport extends http.BaseClient {
   }
 }
 
+Map<String, Object?> _promptOffer(int generation) => {
+  'mode': 'permission_offer_only',
+  'generation': generation,
+  'permission': StagingHealthPromptCopy.steps,
+  'copy_version': StagingHealthPromptCopy.version,
+  'copy_sha256': StagingHealthPromptCopy.sha256Hex,
+  'copy': StagingHealthPromptCopy.text,
+  'os_permission_authorized': false,
+  'health_reads_authorized': false,
+  'health_import_authorized': false,
+  'health_ai_authorized': false,
+};
+
+Map<String, Object?> _lease(int generation) => {
+  'mode': 'permission_lease_pending',
+  'generation': generation,
+  'permission': StagingHealthPromptCopy.steps,
+  'lease_id': '44444444-4444-4444-8444-444444444444',
+  'expires_at_ms': DateTime.now().millisecondsSinceEpoch + 30000,
+  'os_permission_authorized': false,
+  'health_reads_authorized': false,
+  'health_import_authorized': false,
+  'health_ai_authorized': false,
+};
+
+final class _FakePrompt implements StagingHealthPromptPlatform {
+  bool ready = true;
+  int requests = 0;
+  int cancels = 0;
+  FutureOr<StagingHealthPromptResult> Function() result =
+      () => StagingHealthPromptResult.granted;
+  @override
+  Future<bool> available() async => ready;
+  @override
+  Future<void> cancel() async { cancels++; }
+  @override
+  Future<StagingHealthPromptResult> request({
+    required String leaseId, required String token,
+    required int generation, required int expiresAtMs,
+  }) async {
+    requests++;
+    expect(leaseId, '44444444-4444-4444-8444-444444444444');
+    expect(token, contains('synthetic-signature'));
+    expect(generation, 1);
+    expect(expiresAtMs, greaterThan(DateTime.now().millisecondsSinceEpoch));
+    return result();
+  }
+}
+
 void main() {
   late StagingHealthServerCredentials? credentials;
   late _SyntheticTransport transport;
@@ -84,10 +134,12 @@ void main() {
 
   StagingHealthServerReview client({
     bool isStaging = true,
+    bool promptCandidate = false,
     String host = _host,
     String baseUrl = _origin,
   }) => StagingHealthServerReview.forTest(
     isStaging: isStaging,
+    promptCandidate: promptCandidate,
     host: host,
     baseUrl: baseUrl,
     isForeground: () => foreground,
@@ -383,6 +435,147 @@ void main() {
     expect(transport.requests.length, before);
     transport.respond = (_) => _reply(_metadata(1, false));
     expect(await review.status(), isNull);
+  });
+
+  Future<StagingHealthServerReview> reviewedClient({bool candidate = true}) async {
+    final review = client(promptCandidate: candidate);
+    transport.respond = (_) => _reply(_metadata(0, false));
+    final offer = (await review.beginReview())!;
+    transport.respond = (_) => _reply(_metadata(1, true));
+    expect((await review.confirmReview(offer))?.reviewGranted, true);
+    return review;
+  }
+
+  void promptProtocol() {
+    transport.respond = (request) {
+      if (request.url.path.endsWith('/permission-offer')) {
+        return _reply(_promptOffer(1));
+      }
+      if (request.url.path.endsWith('/permission-lease')) {
+        expect(jsonDecode(request.body), {
+          'accepted': true,
+          'copy_version': StagingHealthPromptCopy.version,
+          'copy_sha256': StagingHealthPromptCopy.sha256Hex,
+          'expected_generation': 1,
+        });
+        return _reply(_lease(1));
+      }
+      return _reply(_metadata(1, true));
+    };
+  }
+
+  test('permission candidate off and native gate unavailable cannot issue offer', () async {
+    final review = await reviewedClient(candidate: false);
+    final native = _FakePrompt();
+    final before = transport.requests.length;
+    expect(await review.beginPrompt(native), isNull);
+    expect(transport.requests.length, before);
+    expect(native.requests, 0);
+
+    final enabled = await reviewedClient();
+    native.ready = false;
+    final next = transport.requests.length;
+    expect(await enabled.beginPrompt(native), isNull);
+    expect(transport.requests.length, next);
+  });
+
+  test('separate exact disclosure required before a native permission prompt', () async {
+    final review = await reviewedClient();
+    final platform = _FakePrompt();
+    promptProtocol();
+    final offer = (await review.beginPrompt(platform))!;
+    expect(offer.copy, StagingHealthPromptCopy.text);
+    expect(platform.requests, 0);
+    expect(transport.requests.last.url.path, '/api/staging-health/permission-offer');
+    expect(await review.confirmPrompt(offer, platform), StagingHealthPromptResult.granted);
+    expect(platform.requests, 1);
+    expect(await review.confirmPrompt(offer, platform), StagingHealthPromptResult.unavailable);
+    expect(platform.requests, 1);
+    expect(transport.requests.any((r) => r.url.path.endsWith('/permission-lease/consume')), false);
+    // The fake native Activity is the consume boundary; Flutter never claims OS authorization.
+  });
+
+  test('permission denial reports only denial; no read or upload endpoint', () async {
+    final review = await reviewedClient();
+    final platform = _FakePrompt()..result = () => StagingHealthPromptResult.denied;
+    promptProtocol();
+    final offer = (await review.beginPrompt(platform))!;
+    expect(await review.confirmPrompt(offer, platform), StagingHealthPromptResult.denied);
+    expect(platform.requests, 1);
+    expect(transport.requests.every((r) =>
+        r.url.path.startsWith('/api/staging-health/')), true);
+  });
+
+  test('incorrect offer copy, step type or capability is denied', () async {
+    final review = await reviewedClient();
+    final platform = _FakePrompt();
+    for (final wrong in [
+      {..._promptOffer(1), 'copy_version': 'wrong'},
+      {..._promptOffer(1), 'copy': 'wrong'},
+      {..._promptOffer(1), 'permission': 'android.permission.health.READ_SLEEP'},
+      {..._promptOffer(1), 'os_permission_authorized': true},
+      {..._promptOffer(1), 'health_reads_authorized': true},
+    ]) {
+      transport.respond = (r) => r.url.path.endsWith('/permission-offer')
+          ? _reply(wrong) : _reply(_metadata(1, true));
+      expect(await review.beginPrompt(platform), isNull);
+    }
+    expect(platform.requests, 0);
+  });
+
+  test('expired, malformed or premature OS-authorized lease cannot launch', () async {
+    final platform = _FakePrompt();
+    for (final wrong in [
+      {..._lease(1), 'expires_at_ms': 1},
+      {..._lease(1), 'lease_id': 'bad'},
+      {..._lease(1), 'generation': 2},
+      {..._lease(1), 'os_permission_authorized': true},
+      {..._lease(1), 'health_import_authorized': true},
+    ]) {
+      final review = await reviewedClient();
+      promptProtocol();
+      final offer = (await review.beginPrompt(platform))!;
+      transport.respond = (_) => _reply(wrong);
+      expect(await review.confirmPrompt(offer, platform), StagingHealthPromptResult.unavailable);
+    }
+    expect(platform.requests, 0);
+  });
+
+  test('owner switch and revoked review prevent native permission request', () async {
+    final review = await reviewedClient();
+    final native = _FakePrompt();
+    promptProtocol();
+    final offer = (await review.beginPrompt(native))!;
+    credentials = _credentials(userId: _other, token: _token(owner: _other));
+    expect(await review.confirmPrompt(offer, native), StagingHealthPromptResult.unavailable);
+    expect(native.requests, 0);
+
+    credentials = _credentials();
+    final again = await reviewedClient();
+    promptProtocol();
+    final fresh = (await again.beginPrompt(native))!;
+    transport.respond = (_) => _reply(_metadata(2, false));
+    expect((await again.revokeReview())?.reviewGranted, false);
+    expect(await again.confirmPrompt(fresh, native), StagingHealthPromptResult.unavailable);
+    expect(native.requests, 0);
+  });
+
+  test('logout while OS dialog open discards grant result', () async {
+    final review = await reviewedClient();
+    final started = Completer<void>();
+    final completion = Completer<StagingHealthPromptResult>();
+    final native = _FakePrompt()..result = () {
+      started.complete();
+      return completion.future;
+    };
+    promptProtocol();
+    final offer = (await review.beginPrompt(native))!;
+    final pending = review.confirmPrompt(offer, native);
+    await started.future;
+    credentials = null;
+    review.cancelLocal();
+    completion.complete(StagingHealthPromptResult.granted);
+    expect(await pending, StagingHealthPromptResult.cancelled);
   });
 
   test('disposed client cannot capture credentials or send requests', () async {
