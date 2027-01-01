@@ -365,12 +365,19 @@ val verifyProdReleaseConfig by tasks.registering {
     }
 }
 
+// Internal AGP bundle*ClassesToRuntimeJar/CompileJar tasks are not Play
+// App Bundles. Preserve the signing/fixture refusal at the actual AAB,
+// package and sign tasks, while still validating the isolated stage origin
+// for all stage assemble/bundle tasks (including synthetic unit tests).
+fun isStagingAppBundleTask(name: String): Boolean =
+    Regex("^(bundleStaging(?:Debug|Release)?|(?:package|sign)Staging(?:Debug|Release)Bundle)$").matches(name)
+
 tasks.configureEach {
     if (name.startsWith("bundleProd") || name.startsWith("assembleProd")) {
         dependsOn(verifyProdReleaseConfig)
     }
-    if (name.startsWith("bundleStaging") || name.startsWith("assembleStaging")) {
-        doFirst { verifyEnvironment(staging = true, bundle = name.startsWith("bundleStaging")) }
+    if (name.startsWith("bundleStaging") || name.startsWith("assembleStaging") || isStagingAppBundleTask(name)) {
+        doFirst { verifyEnvironment(staging = true, bundle = isStagingAppBundleTask(name)) }
     }
     if (name.startsWith("bundleProd") || name.startsWith("assembleProd") ||
         name.startsWith("bundleLab") || name.startsWith("assembleLab")) {
