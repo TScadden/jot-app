@@ -51,7 +51,7 @@ jobs:
           [ "$STAGING_URL" = "https://$STAGING_HOST" ]
           [ "$STAGING_CERT_SHA256" != "3E:6A:0B:3B:0B:95:DD:4D:09:34:C0:04:CA:A9:43:6D:E4:52:62:6F:1D:3A:B8:73:A0:39:FA:06:E3:BA:AD:CE" ]
           [ "$STAGING_CERT_SHA256" != "8E:88:7B:9B:97:D0:B9:FA:2A:09:80:19:31:76:1B:7E:63:A7:0C:BC:5F:80:42:D0:D9:DC:CB:5E:13:5D:F1:3A" ]
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
