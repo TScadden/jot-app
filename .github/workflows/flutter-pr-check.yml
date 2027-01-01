@@ -1,4 +1,4 @@
-# Secret-free PR and exact-main verification. All four native Flutter
+# Secret-free PR and exact-main verification. All four complete-file Flutter
 # shards must pass the existing baseline gate and cover every discovered
 # suite exactly once. Keep the required "Flutter PR check" name stable.
 name: Flutter PR check
@@ -125,15 +125,20 @@ jobs:
       - name: Install locked dependencies
         working-directory: flutter
         run: flutter pub get --enforce-lockfile
-      - name: Test (baseline-gated native shard)
+      - name: Test (baseline-gated complete-file shard)
         working-directory: flutter
         env:
           SHARD: ${{ matrix.shard }}
         run: |
-          set -u
+          set -euo pipefail
           rm -f test-machine.json test-stderr.log test-exit.txt
+          # Do NOT use Flutter's native case-level sharding: it splits
+          # stateful widget suites across runners. Select whole test files.
+          python3 ../.github/scripts/shard_coverage.py --root . plan --shard "$SHARD" > shard-files.txt
+          mapfile -t files < shard-files.txt
+          [ "${#files[@]}" -gt 0 ]
           set +e
-          flutter test --machine --total-shards=4 --shard-index="$SHARD" > test-machine.json 2> test-stderr.log
+          flutter test --machine "${files[@]}" > test-machine.json 2> test-stderr.log
           echo $? > test-exit.txt
           set -e
           tail -n 30 test-stderr.log || true
