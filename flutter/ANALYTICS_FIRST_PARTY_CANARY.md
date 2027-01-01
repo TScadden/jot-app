@@ -1,0 +1,5 @@
+# First-party transport canary (synthetic only)
+
+Dependent on #521; no runtime, onboarding UI or consent migration changes. Tests only. The existing wrapper's injected sink and gate send a real Dart HTTP request to an in-process loopback fake endpoint using the server pilot's precise headers and compact JSON format. The simulated explicit optional pre-account consent is false until deliberately selected. No authenticated identity, real account or persisted settings; only fictional fixed event and arbitrary canary invalid properties. This test measures Dart host HTTP headers, not Android/physical device transport, actual staging listener, persistence, or real pre-onboarding UX.
+
+The real client remains source-held off. The server pilot requires a private synthetic key that must never be embedded in the app. Before real onboarding integration, review rate-safe anonymous enrollment, persisted versioned choice before account setup, logout/account switch handling, token expiry, offline revocation and privacy declarations. Do not convert a fixture choice to real consent. No third-party or actual telemetry.
