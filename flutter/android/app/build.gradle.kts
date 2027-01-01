@@ -391,6 +391,8 @@ tasks.configureEach {
 // still compiles against PermissionController for the Activity-owned
 // permission launcher it registers in onCreate.
 dependencies {
+    // Foreground-only staged Steps aggregate cancellation; same version as native bridge.
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     // Round 30: desugaring runtime for flutter_local_notifications.
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
     implementation("com.google.android.gms:play-services-wearable:18.2.0")
