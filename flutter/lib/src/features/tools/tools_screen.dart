@@ -816,7 +816,9 @@ class _ToolsScreenState extends State<ToolsScreen>
   void _moveResize(ToolTile tile, bool horizontal, bool reverse, double distance) {
     final preview = _resizePreview;
     if (preview == null || preview.id != tile.id ||
-        preview.horizontal != horizontal || preview.reverse != reverse) return;
+        preview.horizontal != horizontal || preview.reverse != reverse) {
+      return;
+    }
     if (preview.distance == distance) return;
     setState(() => _resizePreview = _ToolResizePreview(
         tile.id, horizontal, reverse, distance));
@@ -825,7 +827,9 @@ class _ToolsScreenState extends State<ToolsScreen>
   void _finishResize(ToolTile tile, bool horizontal, bool reverse, bool commit) {
     final preview = _resizePreview;
     if (preview == null || preview.id != tile.id ||
-        preview.horizontal != horizontal || preview.reverse != reverse) return;
+        preview.horizontal != horizontal || preview.reverse != reverse) {
+      return;
+    }
     setState(() => _resizePreview = null);
     if (commit) _resize(tile, horizontal: horizontal, step: preview.step);
   }
@@ -1131,17 +1135,22 @@ class _ToolsScreenState extends State<ToolsScreen>
     final cols = wide ? 6 : 4;
     final moreH = 88.0 + extra * 50;
 
-    Widget featuredCard(ToolTile tile, _CardSize size) => _slot(
+    Widget featuredCard(ToolTile tile) => _slot(
       tile,
-      (dragging, highlighted) => _FeaturedCard(
-        tile: tile,
-        showPremiumOutline: _showPremiumOutlines && tile.hasPremiumActions,
-        live: _live[tile.id],
-        size: size,
-        editMode: _editMode,
-        dragging: dragging,
-        highlighted: highlighted,
-        onTap: () => _onTileTap(tile),
+      (dragging, highlighted) => LayoutBuilder(
+        builder: (context, cell) => _FeaturedCard(
+          tile: tile,
+          showPremiumOutline: _showPremiumOutlines && tile.hasPremiumActions,
+          live: _live[tile.id],
+          // Only show the tall card's extra content once the animated
+          // geometry actually has space for it.
+          size: cell.maxHeight >= rowH * 2 + gap - 0.5
+              ? _CardSize.tall : _CardSize.regular,
+          editMode: _editMode,
+          dragging: dragging,
+          highlighted: highlighted,
+          onTap: () => _onTileTap(tile),
+        ),
       ),
     );
 
@@ -1156,31 +1165,32 @@ class _ToolsScreenState extends State<ToolsScreen>
           onTap: () => _onTileTap(tile),
         ));
       }
-      return _slot(tile, (dragging, highlighted) {
-        final span = _span(tile);
-        final proposed = _previewSpan(tile);
-        if (span.columns == 2 && span.rows == 2 &&
-            proposed.columns == 2 && proposed.rows == 2) {
-          return _FeaturedCard(
+      final unitWidth = (width - gap * (cols - 1)) / cols;
+      return _slot(tile, (dragging, highlighted) => LayoutBuilder(
+        builder: (context, cell) {
+          if (cell.maxWidth >= unitWidth * 2 + gap - 0.5 &&
+              cell.maxHeight >= moreH * 2 + gap - 0.5) {
+            return _FeaturedCard(
+              tile: tile,
+              showPremiumOutline: _showPremiumOutlines && tile.hasPremiumActions,
+              live: _live[tile.id],
+              size: _CardSize.regular,
+              editMode: _editMode,
+              dragging: dragging,
+              highlighted: highlighted,
+              onTap: () => _onTileTap(tile),
+            );
+          }
+          return _MoreTile(
             tile: tile,
             showPremiumOutline: _showPremiumOutlines && tile.hasPremiumActions,
-            live: _live[tile.id],
-            size: _CardSize.regular,
             editMode: _editMode,
             dragging: dragging,
             highlighted: highlighted,
             onTap: () => _onTileTap(tile),
           );
-        }
-        return _MoreTile(
-          tile: tile,
-          showPremiumOutline: _showPremiumOutlines && tile.hasPremiumActions,
-          editMode: _editMode,
-          dragging: dragging,
-          highlighted: highlighted,
-          onTap: () => _onTileTap(tile),
-        );
-      });
+        },
+      ));
     }
 
     Widget packed(List<ToolTile> tools, int columns, double unitHeight,
@@ -1257,10 +1267,7 @@ class _ToolsScreenState extends State<ToolsScreen>
 
     Widget featuredPacked(List<ToolTile> tiles) => packed(
       tiles, 2, rowH,
-      (tile) => featuredCard(
-        tile, _span(tile).rows == 2 && _previewSpan(tile).rows == 2
-            ? _CardSize.tall : _CardSize.regular,
-      ),
+      featuredCard,
     );
 
     return [

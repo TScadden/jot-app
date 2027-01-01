@@ -779,6 +779,43 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('height follows a held edge and settles to a saved grid only on Done',
+      (tester) async {
+    tester.view.physicalSize = const Size(420, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final store = _memoryStore();
+    await _pumpTools(tester, store, live: {
+      'habits': const ToolLive(value: '2', unit: '/2', caption: 'done today',
+          items: [ToolLiveItem('Physical therapy', true),
+            ToolLiveItem('Massage gun', true)]),
+    });
+    await tester.tap(find.byIcon(Icons.swap_vert));
+    await tester.pumpAndSettle();
+    final habits = find.byKey(const ValueKey('tools_cell_habits'));
+    final grip = find.byKey(const ValueKey('tools_resize_height_habits'));
+    final before = tester.getRect(habits);
+    final origin = tester.getCenter(grip);
+    final gesture = await tester.startGesture(origin);
+    await gesture.moveTo(origin + const Offset(0, -45));
+    await tester.pump();
+    final preview = tester.getRect(habits);
+    expect(preview.height, closeTo(before.height - 45, 1));
+    expect(preview.top, closeTo(before.top, 1));
+    expect(await store.loadSizes(), isEmpty);
+    await gesture.up();
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(tester.takeException(), isNull);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(habits).height, lessThan(preview.height));
+    expect(await store.loadSizes(), isEmpty);
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+    expect((await store.loadSizes())['habits'], const ToolTileSpan(1, 1));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('More tools can widen without affecting the featured cards',
       (tester) async {
     tester.view.physicalSize = const Size(420, 900);
