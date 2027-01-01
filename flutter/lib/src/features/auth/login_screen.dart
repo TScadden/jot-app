@@ -13,6 +13,7 @@ import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/features/auth/auth_top_logo_header.dart';
 import 'package:tabs_lab/src/features/auth/bandit_welcome_screen.dart';
+import 'package:tabs_lab/src/features/auth/staging_enrollment_dialog.dart';
 import 'package:tabs_lab/src/features/onboarding/bandit_onboarding_style.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/widgets/image_decode_bounds.dart';
@@ -461,33 +462,70 @@ class _LoginScreenState extends State<LoginScreen> {
         ageConfirmed: _ageConfirmed,
       );
       if (!mounted) return;
-      switch (result) {
-        case LoginSuccess success:
-          final store = widget.sessionStore ?? SessionStore();
-          await store.saveAuthenticatedSession(
-            token: success.token,
-            refreshToken: success.refreshToken,
-            email: success.email,
-            emailVerified: success.emailVerified,
-            userId: success.userId,
-          );
-          _seedIdentityFromResult(success);
-          if (!mounted) return;
-          setState(() => _isLoading = false);
-          // Analytics (Nov 28, 2026): account creation succeeded
-          // (email registration). Method enum only.
-          Analytics.capture(AnalyticsEvent.accountCreated, properties: {
-            'method': AnalyticsAuthMethod.email.wireName,
-          });
-          (widget.onRegisterSuccess ?? widget.onLoginSuccess)?.call(
-            (email: success.email, emailVerified: success.emailVerified),
-          );
-        case LoginFailure(:final message):
-          setState(() {
-            _isLoading = false;
-            _errorMessage = message;
-          });
+      await _handleRegistrationResult(result);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _isLoading = false;
+        _errorMessage = 'Something went wrong. Please try again.';
+      });
+    }
+  }
+
+  Future<void> _handleRegistrationResult(LoginResult result) async {
+    switch (result) {
+      case LoginSuccess success:
+        final store = widget.sessionStore ?? SessionStore();
+        await store.saveAuthenticatedSession(
+          token: success.token,
+          refreshToken: success.refreshToken,
+          email: success.email,
+          emailVerified: success.emailVerified,
+          userId: success.userId,
+        );
+        _seedIdentityFromResult(success);
+        if (!mounted) return;
+        setState(() => _isLoading = false);
+        // Analytics (Nov 28, 2026): account creation succeeded
+        // (email registration). Method enum only.
+        Analytics.capture(AnalyticsEvent.accountCreated, properties: {
+          'method': AnalyticsAuthMethod.email.wireName,
+        });
+        (widget.onRegisterSuccess ?? widget.onLoginSuccess)?.call(
+          (email: success.email, emailVerified: success.emailVerified),
+        );
+      case LoginFailure(:final message):
+        setState(() {
+          _isLoading = false;
+          _errorMessage = message;
+        });
+    }
+  }
+
+  Future<void> _onStandingEnrollmentPressed() async {
+    if (!TabsEnvironment.isStaging || _isLoading) return;
+    if (!_ageConfirmed) {
+      setState(() => _errorMessage =
+          'Tabs is for people 13 and older. You cannot create an account yet.');
+      return;
+    }
+    if (!await _confirmRegistrationTerms() || !mounted || _isLoading) return;
+    setState(() { _isLoading = true; _errorMessage = null; });
+    try {
+      final success = await showDialog<LoginSuccess>(
+        context: context,
+        builder: (_) => StagingEnrollmentDialog(
+          api: widget.authApi ?? AuthApiClient(),
+          initialEmail: _emailController.text.trim(),
+          ageConfirmed: _ageConfirmed,
+        ),
+      );
+      if (!mounted) return;
+      if (success == null) {
+        setState(() => _isLoading = false);
+        return;
       }
+      await _handleRegistrationResult(success);
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -1104,6 +1142,12 @@ class _LoginScreenState extends State<LoginScreen> {
             ),
             const SizedBox(height: 16),
           ],
+          if (TabsEnvironment.isStaging && _isRegisterMode && !_isForgotPasswordMode)
+            TextButton(
+              key: const ValueKey('stage_approved_email_signup'),
+              onPressed: _isLoading ? null : _onStandingEnrollmentPressed,
+              child: const Text('Use approved-email signup'),
+            ),
           _buildEmailField(),
           const SizedBox(height: 16),
           if (!_isForgotPasswordMode) ...[

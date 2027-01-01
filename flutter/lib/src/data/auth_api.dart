@@ -255,6 +255,102 @@ class AuthApiClient {
     );
   }
 
+  static final _enrollmentTokenShape = RegExp(r'^[0-9a-f]{64}$');
+  static final _enrollmentUuidShape = RegExp(
+      r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$');
+
+  bool get _standingEnrollmentReady => TabsEnvironment.isStaging &&
+      TabsEnvironment.validBuild && _baseUrl == TabsEnvironment.apiBaseUrl;
+
+  Future<http.Response?> _standingEnrollmentPost(
+      String step, Map<String, Object> body) async {
+    if (!_standingEnrollmentReady) return null;
+    try {
+      return await _client.post(
+        Uri.parse('$_baseUrl/api/auth/staging-enrollment/$step'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode(body),
+      ).timeout(const Duration(seconds: 20));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // A generic challenge is intentionally returned even for an unapproved
+  // address. Never infer or display allowlist membership from this step.
+  Future<String?> startStagingEnrollment({required String email}) async {
+    final response = await _standingEnrollmentPost('start', {'email': email});
+    if (response?.statusCode != 200) return null;
+    final challenge = _decodeJson(response!.body)['challenge'];
+    return challenge is String && _enrollmentTokenShape.hasMatch(challenge)
+        ? challenge : null;
+  }
+
+  Future<String?> verifyStagingEnrollment({
+    required String challenge,
+    required String code,
+  }) async {
+    if (!_enrollmentTokenShape.hasMatch(challenge) ||
+        !RegExp(r'^\d{6}$').hasMatch(code)) {
+      return null;
+    }
+    final response = await _standingEnrollmentPost('verify',
+        {'challenge': challenge, 'code': code});
+    if (response?.statusCode != 200) return null;
+    final proof = _decodeJson(response!.body)['proof'];
+    return proof is String && _enrollmentTokenShape.hasMatch(proof) ? proof : null;
+  }
+
+  Future<LoginResult> completeStagingEnrollment({
+    required String proof,
+    required String email,
+    required String password,
+    required bool ageConfirmed,
+  }) async {
+    const failure = LoginFailure(LoginFailureKind.server,
+        'Could not complete approved-email signup. Log in if already set up.');
+    if (!_enrollmentTokenShape.hasMatch(proof) || !ageConfirmed ||
+        password.length < 8 || utf8.encode(password).length > 72) {
+      return failure;
+    }
+    final response = await _standingEnrollmentPost('complete',
+        {'proof':proof,'password':password,'ageConfirmed':ageConfirmed});
+    if (response?.statusCode != 201) return failure;
+    try {
+      final body = _decodeJson(response!.body);
+      final token = body['token'];
+      final refresh = body['refreshToken'];
+      final owner = body['userId'];
+      final address = body['email'];
+      if (token is! String || refresh is! String ||
+          !RegExp(r'^[0-9a-f]{80}$').hasMatch(refresh) ||
+          owner is! String || !_enrollmentUuidShape.hasMatch(owner) ||
+          address is! String || address != email.trim().toLowerCase() ||
+          body['emailVerified'] != true) {
+        return failure;
+      }
+      final parts = token.split('.');
+      if (parts.length != 3) return failure;
+      final claims = jsonDecode(utf8.decode(base64Url.decode(
+          base64Url.normalize(parts[1]))));
+      // HTTPS is the authenticity boundary. Check the returned identity and
+      // stage family contract too; never persist an unexpected session.
+      if (claims is! Map<String, dynamic> ||
+          claims['iss'] != TabsEnvironment.apiBaseUrl ||
+          claims['userId'] != owner || claims['email'] != address ||
+          claims['securityVersion'] is! int ||
+          claims['stageSessionFamily'] is! String ||
+          !_enrollmentUuidShape.hasMatch(claims['stageSessionFamily'] as String)) {
+        return failure;
+      }
+      return LoginSuccess(token:token,refreshToken:refresh,userId:owner,
+          email:address,emailVerified:true,
+          googleConnected:false,appleConnected:false);
+    } catch (_) {
+      return failure;
+    }
+  }
+
   /// Round 24 — Google sign-in against the Tabs backend.
   ///
   /// Mirrors the native flow (`LoginScreen.kt` + `JotApi.kt`):
