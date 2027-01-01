@@ -418,8 +418,9 @@ class _OnboardingConnectionsScreenState
                     stagingPermissionTest: TabsEnvironment.isStaging &&
                             TabsEnvironment.stagingHealthPermissionCandidate &&
                             !widget.preAccount
-                        ? () => showStagingHealthPermissionTest(context,
-                            sessionStore: widget.sessionStore)
+                        ? (source) => showStagingHealthPermissionTest(context,
+                            sessionStore: widget.sessionStore,
+                            ouraSource: source == HealthPickerSource.oura)
                         : null,
                     // Preserve the existing legacy skip warning and the
                     // Android settings handoff; this is a visual picker only.
