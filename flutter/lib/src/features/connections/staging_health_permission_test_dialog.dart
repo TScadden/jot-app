@@ -11,6 +11,7 @@ import '../../data/tabs_environment.dart';
 Future<void> showStagingHealthPermissionTest(
   BuildContext context, {
   SessionStore? sessionStore,
+  bool ouraSource = false,
 }) async {
   if (!TabsEnvironment.isStaging ||
       !TabsEnvironment.stagingHealthPermissionCandidate) {
@@ -18,7 +19,10 @@ Future<void> showStagingHealthPermissionTest(
   }
   await showDialog<void>(
     context: context,
-    builder: (_) => StagingHealthPermissionTestDialog(sessionStore: sessionStore),
+    builder: (_) => StagingHealthPermissionTestDialog(
+      sessionStore: sessionStore,
+      previewSource: ouraSource ? StagingHealthPreviewSource.oura : StagingHealthPreviewSource.phone,
+    ),
   );
 }
 
@@ -30,12 +34,16 @@ class StagingHealthPermissionTestDialog extends StatefulWidget {
     this.sessionStore,
     this.review,
     this.platform = const AndroidStagingHealthPromptPlatform(),
+    this.previewSource = StagingHealthPreviewSource.phone,
+    this.previewEnabledForTest = false,
   });
 
   final SessionStore? sessionStore;
   // Test-only dependency injection; normal callers use the real guarded review.
   final StagingHealthServerReview? review;
   final StagingHealthPromptPlatform platform;
+  final StagingHealthPreviewSource previewSource;
+  final bool previewEnabledForTest;
 
   @override
   State<StagingHealthPermissionTestDialog> createState() =>
@@ -48,11 +56,17 @@ class _StagingHealthPermissionTestDialogState
   late final StagingHealthServerReview _review;
   StagingHealthServerReviewOffer? _reviewOffer;
   StagingHealthPromptOffer? _promptOffer;
+  StagingHealthPreviewOffer? _previewOffer;
+  StagingHealthStepsPreview? _previewResult;
+  bool _permissionGranted = false;
   String? _message;
   bool _busy = false;
   bool _launching = false;
   bool _reviewComplete = false;
   int _epoch = 0;
+
+  bool get _canPreview => (TabsEnvironment.stagingHealthLocalPreviewCandidate || widget.previewEnabledForTest) &&
+      widget.platform is StagingHealthPreviewPlatform;
 
   bool get _foreground => mounted &&
       WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
@@ -78,6 +92,9 @@ class _StagingHealthPermissionTestDialogState
     setState(() {
       _reviewOffer = null;
       _promptOffer = null;
+      _previewOffer = null;
+      _previewResult = null;
+      _permissionGranted = false;
       _reviewComplete = false;
       _message = message;
       _busy = false;
@@ -108,6 +125,9 @@ class _StagingHealthPermissionTestDialogState
       _message = null;
       _reviewOffer = null;
       _promptOffer = null;
+      _previewOffer = null;
+      _previewResult = null;
+      _permissionGranted = false;
     });
     final offer = await _review.beginReview();
     if (!_current(epoch)) return;
@@ -154,9 +174,12 @@ class _StagingHealthPermissionTestDialogState
     setState(() {
       _busy = false;
       _launching = false;
+      _permissionGranted = outcome == StagingHealthPromptResult.granted;
       _message = switch (outcome) {
         StagingHealthPromptResult.granted =>
-          'Steps permission granted. No health records were read or synced. This does not connect your Oura account.',
+          _canPreview
+              ? 'Steps permission granted. No records have been read yet. You can preview a one-time total locally.'
+              : 'Steps permission granted. No health records were read or synced. This does not connect your Oura account.',
         StagingHealthPromptResult.denied =>
           'Steps permission was not granted. No health records were read or synced.',
         StagingHealthPromptResult.cancelled =>
@@ -167,6 +190,59 @@ class _StagingHealthPermissionTestDialogState
     });
   }
 
+  Future<void> _beginPreview() async {
+    final platform = widget.platform;
+    if (_busy || !_canPreview || !_permissionGranted ||
+        platform is! StagingHealthPreviewPlatform) return;
+    final epoch = ++_epoch;
+    setState(() {
+      _busy = true;
+      _previewResult = null;
+      _previewOffer = null;
+      _message = null;
+    });
+    final preview = await _review.beginPreview(widget.previewSource, platform);
+    if (!_current(epoch)) return;
+    setState(() {
+      _busy = false;
+      _previewOffer = preview;
+      _message = preview == null
+          ? 'The staging local preview is not enabled for this account or build yet. No records were read.'
+          : null;
+    });
+  }
+
+  Future<void> _acceptPreview() async {
+    final offer = _previewOffer;
+    final platform = widget.platform;
+    if (_busy || offer == null || platform is! StagingHealthPreviewPlatform) return;
+    final epoch = ++_epoch;
+    setState(() {
+      _busy = true;
+      _previewOffer = null;
+      _previewResult = null;
+      _message = null;
+    });
+    final result = await _review.confirmPreview(offer, platform);
+    if (!_current(epoch)) return;
+    setState(() {
+      _busy = false;
+      _previewResult = result;
+      _message = switch (result.status) {
+        StagingHealthPreviewStatus.data => null,
+        StagingHealthPreviewStatus.noData => widget.previewSource == StagingHealthPreviewSource.oura
+            ? 'No Steps data shared by Oura was found for the last 24 hours. Check Oura → Settings → Data Sharing → Health Connect.'
+            : 'No Steps data was found in Health Connect for the last 24 hours.',
+        StagingHealthPreviewStatus.denied => 'Steps permission was not granted or was revoked. No records were read.',
+        StagingHealthPreviewStatus.unavailable => 'The local preview could not be verified. No data was retained.',
+        StagingHealthPreviewStatus.cancelled => 'The preview was cancelled. No data was retained.',
+      };
+      if (result.status == StagingHealthPreviewStatus.denied) {
+        _permissionGranted = false;
+      }
+    });
+  }
+
   Future<void> _revoke() async {
     if (_busy) return;
     final epoch = ++_epoch;
@@ -174,6 +250,9 @@ class _StagingHealthPermissionTestDialogState
       _busy = true;
       _promptOffer = null;
       _reviewOffer = null;
+      _previewOffer = null;
+      _previewResult = null;
+      _permissionGranted = false;
     });
     await widget.platform.cancel();
     final result = await _review.revokeReview();
@@ -201,6 +280,8 @@ class _StagingHealthPermissionTestDialogState
   Widget build(BuildContext context) {
     final review = _reviewOffer;
     final prompt = _promptOffer;
+    final preview = _previewOffer;
+    final count = _previewResult?.steps;
     return AlertDialog(
       title: const Text('Test Health Connect'),
       content: SingleChildScrollView(
@@ -209,9 +290,8 @@ class _StagingHealthPermissionTestDialogState
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'This is a staging-only Steps permission test. It does not '
-              'import tracker records, sync health data or share health '
-              'information with AI.',
+              'This is a staging-only Steps test. It does not import tracker records, '
+              'sync health data or share health information with AI.',
             ),
             if (review != null) ...[
               const SizedBox(height: 16),
@@ -220,6 +300,18 @@ class _StagingHealthPermissionTestDialogState
             if (prompt != null) ...[
               const SizedBox(height: 16),
               Text(prompt.copy),
+            ],
+            if (preview != null) ...[
+              const SizedBox(height: 16),
+              Text(preview.copy),
+            ],
+            if (count != null) ...[
+              const SizedBox(height: 16),
+              Text(widget.previewSource == StagingHealthPreviewSource.oura
+                  ? 'Steps shared by Oura · last 24 hours'
+                  : 'Health Connect steps · last 24 hours'),
+              Text('$count', style: Theme.of(context).textTheme.headlineMedium),
+              const Text('Local preview only. Not saved or synced.'),
             ],
             if (_message != null) ...[
               const SizedBox(height: 16),
@@ -248,12 +340,20 @@ class _StagingHealthPermissionTestDialogState
                 ? _acceptReview
                 : prompt != null
                     ? _acceptPrompt
-                    : _start,
+                    : preview != null
+                        ? _acceptPreview
+                        : _canPreview && _permissionGranted && _reviewComplete
+                            ? _beginPreview
+                            : _start,
             child: Text(review != null
                 ? 'Review and continue'
                 : prompt != null
                     ? 'Open Steps permission dialog'
-                    : 'Start permission test'),
+                    : preview != null
+                        ? 'Show local Steps preview'
+                        : _canPreview && _permissionGranted && _reviewComplete
+                            ? 'Preview steps locally'
+                            : 'Start permission test'),
           ),
       ],
     );
