@@ -145,6 +145,13 @@ class EnergyBatteryScreen extends StatelessWidget {
     BatteryPace.behind => 'Behind',
   };
 
+  // Preserve the existing whole-percent rounding, then show only the
+  // amount over 100 with a real minus sign (never a synthetic −0%).
+  static String _spentLabel(double? percent) {
+    final rounded = (percent ?? 0).round();
+    return rounded > 100 ? '−${rounded - 100}%' : '$rounded%';
+  }
+
   static String formatZoneMinutes(double minutes) {
     final total = minutes.round().clamp(0, 1000000);
     final hours = total ~/ 60;
@@ -291,7 +298,7 @@ class EnergyBatteryScreen extends StatelessWidget {
                         child: _RichFigureColumn(
                           key: spentKey,
                           label: 'Spent',
-                          value: '${(data.spentPercent ?? 0).round()}%',
+                          value: _spentLabel(data.spentPercent),
                           labelStyle: figureLabelStyle,
                           valueStyle: figureValueStyle,
                         ),
