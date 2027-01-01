@@ -426,15 +426,26 @@ void main() {
       expect(find.text('Connected Apps'), findsOneWidget);
       expect(find.text('Log out'), findsOneWidget);
       expect(find.text('Tabs v1.0'), findsOneWidget);
-      expect(find.text('Terms of Use'), findsOneWidget);
-      expect(find.text('Privacy Policy'), findsOneWidget);
+      expect(find.text('Terms'), findsOneWidget);
+      expect(find.text('Privacy'), findsOneWidget);
       expect(find.text('Reset Account Status'), findsOneWidget);
+      expect(find.text('Licenses'), findsOneWidget);
+      expect(find.byTooltip('Instagram'), findsOneWidget);
+      expect(find.byTooltip('Reddit'), findsOneWidget);
+      expect(tester.getTopLeft(find.text('Reset Account Status')).dy,
+          lessThan(tester.getTopLeft(find.text('Log out')).dy));
+      expect(tester.getTopLeft(find.text('Log out')).dy,
+          lessThan(tester.getTopLeft(find.text('Tabs v1.0')).dy));
+      expect(tester.getCenter(find.text('Terms')).dy,
+          tester.getCenter(find.text('Privacy')).dy);
+      expect(tester.getCenter(find.text('Privacy')).dy,
+          tester.getCenter(find.text('Licenses')).dy);
       // Admin-only rows stay hidden for a free account.
       expect(find.text('Tabs Live Beta'), findsNothing);
       expect(find.text('Developer Terminal Options'), findsNothing);
     });
 
-    testWidgets('terms and privacy open native URLs', (tester) async {
+    testWidgets('legal and social links open exact native URLs', (tester) async {
       final launched = <Uri>[];
       final backend = FakeSettingsBackend()..pullBody = pull();
       await pumpSettings(tester, host(screen(
@@ -442,13 +453,19 @@ void main() {
           store: fakeStore(<String, String>{}),
           launched: launched)));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Terms of Use'));
-      await tester.tap(find.text('Privacy Policy'));
+      await tester.tap(find.text('Terms'));
+      await tester.tap(find.text('Privacy'));
+      expect(launched.length, 2);
+      await tester.tap(find.byTooltip('Instagram'));
+      await tester.tap(find.byTooltip('Reddit'));
+      expect(launched.length, 4);
       expect(
           launched.map((u) => u.toString()),
           containsAll([
             'https://api.jottracker.com/terms.html',
             'https://api.jottracker.com/privacy.html',
+            'https://www.instagram.com/tabs_app',
+            'https://www.reddit.com/u/TabsApp/s/3PpiZ6c5fN',
           ]));
     });
 
@@ -1281,6 +1298,30 @@ void main() {
       ]);
       expect(session.token, isNull);
       expect(loggedOut, isTrue);
+    });
+
+    testWidgets('reset still requires confirmation; cancel has no effect',
+        (tester) async {
+      final session = FakeSessionStore()
+        ..token = 'tok'
+        ..email = 'a@example.com';
+      final backend = FakeSettingsBackend(sessionStore: session);
+      var loggedOut = false;
+      await pumpSettings(tester, host(screen(
+        backend: backend,
+        store: fakeStore(<String, String>{}),
+        onLogout: () => loggedOut = true,
+      )));
+      await tester.tap(find.byKey(const ValueKey('reset_account_status')));
+      await tester.pumpAndSettle();
+      expect(find.text('Reset Account Status?'), findsOneWidget);
+      expect(backend.events, isEmpty);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(backend.events, isEmpty);
+      expect(backend.deleteCalls, 0);
+      expect(session.token, 'tok');
+      expect(loggedOut, isFalse);
     });
 
     testWidgets(
