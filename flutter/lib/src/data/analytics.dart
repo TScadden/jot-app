@@ -1,4 +1,4 @@
-import 'package:tabs_lab/src/data/tabs_environment.dart';
+import 'package:tabs_lab/src/data/first_party_analytics_config.dart';
 import 'dart:async';
 import 'dart:io' show Platform;
 
@@ -194,10 +194,8 @@ class Analytics {
   /// Deliberately impossible to activate by a runtime or CI flag alone.
   /// A separate review of the native envelope, consent, proxy/IP handling,
   /// provider controls and disclosures must change this source latch.
-  static const bool activationReviewed = false;
-  static const bool buildEnabled = activationReviewed &&
-      TabsEnvironment.name == 'production' &&
-      bool.fromEnvironment('POSTHOG_ENABLED', defaultValue: false);
+  static const bool activationReviewed = false; // Legacy native SDK remains held forever.
+  static const bool buildEnabled = FirstPartyAnalyticsConfig.enabled;
 
   /// The approved provider endpoint for a separately reviewed relay. Neither
   /// a project token nor a destination is accepted by this app runtime.
@@ -593,6 +591,7 @@ class Analytics {
     if (!_bootstrapped || !_gateOpen) return;
     final clean = validateProperties(event.wireName, properties);
     if (clean == null) return;
+    if (_pending.length >= 64) return; // bounded, never persisted
     _pending.add((event.wireName, {..._globalProperties(), ...clean}));
     scheduleMicrotask(() => unawaited(_flush()));
   }

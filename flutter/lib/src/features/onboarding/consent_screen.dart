@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../settings/optional_analytics_link.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'package:tabs_lab/src/features/onboarding/onboarding_header.dart';
@@ -311,6 +312,7 @@ class OnboardingConsentScreen extends StatelessWidget {
                   ),
                 ],
               ),
+              OptionalAnalyticsLink(preAccount: preAccount),
               Padding(
                 padding: const EdgeInsets.only(top: 16, bottom: 12),
                 child: Row(

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'analytics.dart';
+import 'first_party_analytics_transport.dart';
 import 'session_store.dart';
 import 'settings_store.dart';
 
@@ -11,10 +12,16 @@ class AnalyticsConsentController {
   AnalyticsConsentController({
     SettingsStore? settings,
     Future<int?> Function()? sessionGeneration,
-  }) : _settings = settings ?? SettingsStore(),
+    FirstPartyAnalyticsTransport? transport,
+  }) : _injectedTransport = transport,
+       _settings = settings ?? SettingsStore(),
        _sessionGeneration = sessionGeneration ?? _activeSessionGeneration;
 
   final SettingsStore _settings;
+  final FirstPartyAnalyticsTransport? _injectedTransport;
+  static FirstPartyAnalyticsTransport? _activeTransport;
+  FirstPartyAnalyticsTransport? get _transport => _injectedTransport ?? _activeTransport;
+  bool get requiresEnrollmentPass => _transport != null && !_transport!.hasActiveGrant;
   final Future<int?> Function() _sessionGeneration;
 
   // Serializes writes even if settings routes overlap. Disabling closes the
@@ -53,28 +60,41 @@ class AnalyticsConsentController {
   Future<bool> isGrantedFor(int generation) async =>
       await grantedGeneration() == generation;
 
-  Future<bool> enabled() async => await grantedGeneration() != null;
+  Future<bool> enabled() async => await grantedGeneration() != null &&
+      (_transport == null || _transport!.hasActiveGrant);
+
+  Future<bool> anonymousChoiceEnabled() async => await anonymousEnabled() &&
+      (_transport == null || _transport!.hasActiveGrant);
 
   /// Returns the actual persisted new choice. Callers show a save error if
   /// storage was unavailable, never silently claim a positive grant.
-  Future<bool> setChoice(bool enabled) {
+  Future<bool> setChoice(bool enabled, {String? enrollmentPass}) {
     final revision = ++_revision;
     if (!enabled) {
       unawaited(Analytics.setEnabled(false));
+      unawaited(_transport?.revoke() ?? Future<void>.value());
     }
     final write = _writes.then((_) async {
       if (revision != _revision) return false;
       if (!enabled) {
         await _settings.setUsageAnalyticsEnabled(false);
+        await _settings.setAnonymousAnalyticsEnabled(false);
         return false;
       }
       final generation = await _sessionGeneration();
       if (revision != _revision) return false;
       if (generation == null) throw StateError('Usage analytics unavailable');
-      await _settings.setUsageAnalyticsEnabled(true, sessionGeneration: generation);
+      final transport = _transport;
+      if (transport != null && !transport.hasActiveGrant &&
+          (enrollmentPass == null || !await transport.enroll(enrollmentPass))) return false;
+      if (revision != _revision) { await transport?.revoke(); return false; }
+      try {
+        await _settings.setUsageAnalyticsEnabled(true, sessionGeneration: generation);
+      } catch (_) { await transport?.revoke(); rethrow; }
       if (revision != _revision ||
           !await isGrantedFor(generation) ||
           revision != _revision) {
+        await transport?.revoke();
         return false;
       }
       await Analytics.setEnabled(true,
@@ -85,20 +105,84 @@ class AnalyticsConsentController {
     return write;
   }
 
-  /// Use on app startup; a denied/unavailable session never initializes the
-  /// SDK. Even a grant cannot bypass the separate hard release hold.
+  Future<bool> anonymousEnabled() async {
+    try {
+      return await _sessionGeneration() == null &&
+          await _settings.getAnonymousAnalyticsEnabled() &&
+          await _sessionGeneration() == null;
+    } catch (_) { return false; }
+  }
+
+  /// Independent optional pre-account choice. No auth or account ID is
+  /// available; no previous steps are reconstructed. Authentication
+  /// changes revoke this scope, rather than attaching it to a new owner.
+  Future<bool> setAnonymousChoice(bool enabled, {String? enrollmentPass}) {
+    final revision = ++_revision;
+    if (!enabled) {
+      unawaited(Analytics.setEnabled(false));
+      unawaited(_transport?.revoke() ?? Future<void>.value());
+    }
+    final work = _writes.then((_) async {
+      if (revision != _revision) return false;
+      if (!enabled) {
+        await _settings.setAnonymousAnalyticsEnabled(false);
+        return false;
+      }
+      if (await _sessionGeneration() != null) return false;
+      final transport = _transport;
+      if (transport != null && !transport.hasActiveGrant &&
+          (enrollmentPass == null || !await transport.enroll(enrollmentPass))) return false;
+      if (revision != _revision) { await transport?.revoke(); return false; }
+      try { await _settings.setAnonymousAnalyticsEnabled(true); }
+      catch (_) { await transport?.revoke(); rethrow; }
+      if (revision != _revision || !await anonymousEnabled()) {
+        await transport?.revoke();
+        return false;
+      }
+      await Analytics.setEnabled(true, consentVerifier: anonymousEnabled);
+      return revision == _revision && await anonymousEnabled();
+    });
+    _writes = work.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return work;
+  }
+
+  static void revokeForSessionChange() {
+    // Close synchronously; a serialized persistent decline and revoke
+    // cannot inherit consent from the previous local account or anonymous
+    // signup. No account identifier is passed to the transport.
+    Analytics.revokeForSessionChange();
+    final revision = ++_revision;
+    unawaited(_activeTransport?.revoke() ?? Future<void>.value());
+    final work = _writes.then((_) async {
+      if (revision != _revision) return;
+      try {
+        final settings = SettingsStore();
+        await settings.setAnonymousAnalyticsEnabled(false);
+        await settings.setUsageAnalyticsEnabled(false);
+      } catch (_) {}
+    });
+    _writes = work.then<void>((_) {}, onError: (Object _,StackTrace _) {});
+  }
+
+  /// App startup: only the explicit independently reviewed first-party
+  /// configuration can create a transport; no native SDK is initialized.
   Future<void> bootstrap() async {
-    if (!Analytics.buildEnabled) {
-      // Avoid extra secure-store / auth-lock I/O on the startup path while
-      // the release hold is in place. Settings loads the choice on demand.
+    final transport = _injectedTransport ?? FirstPartyAnalyticsTransport.fromBuild();
+    _activeTransport = transport;
+    if (transport == null) {
       await Analytics.bootstrap(usageEnabled: false);
       return;
     }
     final generation = await grantedGeneration();
+    final anonymous = generation == null && await anonymousEnabled();
+    final granted = generation != null || anonymous;
+    final restored = await transport.restore(consent: granted);
     await Analytics.bootstrap(
-      usageEnabled: generation != null,
-      consentVerifier: () async =>
-          generation != null && await isGrantedFor(generation),
+      usageEnabled: granted && restored,
+      sink: transport.capture,
+      sdkGate: (enabled) async { if (!enabled) await transport.revoke(); },
+      consentVerifier: () async => transport.hasActiveGrant &&
+        (generation != null ? await isGrantedFor(generation) : await anonymousEnabled()),
     );
   }
 }

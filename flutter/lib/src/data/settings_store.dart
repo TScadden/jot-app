@@ -92,7 +92,8 @@ class SettingsStore extends ChangeNotifier {
   // auth generation, never an email, account ID, token or analytics property.
   static const usageAnalyticsKey = 'settings_usage_analytics_enabled';
   static const usageAnalyticsConsentKey = 'settings_usage_analytics_consent';
-  static const usageAnalyticsConsentVersion = 'v1';
+  static const usageAnalyticsConsentVersion = 'v2-first-party';
+  static const anonymousAnalyticsConsentKey = 'settings_anonymous_analytics_consent';
   // Opening sound (Dec 2, 2026): the Settings → Customize
   // "Opening sound" toggle for the opening splash's one
   // heartbeat. Default ON (the shipped behavior). Device-only
@@ -377,6 +378,22 @@ class SettingsStore extends ChangeNotifier {
       v ? '$usageAnalyticsConsentVersion:$sessionGeneration:granted'
         : '$usageAnalyticsConsentVersion:declined',
     );
+    notifyListeners();
+  }
+
+  /// Explicit pre-account consent, separate from every account or auth
+  /// generation. No legacy or post-account preference can imply this choice.
+  Future<bool> getAnonymousAnalyticsEnabled() async {
+    try {
+      return await _read(anonymousAnalyticsConsentKey) ==
+          '$usageAnalyticsConsentVersion:anonymous:granted';
+    } catch (_) { return false; }
+  }
+
+  Future<void> setAnonymousAnalyticsEnabled(bool value) async {
+    await _write(anonymousAnalyticsConsentKey, value
+        ? '$usageAnalyticsConsentVersion:anonymous:granted'
+        : '$usageAnalyticsConsentVersion:anonymous:declined');
     notifyListeners();
   }
 
@@ -980,6 +997,7 @@ class SettingsStore extends ChangeNotifier {
       themeModeKey,
       usageAnalyticsKey,
       usageAnalyticsConsentKey,
+      anonymousAnalyticsConsentKey,
       openingSoundKey,
       userContextHiddenKey,
       checkInReminderKey,

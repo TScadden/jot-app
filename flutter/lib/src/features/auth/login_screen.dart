@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import '../settings/optional_analytics_link.dart';
 import 'package:sign_in_with_apple/sign_in_with_apple.dart';
 import 'package:tabs_lab/src/data/analytics.dart';
 import 'package:tabs_lab/src/data/apple_sign_in_service.dart';
@@ -964,6 +965,7 @@ class _LoginScreenState extends State<LoginScreen> {
                           _buildCard(),
                           const SizedBox(height: 10),
                           _buildTermsLine(),
+                          const OptionalAnalyticsLink(preAccount: true),
                         ],
                       ),
                     ),

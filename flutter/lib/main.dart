@@ -369,7 +369,7 @@ Future<void> _bootstrap() async {
         // auth generation. Native initialization stays hard-disabled pending
         // the separate privacy/activation review.
         try {
-          PatternsCacheSession.authChanges.addListener(Analytics.revokeForSessionChange);
+          PatternsCacheSession.authChanges.addListener(AnalyticsConsentController.revokeForSessionChange);
           await AnalyticsConsentController().bootstrap();
         } catch (_) {
           // App start continues identically without analytics.
@@ -1043,6 +1043,7 @@ class _AppFlowState extends State<AppFlow>
   /// ruling 4). The post-account decline (_onConsentDecline) is
   /// untouched.
   void _onPreAccountDecline() {
+    unawaited(AnalyticsConsentController().setAnonymousChoice(false).then<void>((_) {}, onError: (Object _, StackTrace __) {}));
     if (!mounted) return;
     setState(() {
       _preAccountMode = false;
@@ -1064,7 +1065,7 @@ class _AppFlowState extends State<AppFlow>
   // _onLoginSuccess / _onRegisterSuccess), so wiping here is
   // outcome-identical and keeps reset behavior exact.
   void _onLogout() {
-    Analytics.revokeForSessionChange();
+    AnalyticsConsentController.revokeForSessionChange();
     _foregroundLogRetry.stop();
     _foregroundHabitRetry.stop();
     // Push infrastructure (Dec 3, 2026) — logout token cleanup.

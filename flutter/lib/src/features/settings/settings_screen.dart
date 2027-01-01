@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'optional_analytics_link.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -8577,7 +8578,12 @@ class _SettingsScreenState extends State<SettingsScreen>
       if (!enabled) _usageAnalytics = false;
     });
     try {
-      final saved = await _analyticsConsent.setChoice(enabled);
+      String? pass;
+      if (enabled && _analyticsConsent.requiresEnrollmentPass) {
+        pass = await requestAnalyticsEnrollmentPass(context);
+        if (pass == null || !mounted) return;
+      }
+      final saved = await _analyticsConsent.setChoice(enabled, enrollmentPass: pass);
       if (mounted) setState(() => _usageAnalytics = saved);
       if (enabled && !saved && mounted) {
         _snack('Could not save usage analytics preference');
@@ -8597,10 +8603,10 @@ class _SettingsScreenState extends State<SettingsScreen>
     _card([
       _toggleRow(
         'Usage analytics',
-        'Optional. Allow selected feature interactions, '
-        'app version, OS category, language, appearance and plan status to be '
-        'sent to PostHog to improve Tabs. No health records, text you enter, '
-        'account identifiers or session recordings. You can change this anytime.',
+        'Optional. Share basic counts of app features and onboarding steps with Tabs. '
+        'No health records, text you enter, account identifiers or session recordings. '
+        'Combined counts cannot be linked back or removed individually. '
+        'You can change this anytime.',
         _usageAnalytics,
         _privacyConsentLoaded && !_privacyConsentSaving
             ? _saveAnalyticsConsent
