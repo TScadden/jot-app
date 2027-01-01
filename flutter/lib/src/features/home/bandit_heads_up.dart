@@ -135,7 +135,6 @@ class _BanditHeadsUpState extends State<BanditHeadsUp>
 
   void _reconcile() {
     if (!mounted) return;
-    debugPrint('HEADS reconcile foreground=$_foreground stage=$_stageVisible eligible=${widget.eligible} insight=${widget.insight != null} receipt=${widget.receipt != null} visible=$_visible claim=$_claiming attempted=${_attempted != null} delay=${_delay != null}');
     if (!_visible) {
       _delay?.cancel();
       _delay = null;
@@ -154,7 +153,6 @@ class _BanditHeadsUpState extends State<BanditHeadsUp>
   }
 
   Future<void> _present() async {
-    debugPrint('HEADS present mounted=$mounted visible=$_visible claiming=$_claiming');
     if (!mounted || !_visible || _claiming) return;
     final receipt = widget.receipt;
     final generation = _generation;
@@ -166,7 +164,6 @@ class _BanditHeadsUpState extends State<BanditHeadsUp>
     } catch (_) {
       // Fail closed: no durable receipt, no bubble.
     }
-    debugPrint('HEADS claimed=$claimed mounted=$mounted visible=$_visible');
     if (!mounted || generation != _generation) return;
     _claiming = false;
     if (!claimed || !_visible || receipt != widget.receipt) return;
