@@ -25,7 +25,9 @@ jobs:
       - name: Fail closed without approved private origin and separate signing fingerprint
         run: |
           set -euo pipefail
-          [ -n "$STAGING_HOST" ] && [ -n "$STAGING_URL" ] && [ -n "$STAGING_CERT_SHA256" ]
+          [ -n "$STAGING_HOST" ]
+          [ -n "$STAGING_URL" ]
+          [ -n "$STAGING_CERT_SHA256" ]
           [[ "$STAGING_HOST" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+\.ts\.net$ ]]
           [ "$STAGING_URL" = "https://$STAGING_HOST" ]
           [ "$STAGING_CERT_SHA256" != "3E:6A:0B:3B:0B:95:DD:4D:09:34:C0:04:CA:A9:43:6D:E4:52:62:6F:1D:3A:B8:73:A0:39:FA:06:E3:BA:AD:CE" ]
@@ -44,7 +46,8 @@ jobs:
           STAGING_PASSWORD: ${{ secrets.TABS_STAGING_UPLOAD_KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
-          [ -n "$STAGING_KEYSTORE" ] && [ -n "$STAGING_PASSWORD" ]
+          [ -n "$STAGING_KEYSTORE" ]
+          [ -n "$STAGING_PASSWORD" ]
           umask 077
           printf '%s' "$STAGING_KEYSTORE" | base64 -d > flutter/android/app/staging-upload.keystore
           {
@@ -76,9 +79,11 @@ jobs:
           BADGING=$("$AAPT2" dump badging "$APK")
           grep -q "^package: name='com.notel.notel.staging' " <<< "$BADGING"
           grep -q "^application-label:'Tabs Staging'" <<< "$BADGING"
-          grep -q 'ic_staging_launcher' <<< "$BADGING"
-          ! grep -q 'android.permission.health\.' <<< "$BADGING"
-          ! grep -q 'android.permission.READ_CALENDAR\|android.permission.WRITE_CALENDAR' <<< "$BADGING"
+          "$AAPT2" dump resources "$APK" > "$RUNNER_TEMP/staging-apk-resources.txt"
+          grep -F 'mipmap/ic_staging_launcher' "$RUNNER_TEMP/staging-apk-resources.txt"
+          if grep -qE 'android.permission.health\.|android.permission.(READ_CALENDAR|WRITE_CALENDAR)' <<< "$BADGING"; then
+            echo "::error::Staging APK declares real data permissions."; exit 1
+          fi
           "$APKSIGNER" verify "$APK"
           # Verify the AAB itself, not only the sibling APK. Same pinned
           # bundletool and digest already used by the production archive.
@@ -88,10 +93,13 @@ jobs:
           PKG=$(java -jar "$BT" dump manifest --bundle="$AAB" --xpath="/manifest/@package" | tr -d '[:space:]')
           LABEL=$(java -jar "$BT" dump manifest --bundle="$AAB" --xpath="/manifest/application/@android:label" | tr -d '\r\n')
           VC=$(java -jar "$BT" dump manifest --bundle="$AAB" --xpath="/manifest/@android:versionCode" | tr -d '[:space:]')
-          [ "$PKG" = com.notel.notel.staging ] && [ "$LABEL" = "Tabs Staging" ] && [ "$VC" = "$VERSION_CODE" ]
+          [ "$PKG" = com.notel.notel.staging ]
+          [ "$LABEL" = "Tabs Staging" ]
+          [ "$VC" = "$VERSION_CODE" ]
           java -jar "$BT" dump manifest --bundle="$AAB" > "$RUNNER_TEMP/staging-manifest.xml"
-          ! grep -q 'android.permission.health\.' "$RUNNER_TEMP/staging-manifest.xml"
-          ! grep -qE 'android.permission.(READ_CALENDAR|WRITE_CALENDAR)|WatchNoteListener|WatchRefreshListener' "$RUNNER_TEMP/staging-manifest.xml"
+          if grep -qE 'android.permission.health\.|android.permission.(READ_CALENDAR|WRITE_CALENDAR)|WatchNoteListener|WatchRefreshListener' "$RUNNER_TEMP/staging-manifest.xml"; then
+            echo "::error::Staging bundle declares real data access."; exit 1
+          fi
           ACTUAL=$(keytool -printcert -jarfile "$AAB" | grep -i 'SHA256:' | awk '{print $2}')
           [ "$ACTUAL" = "$STAGING_CERT_SHA256" ]
       - name: Archive staging AAB only (never publish)
