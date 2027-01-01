@@ -27,7 +27,6 @@ import 'package:tabs_lab/src/features/tools/blood_pressure_tool_screen.dart';
 import 'package:tabs_lab/src/features/tools/body_info_screen.dart';
 import 'package:tabs_lab/src/features/tools/food_screen.dart';
 import 'package:tabs_lab/src/features/tools/habits_screen.dart';
-import 'package:tabs_lab/src/features/tools/health_coach_screen.dart';
 import 'package:tabs_lab/src/features/tools/key_metrics_screen.dart';
 import 'package:tabs_lab/src/features/tools/lists_screen.dart';
 import 'package:tabs_lab/src/features/tools/notes_screen.dart';
@@ -250,7 +249,7 @@ void main(){
         'Habits':HabitsScreen,'Water':WaterScreen,'Blood Pressure':BloodPressureToolScreen,
         'Runs':RunsToolScreen,'Reminders':RemindersScreen,'Lists':ListsScreen,'Notes':NotesScreen,
         'Project Focus':ProjectFocusScreen,'Body Info':BodyInfoScreen,'Tips and Tricks':TipsTricksScreen,
-        'Health Coach':HealthCoachScreen,'Key Metrics':KeyMetricsScreen,'Trends':TrendsScreen,
+        'Key Metrics':KeyMetricsScreen,'Trends':TrendsScreen,
         'Food':FoodToolScreen,'Research':ResearchToolScreen,
       };
       for(final item in routes.entries){
