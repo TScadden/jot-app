@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 
@@ -87,7 +88,7 @@ class _BanditHeadsUpState extends State<BanditHeadsUp>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _stageVisible = TickerMode.of(context) &&
+    _stageVisible = TickerMode.valuesOf(context).enabled &&
         (ModalRoute.of(context)?.isCurrent ?? true);
     final nextScroll = Scrollable.maybeOf(context)?.position;
     if (!identical(_scroll, nextScroll)) {
@@ -141,7 +142,9 @@ class _BanditHeadsUpState extends State<BanditHeadsUp>
       return;
     }
     if (_shown || _claiming || _attempted == widget.receipt ||
-        _delay != null) return;
+        _delay != null) {
+      return;
+    }
     _delay = Timer(MediaQuery.maybeDisableAnimationsOf(context) == true
         ? Duration.zero : _settle, () {
       _delay = null;

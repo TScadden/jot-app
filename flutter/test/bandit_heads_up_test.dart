@@ -1,7 +1,20 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:tabs_lab/src/data/correlation_engine.dart' show energyDayLabel;
+import 'package:tabs_lab/src/data/health_history_queries.dart' show historyDateStr;
+import 'package:tabs_lab/src/data/log_entry_outbox.dart';
+import 'package:tabs_lab/src/data/tabs_backend.dart';
+import 'package:tabs_lab/src/data/weather_api.dart';
+import 'package:tabs_lab/src/features/home/home_screen.dart';
+import 'package:tabs_lab/src/features/home/home_checkin_strip.dart';
+import 'package:tabs_lab/src/features/tools/health_coach_screen.dart';
+
+import 'test_helpers.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/features/home/bandit_heads_up.dart';
@@ -236,5 +249,130 @@ void main() {
     await tester.tap(bubble);
     await tester.pump();
     expect(bubble, findsNothing);
+  });
+
+  testWidgets('real Home check-in opens the heads-up slot only after a saved 3/5',
+      (tester) async {
+    TabsBackend.debugResetSharedCaches();
+    final history = HealthHistoryStore.instance;
+    final historyDisk = <String, String>{};
+    final outboxDisk = <String, String>{};
+    final outbox = LogEntryOutbox.instance;
+    history.debugReset();
+    history.debugSetStore(
+      read: (key) async => historyDisk[key],
+      write: (key, value) async => historyDisk[key] = value,
+      delete: (key) async => historyDisk.remove(key),
+    );
+    outbox.debugReset();
+    outbox.debugSetStore(
+      read: (key) async => outboxDisk[key],
+      write: (key, value) async => outboxDisk[key] = value,
+      delete: (key) async => outboxDisk.remove(key),
+    );
+    addTearDown(() {
+      history.debugReset();
+      outbox.debugReset();
+      TabsBackend.debugResetSharedCaches();
+    });
+    final now = DateTime.now();
+    final date = historyDateStr(now);
+    await history.clearIfOwnerMismatch(_owner);
+    await history.mergeFillGaps([
+      DailyBiometrics(date: date, sleepMinutes: 310, hrvRmssdMs: 55)
+    ]);
+    expect(await history.persistScore(date, dailyScore: 64,
+        scoreSleep: 52, scoreHrv: 80), isTrue);
+    expect(history.ownerEmail, _owner);
+
+    final posts = <Map<String, dynamic>>[];
+    final backend = TabsBackend(
+      sessionStore: FakeSessionStore()..token = 'headsup-fixture'..email = _owner,
+      client: MockClient((request) async {
+        if (request.url.path == '/api/sync/pull') {
+          return http.Response(jsonEncode({
+            'entries': [],
+            'categories': [{
+              'id': 6, 'name': 'Mood & Energy', 'icon': 'Mood',
+              'colorHex': '#FFD93D', 'isDefault': true, 'sortOrder': 6,
+            }],
+            'profile': {'currentStreak': 3, 'bestStreak': 9},
+          }), 200);
+        }
+        if (request.url.path == '/api/sync/entries' &&
+            request.method == 'POST') {
+          posts.add(jsonDecode(request.body) as Map<String, dynamic>);
+          return http.Response('{}', 200);
+        }
+        return http.Response('not found', 404);
+      }),
+    );
+    final weather = WeatherApiClient(client: MockClient((request) async {
+      return request.url.host == 'ipinfo.io'
+        ? http.Response('{"city":"Orem","loc":"40.2969,-111.6946","country":"US"}', 200)
+        : http.Response('{"current":{"temperature_2m":70.0,"weather_code":2,"is_day":1}}', 200);
+    }));
+    await tester.pumpWidget(MaterialApp(home: HomeScreen(
+      email: _owner, tabsBackend: backend, weatherApi: weather,
+      logEntryOutbox: outbox, settingsStore: store,
+      healthHistoryStore: history, dailyScoreSnapshotCapture: ({bool force = false}) async => true,
+    )));
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.byType(HomeCheckInStrip), findsOneWidget);
+    expect(bubble, findsNothing);
+    expect(disk.keys.where((k) => k.startsWith('bandit_heads_up_seen_')), isEmpty);
+    await tester.tap(find.descendant(
+      of: find.byType(HomeCheckInStrip), matching: find.text('3')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump();
+    expect(posts, isNotEmpty);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    // The real check-in uses the 4 AM energy-day boundary. A closing-day
+    // check-in before that boundary must not unlock the new night's score.
+    if (energyDayLabel(now.millisecondsSinceEpoch) == date) {
+      expect(find.text(_message), findsOneWidget);
+      expect(bubble, findsOneWidget);
+      expect(tester.getTopLeft(bubble).dy,
+          greaterThan(tester.getBottomLeft(find.byKey(const ValueKey('home_bandit_bar'))).dy));
+      expect(disk.keys.where((k) => k.startsWith('bandit_heads_up_seen_')),
+          hasLength(1));
+      await tester.tap(bubble);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.byType(HealthCoachScreen), findsOneWidget);
+      expect(tester.widget<HealthCoachScreen>(find.byType(HealthCoachScreen)).initialDraft, _draft);
+    } else {
+      expect(bubble, findsNothing);
+    }
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('new Bandit chat preloads an editable draft without sending',
+      (tester) async {
+    var providerRequests = 0;
+    final backend = TabsBackend(
+      sessionStore: FakeSessionStore()..token = 'draft-fixture'..email = _owner,
+      client: MockClient((request) async {
+        providerRequests++;
+        return http.Response('{}', 200);
+      }),
+    );
+    await tester.pumpWidget(MaterialApp(home: CoachChatScreen(
+      backend: backend, initialDraft: _draft,
+      accountEmail: _owner, banditDesign: true, premiumActive: true,
+    )));
+    await tester.pump();
+    final editor = find.byType(EditableText);
+    expect(editor, findsOneWidget);
+    expect(tester.widget<EditableText>(editor).controller.text, _draft);
+    await tester.enterText(editor, 'My own question');
+    expect(providerRequests, 0);
+    await tester.pumpWidget(const SizedBox());
   });
 }
