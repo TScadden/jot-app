@@ -241,11 +241,10 @@ void main() {
   testWidgets('reduced motion shows without header delay and collapses instantly',
       (tester) async {
     await tester.pumpWidget(app(reduced: true));
-    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1));
     await tester.pump();
     expect(bubble, findsOneWidget);
-    expect(tester.widget<AnimatedSize>(find.byType(AnimatedSize)).duration,
-        Duration.zero);
+    expect(find.byType(AnimatedSize), findsNothing);
     await tester.tap(bubble);
     await tester.pump();
     expect(bubble, findsNothing);

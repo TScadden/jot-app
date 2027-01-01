@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
@@ -224,34 +225,32 @@ class SettingsStore extends ChangeNotifier {
   }) =>
       SettingsStore._(read, write, delete);
 
-  // Serialize receipt creation so concurrent Home instances cannot both
-  // present the same owner/day/kind. Store only a marker, no health values.
-  static Future<void> _banditHeadsUpClaims = Future<void>.value();
+  // A per-receipt in-flight lock prevents two concurrent Home instances
+  // presenting the same owner/day/kind. Do not chain unrelated owners' I/O.
+  // The storage key is a digest and the value a marker, no health values.
+  static final Set<String> _banditHeadsUpClaims = {};
 
   Future<bool> claimBanditHeadsUp({
     required String owner,
     required String date,
     required String insightKey,
-  }) {
+  }) async {
     final normalized = owner.trim().toLowerCase();
-    if (normalized.isEmpty || date.isEmpty || insightKey.isEmpty) {
-      return Future.value(false);
-    }
-    final id = base64Url.encode(utf8.encode(jsonEncode([
+    if (normalized.isEmpty || date.isEmpty || insightKey.isEmpty) return false;
+    final id = sha256.convert(utf8.encode(jsonEncode([
       normalized, date, insightKey,
     ])));
     final key = 'bandit_heads_up_seen_$id';
-    final result = _banditHeadsUpClaims.then((_) async {
-      try {
-        if (await _read(key) != null) return false;
-        await _write(key, '1');
-        return true;
-      } catch (_) {
-        return false;
-      }
-    });
-    _banditHeadsUpClaims = result.then<void>((_) {});
-    return result;
+    if (!_banditHeadsUpClaims.add(key)) return false;
+    try {
+      if (await _read(key) != null) return false;
+      await _write(key, '1');
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      _banditHeadsUpClaims.remove(key);
+    }
   }
 
   /// Ids of research entries the user has opened. Empty when never

@@ -198,11 +198,7 @@ class _BanditHeadsUpState extends State<BanditHeadsUp>
     final insight = widget.insight;
     final reduced = animationsDisabled(context);
     final show = _visible && _shown;
-    return AnimatedSize(
-      duration: reduced ? Duration.zero : const Duration(milliseconds: 180),
-      curve: Curves.easeOutCubic,
-      alignment: Alignment.topCenter,
-      child: !show || insight == null ? const SizedBox.shrink() : Padding(
+    final child = !show || insight == null ? const SizedBox.shrink() : Padding(
         padding: const EdgeInsets.fromLTRB(64, 0, 24, 8),
         child: Dismissible(
           key: ValueKey(_generation),
@@ -252,7 +248,16 @@ class _BanditHeadsUpState extends State<BanditHeadsUp>
             ),
           ),
         ),
-      ),
+      );
+    // A zero-duration AnimatedSize still mutates its controller during
+    // layout on some Flutter versions. Reduced motion uses the child
+    // directly, with no resize animation at all.
+    if (reduced) return child;
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOutCubic,
+      alignment: Alignment.topCenter,
+      child: child,
     );
   }
 }
