@@ -1,0 +1,22 @@
+name: Analytics first-party focused canary
+on:
+  push:
+    branches: [rusty/check-first-party-analytics-source]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+      - working-directory: flutter
+        run: flutter analyze
+      - working-directory: flutter
+        run: timeout 180s flutter test --reporter expanded test/analytics_first_party_transport_test.dart test/analytics_optional_choice_widget_test.dart test/analytics_test.dart test/analytics_privacy_settings_test.dart
