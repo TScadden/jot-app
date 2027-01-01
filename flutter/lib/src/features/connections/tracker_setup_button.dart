@@ -30,6 +30,8 @@ class UniversalHealthPicker extends StatelessWidget {
     this.skipLabel,
     this.onManageAccess,
     this.stagingHealthDisabled = false,
+    this.stagingPreAccount = false,
+    this.stagingPermissionTest,
   });
 
   final bool isIOS;
@@ -47,6 +49,8 @@ class UniversalHealthPicker extends StatelessWidget {
   /// Allows the disabled-state UI to be exercised without a staging binary.
   /// The build-time staging restriction cannot be overridden by this value.
   final bool stagingHealthDisabled;
+  final bool stagingPreAccount;
+  final Future<void> Function(HealthPickerSource)? stagingPermissionTest;
 
   @override
   Widget build(BuildContext context) {
@@ -85,6 +89,8 @@ class UniversalHealthPicker extends StatelessWidget {
                     isConnected: isConnected,
                     unavailable: unavailable,
                     stagingHealthDisabled: stagingHealthDisabled,
+                    stagingPreAccount: stagingPreAccount,
+                    stagingPermissionTest: stagingPermissionTest,
                     onContinue: onContinue,
                     verifySource: verifySource,
                   ),
@@ -123,11 +129,13 @@ class TrackerSetupButton extends StatelessWidget {
     required this.isIOS,
     required this.canRequest,
     required this.onContinue,
+    this.stagingPermissionTest,
   });
 
   final bool isIOS;
   final bool canRequest;
   final Future<void> Function() onContinue;
+  final Future<void> Function(HealthPickerSource)? stagingPermissionTest;
 
   @override
   Widget build(BuildContext context) => TextButton.icon(
@@ -173,6 +181,7 @@ class TrackerSetupButton extends StatelessWidget {
           isConnected: false,
           unavailable: false,
           onContinue: onContinue,
+          stagingPermissionTest: stagingPermissionTest,
         );
       }
     },
@@ -320,9 +329,14 @@ Future<void> _openGuide(
   required Future<void> Function() onContinue,
   HealthPickerVerifier? verifySource,
   bool stagingHealthDisabled = false,
+  bool stagingPreAccount = false,
+  Future<void> Function(HealthPickerSource)? stagingPermissionTest,
 }) async {
   final hub = isIOS ? 'Apple Health' : 'Health Connect';
   final disabledInStaging = TabsEnvironment.isStaging || stagingHealthDisabled;
+  final canTestStagingPermission = disabledInStaging && !isIOS &&
+      !stagingPreAccount && stagingPermissionTest != null &&
+      (source == HealthPickerSource.phone || source == HealthPickerSource.oura);
   final supported =
       !disabledInStaging &&
       !unavailable &&
@@ -365,12 +379,17 @@ Future<void> _openGuide(
       supported: supported,
       unavailable: unavailable,
       disabledInStaging: disabledInStaging,
+      stagingPreAccount: stagingPreAccount,
+      canTestStagingPermission: canTestStagingPermission,
       canRequest: canRequest,
       isConnected: isConnected,
       verifySource: verifySource,
     ),
   );
-  if (proceed == true && supported && canRequest && context.mounted) {
+  if (proceed != true || !context.mounted) return;
+  if (canTestStagingPermission) {
+    await stagingPermissionTest(source);
+  } else if (supported && canRequest) {
     await onContinue();
   }
 }
@@ -383,6 +402,8 @@ class _GuideSheet extends StatefulWidget {
     required this.supported,
     required this.unavailable,
     required this.disabledInStaging,
+    required this.stagingPreAccount,
+    required this.canTestStagingPermission,
     required this.canRequest,
     required this.isConnected,
     required this.verifySource,
@@ -394,6 +415,8 @@ class _GuideSheet extends StatefulWidget {
   final bool supported;
   final bool unavailable;
   final bool disabledInStaging;
+  final bool stagingPreAccount;
+  final bool canTestStagingPermission;
   final bool canRequest;
   final bool isConnected;
   final HealthPickerVerifier? verifySource;
@@ -426,7 +449,11 @@ class _GuideSheetState extends State<_GuideSheet> {
   @override
   Widget build(BuildContext context) {
     final status = widget.disabledInStaging
-        ? 'Health data access is disabled in Tabs Staging. Use your separate test account and synthetic data.'
+        ? widget.stagingPreAccount
+            ? 'Sign in to your verified staging founder account to test Health Connect after onboarding.'
+            : widget.canTestStagingPermission
+                ? 'Test Android Steps permission in Tabs Staging. This does not connect a tracker account or import health records.'
+                : 'Health data access is disabled in Tabs Staging. Use your separate test account and synthetic data.'
         : widget.unavailable
         ? '${widget.hub} is unavailable on this phone.'
         : !widget.supported
@@ -472,6 +499,12 @@ class _GuideSheetState extends State<_GuideSheet> {
             ),
           ],
           const SizedBox(height: 16),
+          if (widget.canTestStagingPermission)
+            FilledButton(
+              key: const ValueKey('staging_health_permission_test'),
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Test Health Connect permission'),
+            ),
           if (widget.supported && widget.canRequest)
             FilledButton(
               key: const ValueKey('health_picker_permission'),
@@ -488,7 +521,7 @@ class _GuideSheetState extends State<_GuideSheet> {
           TextButton(
             onPressed: () => Navigator.pop(context, false),
             child: Text(
-              widget.supported && widget.canRequest ? 'Not now' : 'Done',
+              widget.canTestStagingPermission || (widget.supported && widget.canRequest) ? 'Not now' : 'Done',
             ),
           ),
         ],
