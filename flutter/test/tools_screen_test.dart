@@ -7,6 +7,7 @@ import 'package:tabs_lab/src/features/tools/habits_screen.dart';
 import 'package:tabs_lab/src/features/tools/tool_placeholder_screen.dart';
 import 'package:tabs_lab/src/features/tools/tools_live.dart';
 import 'package:tabs_lab/src/features/tools/tools_screen.dart';
+import 'package:tabs_lab/src/features/tools/tools_tile_layout.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/notel_glass.dart';
 
@@ -100,7 +101,7 @@ void main() {
     // Bento redesign (Dec 18, 2026): the tools with a live glance
     // lead so they fill the featured cards; the rest keep the
     // native order.
-    test('has all 16 tiles in bento order', () {
+    test('has all 15 tiles in bento order', () {
       final ids = defaultToolTiles.map((t) => t.id).toList();
       expect(ids, [
         'habits',
@@ -113,7 +114,6 @@ void main() {
         'project_focus',
         'body_info',
         'tips_and_tricks',
-        'health_coach',
         'key_metrics',
         'trends',
         'food',
@@ -142,7 +142,6 @@ void main() {
       expect(byId['research']!.description, 'Health research library');
       expect(byId['runs']!.description, 'Imported runs & heart rate');
       expect(byId['tips_and_tricks']!.description, 'Master your data');
-      expect(byId['health_coach']!.description, 'Personalized Advice');
       expect(byId['key_metrics']!.description, 'Your Body Data');
       expect(byId['trends']!.description, 'Patterns over time');
     });
@@ -153,12 +152,12 @@ void main() {
       final ordered = applyTileOrder(defaultToolTiles, ['notes', 'habits']);
       expect(ordered.first.id, 'notes');
       expect(ordered[1].id, 'habits');
-      expect(ordered.length, 16);
+      expect(ordered.length, 15);
     });
 
     test('unknown ids are dropped', () {
       final ordered = applyTileOrder(defaultToolTiles, ['nope', 'habits']);
-      expect(ordered.length, 16);
+      expect(ordered.length, 15);
       expect(ordered.first.id, 'habits');
       expect(ordered.any((t) => t.id == 'nope'), isFalse);
     });
@@ -168,7 +167,7 @@ void main() {
     test('a stale saved community id is dropped', () {
       final ordered =
           applyTileOrder(defaultToolTiles, ['community', 'habits']);
-      expect(ordered.length, 16);
+      expect(ordered.length, 15);
       expect(ordered.any((t) => t.id == 'community'), isFalse);
       expect(ordered.first.id, 'habits');
     });
@@ -179,7 +178,7 @@ void main() {
     test('a stale saved sleep id is dropped', () {
       final ordered =
           applyTileOrder(defaultToolTiles, ['sleep', 'habits']);
-      expect(ordered.length, 16);
+      expect(ordered.length, 15);
       expect(ordered.any((t) => t.id == 'sleep'), isFalse);
       expect(ordered.first.id, 'habits');
     });
@@ -191,7 +190,7 @@ void main() {
     test('a stale saved medications id is dropped', () {
       final ordered =
           applyTileOrder(defaultToolTiles, ['medications', 'habits']);
-      expect(ordered.length, 16);
+      expect(ordered.length, 15);
       expect(ordered.any((t) => t.id == 'medications'), isFalse);
       expect(ordered.first.id, 'habits');
     });
@@ -210,7 +209,7 @@ void main() {
       final ids = next.map((t) => t.id).toList();
       expect(ids[1], 'notes');
       expect(ids[6], 'water');
-      expect(ids.length, 16);
+      expect(ids.length, 15);
       expect(ids.where((id) => id != 'water' && id != 'notes').toList(),
           defaultToolTiles
               .map((t) => t.id)
@@ -281,7 +280,7 @@ void main() {
   group('ToolsScreen widget', () {
     test('only core Premium AI tools are eligible for golden outlines', () {
       expect(defaultToolTiles.where((t) => t.hasPremiumActions).map((t) => t.id),
-          ['project_focus', 'tips_and_tricks', 'health_coach', 'food']);
+          ['project_focus', 'tips_and_tricks', 'food']);
       expect(labsToolTile.hasPremiumActions, isFalse);
     });
 
@@ -661,7 +660,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Done'), findsOneWidget);
       expect(
-          find.text('Drag a tool onto another to swap them. Tap Done to save.'),
+          find.text('Drag to swap. Slide edges to resize. Tap Done to save.'),
           findsOneWidget);
       // Tapping a card in edit mode does not navigate.
       await tester.tap(find.text('Habits').first);
@@ -684,7 +683,127 @@ void main() {
       expect(find.text('Done'), findsOneWidget);
     });
   });
-  testWidgets('Push-Up View ships enabled; explicit off and on work', (tester) async {
+  test('tile dimensions persist independently of the existing order', () async {
+    final store = _memoryStore();
+    await store.saveOrder(['notes', 'habits']);
+    await store.saveSizes({'habits': const ToolTileSpan(2, 1)});
+    expect(await store.loadOrder(), ['notes', 'habits']);
+    expect(await store.loadSizes(), {'habits': const ToolTileSpan(2, 1)});
+    final broken = _memoryStore({
+      ToolOrderStore.sizesStorageKey:
+          '{"habits":[3,1],"water":[1,2],"notes":"invalid"}',
+    });
+    expect(await broken.loadSizes(), {'water': const ToolTileSpan(1, 2)});
+  });
+
+  testWidgets('edit edge drags resize, reflow neighbors, and persist on Done',
+      (tester) async {
+    tester.view.physicalSize = const Size(420, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final store = _memoryStore();
+    await _pumpTools(tester, store);
+    final habits = find.byKey(const ValueKey('tools_cell_habits'));
+    final water = find.byKey(const ValueKey('tools_cell_water'));
+    final widthGrip = find.byKey(const ValueKey('tools_resize_width_habits'));
+    final heightGrip = find.byKey(const ValueKey('tools_resize_height_habits'));
+    final original = tester.getRect(habits);
+    expect(widthGrip, findsNothing);
+    expect(heightGrip, findsNothing);
+    await tester.tap(find.byIcon(Icons.swap_vert));
+    await tester.pumpAndSettle();
+    expect(widthGrip, findsOneWidget);
+    await tester.drag(widthGrip, const Offset(80, 0));
+    await tester.pumpAndSettle();
+    final expanded = tester.getRect(habits);
+    expect(expanded.width, greaterThan(original.width * 1.8));
+    expect(tester.getRect(water).top, greaterThanOrEqualTo(expanded.bottom));
+    expect(tester.getRect(water).overlaps(expanded), isFalse);
+    await tester.drag(heightGrip, const Offset(0, -75));
+    await tester.pumpAndSettle();
+    final adjusted = tester.getRect(habits);
+    expect(adjusted.height, lessThan(expanded.height * 0.65));
+    expect(tester.getRect(water).overlaps(adjusted), isFalse);
+    expect(await store.loadSizes(), isEmpty, reason: 'Save only on Done');
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+    expect(widthGrip, findsNothing);
+    expect((await store.loadSizes())['habits'], const ToolTileSpan(2, 1));
+    expect(tester.getRect(habits).size, adjusted.size);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _pumpTools(tester, store);
+    expect(tester.getRect(habits).size, adjusted.size);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('More tools can widen without affecting the featured cards',
+      (tester) async {
+    tester.view.physicalSize = const Size(420, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final store = _memoryStore();
+    await _pumpTools(tester, store);
+    final habits = find.byKey(const ValueKey('tools_cell_habits'));
+    final featuredSize = tester.getSize(habits);
+    await tester.tap(find.byIcon(Icons.swap_vert));
+    await tester.pumpAndSettle();
+    final notes = find.byKey(const ValueKey('tools_cell_notes'));
+    await tester.scrollUntilVisible(notes, 250, scrollable: _toolsScroll);
+    await tester.pumpAndSettle();
+    final before = tester.getRect(notes);
+    final rightGrip = find.byKey(const ValueKey('tools_resize_width_notes'));
+    final leftGrip = find.byKey(const ValueKey('tools_resize_width_left_notes'));
+    if (tester.getCenter(rightGrip).dx < 320) {
+      await tester.drag(rightGrip, const Offset(75, 0));
+    } else {
+      await tester.drag(leftGrip, const Offset(-75, 0));
+    }
+    await tester.pumpAndSettle();
+    expect(tester.getRect(notes).width, greaterThan(before.width * 1.8));
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+    expect((await store.loadSizes())['notes'], const ToolTileSpan(2, 1));
+    await tester.scrollUntilVisible(habits, -300, scrollable: _toolsScroll);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(habits), featuredSize);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Health Coach is Home-only; stale Tools order and search cannot restore it',
+      (tester) async {
+    final store = _memoryStore();
+    await store.saveOrder(['health_coach', 'notes', 'habits']);
+    await _pumpTools(tester, store);
+    expect(_firstToolId(tester), 'notes');
+    await tester.enterText(
+        find.byKey(const ValueKey('tools_search')), 'Health Coach');
+    await tester.pumpAndSettle();
+    expect(find.text('No tools match "Health Coach".'), findsOneWidget);
+    expect(defaultToolTiles.any((tile) => tile.id == 'health_coach'), isFalse);
+  });
+
+  testWidgets('Push-Up View leaves the main grid and stale saved order',
+      (tester) async {
+    final store = _memoryStore();
+    await store.saveOrder(['push_up_view', 'notes', 'habits']);
+    await _pumpTools(tester, store);
+    expect(_firstToolId(tester), 'notes');
+    for (var i = 0; i < 12; i++) {
+      final tileIds = tester
+          .widgetList<LongPressDraggable<ToolTile>>(
+              find.byType(LongPressDraggable<ToolTile>))
+          .map((tile) => tile.data?.id);
+      expect(tileIds, isNot(contains('push_up_view')));
+      expect(find.text('Push-Up View'), findsNothing);
+      await tester.drag(find.byKey(const ValueKey('tools_scroll')),
+          const Offset(0, -350));
+      await tester.pumpAndSettle();
+    }
+  });
+
+  testWidgets('Push-Up View remains discoverable in search; explicit off and on work', (tester) async {
     expect(pushUpViewEnabled, isTrue);
     await _pumpTools(tester, _memoryStore());
     await tester.enterText(find.byKey(const ValueKey('tools_search')), 'Push-Up');

@@ -86,7 +86,7 @@ void main() {
     await tester.scrollUntilVisible(find.text('Food'), 250, scrollable: scroll);
     await tester.pumpAndSettle();
     expect(find.text('Tips and Tricks'), findsOneWidget);
-    expect(find.text('Health Coach'), findsOneWidget);
+    expect(find.text('Health Coach'), findsNothing);
       await capture(isPremium ? 'tools-premium-normal' : 'tools-free-gold');
     }
     for (final state in ['free', 'unknown', 'premium']) {

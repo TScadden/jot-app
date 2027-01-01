@@ -20,7 +20,6 @@ import 'package:tabs_lab/src/features/tools/blood_pressure_tool_screen.dart';
 import 'package:tabs_lab/src/features/tools/body_info_screen.dart';
 import 'package:tabs_lab/src/features/tools/food_screen.dart';
 import 'package:tabs_lab/src/features/tools/habits_screen.dart';
-import 'package:tabs_lab/src/features/tools/health_coach_screen.dart';
 import 'package:tabs_lab/src/features/tools/health_records_screen.dart';
 import 'package:tabs_lab/src/features/tools/key_metrics_screen.dart';
 import 'package:tabs_lab/src/features/tools/labs_screen.dart';
@@ -36,6 +35,7 @@ import 'package:tabs_lab/src/features/tools/runs_tool_screen.dart';
 import 'package:tabs_lab/src/features/tools/tips_tricks_screen.dart';
 import 'package:tabs_lab/src/features/tools/tool_placeholder_screen.dart';
 import 'package:tabs_lab/src/features/tools/tools_live.dart';
+import 'package:tabs_lab/src/features/tools/tools_tile_layout.dart';
 import 'package:tabs_lab/src/features/tools/trends_screen.dart';
 import 'package:tabs_lab/src/features/tools/water_screen.dart';
 import 'package:tabs_lab/src/features/shell/tablet_content_shell.dart';
@@ -89,7 +89,7 @@ class ToolTile {
   /// Identifies tools with core Premium AI actions. The outline is shown
   /// only to a confirmed free account; it is not an authorization gate.
   bool get hasPremiumActions => const {
-    'project_focus', 'tips_and_tricks', 'health_coach', 'food',
+    'project_focus', 'tips_and_tricks', 'food',
   }.contains(id);
 }
 
@@ -141,12 +141,6 @@ const List<ToolTile> defaultToolTiles = [
     Icons.lightbulb,
     'Master your data',
   ),
-  ToolTile(
-    'health_coach',
-    'Health Coach',
-    Icons.question_mark,
-    'Personalized Advice',
-  ),
   ToolTile('key_metrics', 'Key Metrics', Icons.bar_chart, 'Your Body Data'),
   ToolTile('trends', 'Trends', Icons.trending_up, 'Patterns over time'),
   ToolTile('food', 'Food', Icons.restaurant, 'Sensitivity Checker'),
@@ -158,7 +152,7 @@ const List<ToolTile> defaultToolTiles = [
   ToolTile('lean_test', leanS1Label, Icons.accessibility, leanS1Subtitle),
 ];
 
-/// Push-Up View (restored to main, Dec 27 2026): the camera rep
+/// Push-Up View (moved into Body Info, Dec 31 2026): the camera rep
 /// counter ships on by default. The compile-time flag stays so a
 /// build can turn it off (`--dart-define=TABS_PUSH_UP_VIEW=false`)
 /// without touching code; widget tests use [ToolsScreen.pushUpEnabledOverride].
@@ -252,6 +246,7 @@ List<ToolTile> applyTileOrder(List<ToolTile> defaults, List<String> savedIds) {
 /// tests never touch platform channels.
 class ToolOrderStore {
   static const String storageKey = 'tools_tile_order_v1';
+  static const String sizesStorageKey = 'tools_tile_sizes_v1';
 
   Future<String?> Function(String key) _read = (key) =>
       const FlutterSecureStorage().read(key: key);
@@ -284,6 +279,37 @@ class ToolOrderStore {
       await _write(storageKey, jsonEncode(ids));
     } catch (_) {
       // Order persistence is a nicety; never break the UI over it.
+    }
+  }
+
+  Future<Map<String, ToolTileSpan>> loadSizes() async {
+    try {
+      final raw = await _read(sizesStorageKey);
+      if (raw == null || raw.length > 8192) return const {};
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map || decoded.length > 64) return const {};
+      final sizes = <String, ToolTileSpan>{};
+      for (final entry in decoded.entries) {
+        final id = entry.key;
+        final size = ToolTileSpan.fromJson(entry.value);
+        if (id is String && RegExp(r'^[a-z_]{1,64}$').hasMatch(id) &&
+            size != null) {
+          sizes[id] = size;
+        }
+      }
+      return sizes;
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  Future<void> saveSizes(Map<String, ToolTileSpan> sizes) async {
+    try {
+      await _write(sizesStorageKey, jsonEncode({
+        for (final entry in sizes.entries) entry.key: entry.value.toJson(),
+      }));
+    } catch (_) {
+      // A failed visual preference write must not block navigating tools.
     }
   }
 }
@@ -388,9 +414,9 @@ class _ToolsScreenState extends State<ToolsScreen>
   late final ToolOrderStore _store;
   late List<ToolTile> _tiles;
   bool get _pushUpEnabled => widget.pushUpEnabledOverride ?? pushUpViewEnabled;
-  List<ToolTile> get _availableTiles => [
-    ...defaultToolTiles, if (_pushUpEnabled) pushUpToolTile,
-  ];
+  // Push-Up View now lives with workouts in Body Info. Keep its
+  // search shortcut, but never promote a stale saved id into the grid.
+  List<ToolTile> get _availableTiles => [...defaultToolTiles];
 
   ClinicalEventsApi? _ownedClinicalRecords;
 
@@ -460,6 +486,9 @@ class _ToolsScreenState extends State<ToolsScreen>
   }
 
   bool _editMode = false;
+  bool _sizesReady = false;
+  Map<String, ToolTileSpan> _tileSpans = {};
+  Future<void> _sizeWrite = Future<void>.value();
   bool _showPremiumOutlines = false;
   int _membershipRequest = 0;
 
@@ -522,6 +551,7 @@ class _ToolsScreenState extends State<ToolsScreen>
       unawaited(_loadBatchFixture(batch));
     }
     _loadOrder();
+    unawaited(_loadSizes());
     _loadLabsGate();
     unawaited(_probeClinicalRecords());
     unawaited(_loadMembership());
@@ -749,6 +779,51 @@ class _ToolsScreenState extends State<ToolsScreen>
     }
   }
 
+  Future<void> _loadSizes() async {
+    final sizes = await _store.loadSizes();
+    if (!mounted) return;
+    final known = {
+      ...defaultToolTiles.map((t) => t.id),
+      labsToolTile.id, healthRecordsToolTile.id, _migraineAttackTile.id,
+    };
+    setState(() {
+      _tileSpans = {for (final e in sizes.entries)
+        if (known.contains(e.key)) e.key: e.value};
+      _sizesReady = true;
+    });
+  }
+
+  ToolTileSpan _defaultSpan(ToolTile tile) =>
+      ToolTileSpan(1, _tiles.isNotEmpty && _tiles.first.id == tile.id ? 2 : 1);
+
+  ToolTileSpan _span(ToolTile tile) => _tileSpans[tile.id] ?? _defaultSpan(tile);
+
+  bool _hasResize(Iterable<ToolTile> tiles) =>
+      tiles.any((tile) => _span(tile) != _defaultSpan(tile));
+
+  void _resize(ToolTile tile, {required bool horizontal, required int step}) {
+    if (!_editMode || !_sizesReady || step == 0) return;
+    if (!_tiles.any((t) => t.id == tile.id) &&
+        !(tile.id == _migraineAttackTile.id && widget.migraineController != null)) {
+      return;
+    }
+    final current = _span(tile);
+    final next = current.resize(horizontal: horizontal, step: step);
+    if (next == current) return;
+    setState(() {
+      if (next == _defaultSpan(tile)) {
+        _tileSpans.remove(tile.id);
+      } else {
+        _tileSpans[tile.id] = next;
+      }
+    });
+  }
+
+  void _saveTileSizes() {
+    final snapshot = Map<String, ToolTileSpan>.of(_tileSpans);
+    _sizeWrite = _sizeWrite.then((_) => _store.saveSizes(snapshot));
+  }
+
   Future<void> _saveOrder() =>
       _store.saveOrder(_tiles.map((t) => t.id).toList());
 
@@ -767,12 +842,11 @@ class _ToolsScreenState extends State<ToolsScreen>
       'lists' => const ListsScreen(),
       'notes' => const NotesScreen(),
       'project_focus' => const ProjectFocusScreen(),
-      'body_info' => const BodyInfoScreen(),
-      'tips_and_tricks' => TipsTricksScreen(
-          billingService: widget.billingService,
-          revenueCatService: widget.revenueCatService,
+      'body_info' => BodyInfoScreen(
+          pushUpEnabled: _pushUpEnabled,
+          pushUpScreenBuilder: widget.pushUpScreenBuilder,
         ),
-      'health_coach' => HealthCoachScreen(
+      'tips_and_tricks' => TipsTricksScreen(
           billingService: widget.billingService,
           revenueCatService: widget.revenueCatService,
         ),
@@ -818,6 +892,7 @@ class _ToolsScreenState extends State<ToolsScreen>
   void _exitEditMode() {
     setState(() => _editMode = false);
     unawaited(_saveOrder());
+    if (_sizesReady) _saveTileSizes();
   }
 
 
@@ -837,7 +912,11 @@ class _ToolsScreenState extends State<ToolsScreen>
   List<ToolTile> get _searchResults {
     final q = _query.trim().toLowerCase();
     return [
-      for (final t in [..._tiles, if (widget.migraineController != null) _migraineAttackTile])
+      for (final t in [
+        ..._tiles,
+        if (widget.migraineController != null) _migraineAttackTile,
+        if (_pushUpEnabled) pushUpToolTile,
+      ])
         if (t.title.toLowerCase().contains(q) ||
             t.description.toLowerCase().contains(q))
           t,
@@ -1004,56 +1083,135 @@ class _ToolsScreenState extends State<ToolsScreen>
   /// Wrapped card, featured row B (two), then More tools.
   List<Widget> _buildBento(double width) {
     const gap = 10.0;
-    // GAP-13: rows grow with the text scale so nothing overflows
-    // at 2.0x/3.0x (the list scrolls, so taller rows stay usable).
+    // Existing text-scale sizing and default layout are unchanged.
     final scale = MediaQuery.textScalerOf(context).scale(15) / 15;
     final extra = (scale - 1).clamp(0.0, 2.0);
     final rowH = 118.0 + extra * 70;
     final featured = _tiles.take(kFeaturedToolSlots).toList();
     final more = _tiles.skip(kFeaturedToolSlots).toList();
+    final first = featured.take(3).toList();
+    final second = featured.skip(3).toList();
+    final moreItems = [
+      ...more,
+      if (widget.migraineController != null) _migraineAttackTile,
+    ];
     final half = (width - gap) / 2;
-
-    Widget feat(int i, _CardSize size, double h) {
-      if (i >= featured.length) return SizedBox(width: half, height: h);
-      final tile = featured[i];
-      return SizedBox(
-        width: half,
-        height: h,
-        child: _slot(
-          tile,
-          (dragging, highlighted) => _FeaturedCard(
-            tile: tile,
-            showPremiumOutline: _showPremiumOutlines && tile.hasPremiumActions,
-            live: _live[tile.id],
-            size: size,
-            editMode: _editMode,
-            dragging: dragging,
-            highlighted: highlighted,
-            onTap: () => _onTileTap(tile),
-          ),
-        ),
-      );
-    }
-
     final wide = width >= TabletContentShell.wideBreakpoint - 32;
     final cols = wide ? 6 : 4;
     final moreH = 88.0 + extra * 50;
 
-    return [
-      Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          feat(0, _CardSize.tall, rowH * 2 + gap),
-          const SizedBox(width: gap),
-          Column(
-            children: [
-              feat(1, _CardSize.regular, rowH),
-              const SizedBox(height: gap),
-              feat(2, _CardSize.regular, rowH),
-            ],
-          ),
-        ],
+    Widget featuredCard(ToolTile tile, _CardSize size) => _slot(
+      tile,
+      (dragging, highlighted) => _FeaturedCard(
+        tile: tile,
+        showPremiumOutline: _showPremiumOutlines && tile.hasPremiumActions,
+        live: _live[tile.id],
+        size: size,
+        editMode: _editMode,
+        dragging: dragging,
+        highlighted: highlighted,
+        onTap: () => _onTileTap(tile),
       ),
+    );
+
+    Widget feat(int i, _CardSize size, double h) {
+      if (i >= featured.length) return SizedBox(width: half, height: h);
+      return SizedBox(
+        width: half,
+        height: h,
+        child: featuredCard(featured[i], size),
+      );
+    }
+
+    Widget moreCard(ToolTile tile) {
+      if (tile.id == _migraineAttackTile.id) {
+        return _resizeFrame(tile, _MoreTile(
+          key: const ValueKey('tools_migraine_attack'),
+          tile: tile,
+          editMode: _editMode,
+          dragging: false,
+          highlighted: false,
+          onTap: () => _onTileTap(tile),
+        ));
+      }
+      final span = _span(tile);
+      if (span.columns == 2 && span.rows == 2) {
+        // A large custom tile can show the existing glance data without
+        // changing any unresized More tools.
+        return featuredCard(tile, _CardSize.regular);
+      }
+      return _slot(
+        tile,
+        (dragging, highlighted) => _MoreTile(
+          tile: tile,
+          showPremiumOutline: _showPremiumOutlines && tile.hasPremiumActions,
+          editMode: _editMode,
+          dragging: dragging,
+          highlighted: highlighted,
+          onTap: () => _onTileTap(tile),
+        ),
+      );
+    }
+
+    Widget packed(List<ToolTile> tools, int columns, double unitHeight,
+        Widget Function(ToolTile tile) render, {Key? key}) {
+      if (tools.isEmpty) return const SizedBox.shrink();
+      final placements = packToolTiles(
+        tools.map(_span).toList(), columns,
+      );
+      final unitWidth = (width - gap * (columns - 1)) / columns;
+      var rows = 0;
+      for (final p in placements) {
+        if (p.row + p.span.rows > rows) rows = p.row + p.span.rows;
+      }
+      return SizedBox(
+        key: key,
+        width: width,
+        height: rows * unitHeight + (rows - 1) * gap,
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            for (var i = 0; i < tools.length; i++)
+              Positioned(
+                key: ValueKey('packed_tool_${tools[i].id}'),
+                left: placements[i].column * (unitWidth + gap),
+                top: placements[i].row * (unitHeight + gap),
+                width: placements[i].span.columns * unitWidth +
+                    (placements[i].span.columns - 1) * gap,
+                height: placements[i].span.rows * unitHeight +
+                    (placements[i].span.rows - 1) * gap,
+                child: render(tools[i]),
+              ),
+          ],
+        ),
+      );
+    }
+
+    Widget featuredPacked(List<ToolTile> tiles) => packed(
+      tiles, 2, rowH,
+      (tile) => featuredCard(
+        tile, _span(tile).rows == 2 ? _CardSize.tall : _CardSize.regular,
+      ),
+    );
+
+    return [
+      if (_hasResize(first))
+        featuredPacked(first)
+      else
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            feat(0, _CardSize.tall, rowH * 2 + gap),
+            const SizedBox(width: gap),
+            Column(
+              children: [
+                feat(1, _CardSize.regular, rowH),
+                const SizedBox(height: gap),
+                feat(2, _CardSize.regular, rowH),
+              ],
+            ),
+          ],
+        ),
       const SizedBox(height: gap),
       _WrappedCard(
         controller: widget.migraineController,
@@ -1061,14 +1219,17 @@ class _ToolsScreenState extends State<ToolsScreen>
         onMigraineTap: _editMode ? null : () => _onTileTap(_migraineAttackTile),
       ),
       const SizedBox(height: gap),
-      Row(
-        children: [
-          feat(3, _CardSize.regular, rowH),
-          const SizedBox(width: gap),
-          feat(4, _CardSize.regular, rowH),
-        ],
-      ),
-      if (more.isNotEmpty || widget.migraineController != null) ...[
+      if (_hasResize(second))
+        featuredPacked(second)
+      else
+        Row(
+          children: [
+            feat(3, _CardSize.regular, rowH),
+            const SizedBox(width: gap),
+            feat(4, _CardSize.regular, rowH),
+          ],
+        ),
+      if (moreItems.isNotEmpty) ...[
         Padding(
           padding: const EdgeInsets.fromLTRB(4, 24, 4, 10),
           child: Text(
@@ -1081,43 +1242,92 @@ class _ToolsScreenState extends State<ToolsScreen>
             ),
           ),
         ),
-        GridView(
-          key: const ValueKey('tools_more_grid'),
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          padding: EdgeInsets.zero,
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: cols,
-            mainAxisSpacing: gap,
-            crossAxisSpacing: gap,
-            mainAxisExtent: moreH,
+        if (_hasResize(moreItems))
+          packed(moreItems, cols, moreH, moreCard,
+              key: const ValueKey('tools_more_grid'))
+        else
+          GridView(
+            key: const ValueKey('tools_more_grid'),
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            padding: EdgeInsets.zero,
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: cols,
+              mainAxisSpacing: gap,
+              crossAxisSpacing: gap,
+              mainAxisExtent: moreH,
+            ),
+            children: [for (final tile in moreItems) moreCard(tile)],
           ),
-          children: [
-            for (final tile in more)
-              _slot(
-                tile,
-                (dragging, highlighted) => _MoreTile(
-                  tile: tile,
-                  showPremiumOutline: _showPremiumOutlines && tile.hasPremiumActions,
-                  editMode: _editMode,
-                  dragging: dragging,
-                  highlighted: highlighted,
-                  onTap: () => _onTileTap(tile),
-                ),
-              ),
-            if (widget.migraineController != null)
-              _MoreTile(
-                key: const ValueKey('tools_migraine_attack'),
-                tile: _migraineAttackTile,
-                editMode: _editMode,
-                dragging: false,
-                highlighted: false,
-                onTap: () => _onTileTap(_migraineAttackTile),
-              ),
-          ],
-        ),
       ],
     ];
+  }
+
+  /// Edges are siblings of the long-press draggable; an edge drag resizes
+  /// rather than fighting the center's existing swap gesture. Keep the
+  /// frame mounted in browse mode so starting a long press does not replace
+  /// the draggable underneath it.
+  Widget _resizeFrame(ToolTile tile, Widget child) {
+    final span = _span(tile);
+    return Stack(
+      key: ValueKey('tools_cell_${tile.id}'),
+      fit: StackFit.expand,
+      children: [
+        child,
+        if (_editMode && _sizesReady) ...[
+          Positioned.fill(
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: _ToolResizeHandle(
+                key: ValueKey('tools_resize_width_left_${tile.id}'),
+                label: 'Resize ${tile.title} width from left',
+                horizontal: true,
+                reverse: true,
+                current: span.columns,
+                onResize: (step) => _resize(tile, horizontal: true, step: step),
+              ),
+            ),
+          ),
+          Positioned.fill(
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: _ToolResizeHandle(
+                key: ValueKey('tools_resize_height_top_${tile.id}'),
+                label: 'Resize ${tile.title} height from top',
+                horizontal: false,
+                reverse: true,
+                current: span.rows,
+                onResize: (step) => _resize(tile, horizontal: false, step: step),
+              ),
+            ),
+          ),
+          Positioned.fill(
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: _ToolResizeHandle(
+                key: ValueKey('tools_resize_width_${tile.id}'),
+                label: 'Resize ${tile.title} width',
+                horizontal: true,
+                current: span.columns,
+                onResize: (step) => _resize(tile, horizontal: true, step: step),
+              ),
+            ),
+          ),
+          Positioned.fill(
+            child: Align(
+              alignment: Alignment.bottomCenter,
+              child: _ToolResizeHandle(
+                key: ValueKey('tools_resize_height_${tile.id}'),
+                label: 'Resize ${tile.title} height',
+                horizontal: false,
+                current: span.rows,
+                onResize: (step) => _resize(tile, horizontal: false, step: step),
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
   }
 
   /// A drag source + drop target around one tool. Dropping tool A
@@ -1129,7 +1339,7 @@ class _ToolsScreenState extends State<ToolsScreen>
     // The feedback takes the cell's own (tight) size, so the lifted
     // tool always matches the space it came from (Juno C4).
     return LayoutBuilder(
-      builder: (context, cell) => DragTarget<ToolTile>(
+      builder: (context, cell) => _resizeFrame(tile, DragTarget<ToolTile>(
         onWillAcceptWithDetails: (details) => details.data.id != tile.id,
         onAcceptWithDetails: (details) => _reorder(details.data.id, tile.id),
         builder: (context, candidate, rejected) {
@@ -1158,6 +1368,102 @@ class _ToolsScreenState extends State<ToolsScreen>
             child: card,
           );
         },
+      )),
+    );
+  }
+}
+
+/// A small visible edge grip with a larger gesture target. Gesture deltas
+/// accumulate while dragging, then snap once at release (no moving hit target).
+/// Screen readers get the same two discrete sizes through increase/decrease.
+class _ToolResizeHandle extends StatefulWidget {
+  final String label;
+  final bool horizontal;
+  final bool reverse;
+  final int current;
+  final ValueChanged<int> onResize;
+
+  const _ToolResizeHandle({
+    super.key,
+    required this.label,
+    required this.horizontal,
+    this.reverse = false,
+    required this.current,
+    required this.onResize,
+  });
+
+  @override
+  State<_ToolResizeHandle> createState() => _ToolResizeHandleState();
+}
+
+class _ToolResizeHandleState extends State<_ToolResizeHandle> {
+  double _distance = 0;
+  bool _active = false;
+
+  void _start(DragStartDetails _) {
+    _distance = 0;
+    setState(() => _active = true);
+  }
+
+  void _update(DragUpdateDetails details) {
+    _distance += widget.horizontal ? details.delta.dx : details.delta.dy;
+  }
+
+  void _end(DragEndDetails _) {
+    final distance = _distance;
+    _cancel();
+    if (distance.abs() >= 22) {
+      widget.onResize((distance > 0) != widget.reverse ? 1 : -1);
+    }
+  }
+
+  void _cancel() {
+    _distance = 0;
+    if (_active && mounted) setState(() => _active = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final color = _active
+        ? NotelColors.primary
+        : NotelColors.primaryText.withValues(alpha: 0.85);
+    return Semantics(
+      label: widget.label,
+      value: '${widget.current} of 2 cells',
+      increasedValue: widget.current < 2 ? '2 of 2 cells' : null,
+      decreasedValue: widget.current > 1 ? '1 of 2 cells' : null,
+      onIncrease: widget.current < 2 ? () => widget.onResize(1) : null,
+      onDecrease: widget.current > 1 ? () => widget.onResize(-1) : null,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onHorizontalDragStart: widget.horizontal ? _start : null,
+        onHorizontalDragUpdate: widget.horizontal ? _update : null,
+        onHorizontalDragEnd: widget.horizontal ? _end : null,
+        onHorizontalDragCancel: widget.horizontal ? _cancel : null,
+        onVerticalDragStart: widget.horizontal ? null : _start,
+        onVerticalDragUpdate: widget.horizontal ? null : _update,
+        onVerticalDragEnd: widget.horizontal ? null : _end,
+        onVerticalDragCancel: widget.horizontal ? null : _cancel,
+        child: SizedBox(
+          width: widget.horizontal ? 32 : 48,
+          height: widget.horizontal ? 48 : 32,
+          child: Align(
+            alignment: widget.horizontal
+                ? (widget.reverse ? Alignment.centerLeft : Alignment.centerRight)
+                : (widget.reverse ? Alignment.topCenter : Alignment.bottomCenter),
+            child: Container(
+              width: widget.horizontal ? 5 : 24,
+              height: widget.horizontal ? 24 : 5,
+              margin: widget.horizontal
+                  ? (widget.reverse ? const EdgeInsets.only(left: 2) : const EdgeInsets.only(right: 2))
+                  : (widget.reverse ? const EdgeInsets.only(top: 2) : const EdgeInsets.only(bottom: 2)),
+              decoration: BoxDecoration(
+                color: color,
+                borderRadius: BorderRadius.circular(8),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -1350,8 +1656,8 @@ class _EditHint extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      height: 50,
-      padding: const EdgeInsets.symmetric(horizontal: 16),
+      constraints: const BoxConstraints(minHeight: 50),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       decoration: BoxDecoration(
         color: NotelColors.primary.withValues(alpha: 0.14),
         borderRadius: BorderRadius.circular(25),
@@ -1362,8 +1668,7 @@ class _EditHint extends StatelessWidget {
           const SizedBox(width: 10),
           Expanded(
             child: Text(
-              'Drag a tool onto another to swap them. Tap Done to save.',
-              maxLines: 2,
+              'Drag to swap. Slide edges to resize. Tap Done to save.',
               style: TextStyle(
                 fontSize: 13,
                 fontWeight: FontWeight.w600,
