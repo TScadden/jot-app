@@ -1,3 +1,4 @@
+import 'package:tabs_lab/src/data/tabs_environment.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
 /// Round 24 — Google sign-in (Flutter side).
@@ -87,6 +88,7 @@ class GoogleSignInService {
   /// [GoogleSignInOutcomeKind.failed] for everything else,
   /// including a missing/blank ID token.
   Future<String> signInForIdToken() async {
+    if (TabsEnvironment.isStaging) throw const GoogleSignInOutcome.unavailable();
     try {
       if (!_initialized) {
         await _googleSignIn.initialize(
@@ -135,6 +137,7 @@ class GoogleSignInService {
   /// here is the native Settings contract — it is shown back to the
   /// user on the Connected Apps page and never logged.
   Future<GoogleAccountIdentity> signInForIdentity() async {
+    if (TabsEnvironment.isStaging) throw const GoogleSignInOutcome.unavailable();
     try {
       if (!_initialized) {
         await _googleSignIn.initialize(
