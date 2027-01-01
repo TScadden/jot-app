@@ -1,11 +1,15 @@
+import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/widgets.dart';
+
 import 'package:flutter_test/flutter_test.dart';
-import 'package:posthog_flutter/posthog_flutter.dart';
 import 'package:tabs_lab/src/data/analytics.dart';
+import 'package:tabs_lab/src/data/analytics_consent.dart';
+import 'package:tabs_lab/src/data/first_party_analytics_config.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 
-/// PostHog analytics (clean-room build, Nov 28, 2026) — the spec's
+/// First-party analytics — the spec's
 /// four required test groups:
 /// 1. Wrapper schema / denylist validation.
 /// 2. beforeSend scrub (seeded forbidden strings/keys must not
@@ -96,7 +100,6 @@ void main() {
         'os': 'android',
         'theme': 'dark',
         'premium': true,
-        'os_version': '14',
         'language': 'en',
       });
       // Enum-disciplined globals reject off-enum values.
@@ -119,74 +122,39 @@ void main() {
     });
   });
 
-  group('beforeSend scrub', () {
+  group('pure second-pass scrub', () {
     test('seeded forbidden strings and keys do not survive', () {
-      final event = PostHogEvent(
-        event: 'quick_log_completed',
-        properties: {
-          'method': 'typed',
-          'symptom_name': 'canary-symptom',
-          'medication': 'canary-med',
-          'note_text': 'canary note sentence',
-          '\$ip': '203.0.113.7',
-          '\$screen': 'NotesScreen',
-          'user_id': 'u123',
-          'free_form': 'anything at all',
-        },
-        userProperties: {'email': 'canary@example.com'},
-        userPropertiesSetOnce: {'name': 'Canary'},
-      );
-      final scrubbed = Analytics.scrubEvent(event);
-      expect(scrubbed, isNotNull);
-      expect(scrubbed!.properties, {
+      final scrubbed = Analytics.scrubEvent('quick_log_completed', {
         'method': 'typed',
-        '\$geoip_disable': true,
+        'symptom_name': 'canary-symptom',
+        'medication': 'canary-med',
+        'note_text': 'canary note sentence',
+        '\$ip': '203.0.113.7',
+        '\$screen': 'NotesScreen',
+        'user_id': 'u123',
+        'email': 'canary@example.com',
+        'free_form': 'anything at all',
       });
-      expect(scrubbed.userProperties, isNull);
-      expect(scrubbed.userPropertiesSetOnce, isNull);
-      final flat = scrubbed.properties.toString();
-      expect(flat, isNot(contains('canary')));
-      expect(flat, isNot(contains('203.0.113.7')));
+      expect(scrubbed, {'method': 'typed'});
+      expect(scrubbed.toString(), isNot(contains('canary')));
+      expect(scrubbed.toString(), isNot(contains('203.0.113.7')));
     });
-
-    test('non-enum events are dropped, including SDK-originated ones', () {
+    test('non-enum events including provider-specific events are dropped', () {
       for (final name in [
-        '\$screen',
-        '\$pageview',
-        '\$snapshot',
-        '\$exception',
-        '\$rageclick',
-        'Application Opened',
-        'random_custom_event',
+        '\$screen', '\$pageview', '\$snapshot', '\$exception',
+        '\$rageclick', 'Application Opened', 'random_custom_event',
       ]) {
-        expect(Analytics.scrubEvent(PostHogEvent(event: name)), isNull,
-            reason: name);
+        expect(Analytics.scrubEvent(name, {}), isNull, reason: name);
       }
     });
-
-    test('\$rageclick is dropped by the scrub (defense in depth)',
-        () {
-      // The real protection is the config switch (rage-click
-      // events are native-initiated on iOS and never reach this
-      // Dart scrub — see the SDK config group below); this pins
-      // the scrub-level drop for any path that DOES reach Dart.
-      expect(
-        Analytics.scrubEvent(PostHogEvent(
-          event: '\$rageclick',
-          properties: {'os_version': '14'},
-        )),
-        isNull,
-      );
+    test('provider rage click is dropped in both validation layers', () {
+      expect(Analytics.scrubEvent('\$rageclick', {'os_version':'14'}),isNull);
     });
-
-    test('\$ip is dropped and \$geoip_disable is set on kept events', () {
-      final scrubbed = Analytics.scrubEvent(PostHogEvent(
-        event: 'app_opened',
-        properties: {'\$ip': '198.51.100.2', '\$geoip_city_name': 'X'},
-      ));
-      expect(scrubbed, isNotNull);
-      expect(scrubbed!.properties!.containsKey('\$ip'), isFalse);
-      expect(scrubbed.properties!['\$geoip_disable'], isTrue);
+    test('IP and all provider geo metadata dropped, no provider annotation added', () {
+      final scrubbed=Analytics.scrubEvent('app_opened',{
+        '\$ip':'198.51.100.2','\$geoip_city_name':'X','\$geoip_disable':true,
+      });
+      expect(scrubbed,isEmpty);
     });
   });
 
@@ -235,8 +203,8 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(sent, isEmpty);
       expect(Analytics.pendingCountForTesting, 0);
-      // The SDK side of the gate was told to stay opted out.
-      expect(gateCalls, [false]);
+      // Decline must not even start the SDK side of the gate.
+      expect(gateCalls, isEmpty);
     });
 
     test('opting out at runtime suppresses already-queued events',
@@ -360,59 +328,160 @@ void main() {
     });
   });
 
-  group('opt-out preference (SettingsStore)', () {
-    test('settings_usage_analytics_enabled defaults ON and persists',
+  group('versioned explicit consent', () {
+    test('legacy ON, absent, invalid, old version, other auth generation are off',
+        () async {
+      final mem = <String, String>{SettingsStore.usageAnalyticsKey: 'true'};
+      final store = SettingsStore.withStorage(
+        read: (k) async => mem[k],
+        write: (k, v) async { mem[k] = v; },
+        delete: (k) async { mem.remove(k); },
+      );
+      expect(await store.getUsageAnalyticsEnabled(sessionGeneration: 7), isFalse);
+      mem[SettingsStore.usageAnalyticsConsentKey] = 'v0:7:granted';
+      expect(await store.getUsageAnalyticsEnabled(sessionGeneration: 7), isFalse);
+      await store.setUsageAnalyticsEnabled(true, sessionGeneration: 7);
+      expect(await store.getUsageAnalyticsEnabled(sessionGeneration: 7), isTrue);
+      expect(await store.getUsageAnalyticsEnabled(sessionGeneration: 8), isFalse);
+      expect(await store.getUsageAnalyticsEnabled(), isFalse);
+      await store.setUsageAnalyticsEnabled(false);
+      expect(await store.getUsageAnalyticsEnabled(sessionGeneration: 7), isFalse);
+      await expectLater(store.setUsageAnalyticsEnabled(true), throwsStateError);
+    });
+
+    test('unreadable choice fails closed', () async {
+      final store = SettingsStore.withStorage(
+        read: (_) async => throw StateError('unreadable'),
+        write: (_, _) async {},
+        delete: (_) async {},
+      );
+      expect(await store.getUsageAnalyticsEnabled(sessionGeneration: 1), isFalse);
+    });
+
+    test('revocation drops queued events, account change cannot grant old consent',
         () async {
       final mem = <String, String>{};
       final store = SettingsStore.withStorage(
         read: (k) async => mem[k],
-        write: (k, v) async => mem[k] = v,
-        delete: (k) async => mem.remove(k),
+        write: (k, v) async { mem[k] = v; },
+        delete: (k) async { mem.remove(k); },
       );
-      expect(SettingsStore.usageAnalyticsKey,
-          'settings_usage_analytics_enabled');
-      expect(await store.getUsageAnalyticsEnabled(), isTrue);
-      await store.setUsageAnalyticsEnabled(false);
-      expect(mem[SettingsStore.usageAnalyticsKey], 'false');
-      expect(await store.getUsageAnalyticsEnabled(), isFalse);
-      await store.setUsageAnalyticsEnabled(true);
-      expect(await store.getUsageAnalyticsEnabled(), isTrue);
+      int? generation = 1;
+      final consent = AnalyticsConsentController(
+        settings: store, sessionGeneration: () async => generation,
+      );
+      final sent = <String>[];
+      await Analytics.bootstrap(usageEnabled: false,
+        sink: (name, _) => sent.add(name));
+      expect(await consent.enabled(), isFalse);
+      expect(await consent.setChoice(true), isTrue);
+      Analytics.capture(AnalyticsEvent.appOpened);
+      await Future<void>.delayed(Duration.zero);
+      expect(sent, ['app_opened']);
+      Analytics.capture(AnalyticsEvent.coachOpened);
+      final disable = consent.setChoice(false);
+      expect(Analytics.gateOpenForTesting, isFalse);
+      await disable;
+      await Future<void>.delayed(Duration.zero);
+      expect(sent, ['app_opened']);
+
+      expect(await consent.setChoice(true), isTrue);
+      Analytics.capture(AnalyticsEvent.appOpened);
+      generation = 2; // another isolate changes durable auth state
+      await Future<void>.delayed(Duration.zero);
+      expect(sent, ['app_opened']);
+      expect(await consent.enabled(), isFalse);
+      Analytics.revokeForSessionChange();
+      expect(Analytics.gateOpenForTesting, isFalse);
+      expect(await consent.setChoice(true), isTrue);
+      Analytics.capture(AnalyticsEvent.screenViewed,
+        properties: {'screen': 'home'});
+      await Future<void>.delayed(Duration.zero);
+      expect(sent, ['app_opened', 'screen_viewed']);
+    });
+
+    test('revoke while asynchronous opt-in is in flight cannot reopen gate',
+        () async {
+      final setup = Completer<void>();
+      final sink = <String>[];
+      await Analytics.bootstrap(
+        usageEnabled: false,
+        sink: (event, _) => sink.add(event),
+        versionProvider: () async {
+          await setup.future;
+          return (version: '1.0', buildNumber: '1');
+        },
+      );
+      final enable = Analytics.setEnabled(true);
+      await Future<void>.delayed(Duration.zero);
+      final revoke = Analytics.setEnabled(false);
+      setup.complete();
+      await enable;
+      await revoke;
+      expect(Analytics.gateOpenForTesting, isFalse);
+      Analytics.capture(AnalyticsEvent.appOpened);
+      await Future<void>.delayed(Duration.zero);
+      expect(sink, isEmpty);
+    });
+
+    test('both independent release latches deny shipping capture', () async {
+      expect(FirstPartyAnalyticsConfig.stagingReviewed, isFalse);
+      expect(FirstPartyAnalyticsConfig.productionReviewed, isFalse);
+      expect(Analytics.buildEnabled, isFalse);
+      await Analytics.bootstrap(usageEnabled: false);
+      await Analytics.setEnabled(true);
+      expect(Analytics.gateOpenForTesting, isFalse);
     });
   });
 
-  group('SDK config cascade (Vera Finding 1)', () {
-    test('every autocapture / OFF switch is pinned off', () {
-      final config = Analytics.buildPostHogConfig('test-token');
-      // Vera Finding 1: rage-click defaults TRUE in pinned
-      // posthog_flutter 5.58.4 (posthog_config.dart:737) and is
-      // forwarded to native by toMap() (:485). This assertion
-      // goes red if the OFF line is ever dropped.
-      expect(config.rageClickConfig.enabled, isFalse);
-      // The rest of the OFF cascade, pinned in the same place so
-      // a future SDK default flip is caught here:
-      expect(config.captureApplicationLifecycleEvents, isFalse);
-      expect(config.sessionReplay, isFalse);
-      expect(config.surveys, isFalse);
-      expect(config.sendFeatureFlagEvent, isFalse);
-      expect(config.preloadFeatureFlags, isFalse);
-      expect(config.capturePushNotificationSubscriptions, isFalse);
-      expect(config.capturePushNotificationOpened, isFalse);
-      expect(config.debug, isFalse);
-      // Person profiles + cold-start posture:
-      expect(config.personProfiles, PostHogPersonProfiles.never);
-      expect(config.optOut, isTrue);
-      // Exception autocapture: all six sub-flags off.
-      final errors = config.errorTrackingConfig;
-      expect(errors.captureFlutterErrors, isFalse);
-      expect(errors.captureSilentFlutterErrors, isFalse);
-      expect(errors.capturePlatformDispatcherErrors, isFalse);
-      expect(errors.captureNativeExceptions, isFalse);
-      expect(errors.captureNativeCrashes, isFalse);
-      expect(errors.captureIsolateErrors, isFalse);
-      // The config as forwarded to native carries the switch off.
-      expect(config.toMap()['rageClickConfig'],
-          containsPair('enabled', false));
+  group('foreground lifecycle', () {
+    test('counts one open/leave per foreground, no duration', () async {
+      final sent = <(String, Map<String, Object>)>[];
+      await Analytics.bootstrap(usageEnabled: true,
+        sink: (event, props) => sent.add((event, props)));
+      Analytics.observeLifecycle(AppLifecycleState.resumed);
+      Analytics.observeLifecycle(AppLifecycleState.resumed);
+      Analytics.observeLifecycle(AppLifecycleState.inactive);
+      Analytics.observeLifecycle(AppLifecycleState.resumed);
+      Analytics.observeLifecycle(AppLifecycleState.hidden);
+      Analytics.observeLifecycle(AppLifecycleState.paused);
+      Analytics.observeLifecycle(AppLifecycleState.detached);
+      Analytics.observeLifecycle(AppLifecycleState.resumed);
+      await Future<void>.delayed(Duration.zero);
+      expect(sent.map((event) => event.$1),
+        ['app_opened', 'app_backgrounded', 'app_opened']);
+      expect(sent[1].$2.containsKey('duration_bucket'), isFalse);
+      expect(sent[1].$2.containsKey('duration'), isFalse);
     });
+
+    test('consent ending during foreground drops unfinished interval', () async {
+      final sent = <String>[];
+      await Analytics.bootstrap(usageEnabled: true,
+        sink: (event, _) => sent.add(event));
+      Analytics.observeLifecycle(AppLifecycleState.resumed);
+      await Future<void>.delayed(Duration.zero);
+      await Analytics.setEnabled(false);
+      await Analytics.setEnabled(true);
+      Analytics.observeLifecycle(AppLifecycleState.paused);
+      await Future<void>.delayed(Duration.zero);
+      expect(sent, ['app_opened']);
+    });
+
+    test('foreground lifecycle never includes a duration', () {
+      expect(Analytics.validateProperties('app_backgrounded', {
+        'duration_bucket': '1_5m', 'duration_ms': 50123, 'note_text': 'synthetic',
+      }), isEmpty);
+    });
+  });
+
+  test('shipping dependencies and native manifest contain no provider SDK', () {
+    for (final path in [
+      'pubspec.yaml','pubspec.lock','android/app/src/main/AndroidManifest.xml',
+      'ios/Runner/Info.plist',
+    ]) {
+      expect(File(path).readAsStringSync().toLowerCase(),isNot(contains('posthog')),
+        reason:path);
+    }
   });
 
   group('global-key shape bindings (Vera Finding 2)', () {
@@ -437,14 +506,11 @@ void main() {
           isEmpty,
           reason: 'validateProperties $key',
         );
-        final scrubbed = Analytics.scrubEvent(PostHogEvent(
-          event: 'app_opened',
-          properties: {key: probe},
-        ));
+        final scrubbed = Analytics.scrubEvent('app_opened', {key: probe});
         expect(scrubbed, isNotNull, reason: 'scrubEvent $key');
-        expect(scrubbed!.properties!.containsKey(key), isFalse,
+        expect(scrubbed!.containsKey(key), isFalse,
             reason: 'scrubEvent $key');
-        expect(scrubbed.properties!.values, isNot(contains(probe)),
+        expect(scrubbed.values, isNot(contains(probe)),
             reason: 'scrubEvent $key');
       }
     });
@@ -516,41 +582,14 @@ void main() {
       }
     });
 
-    test('os_version: real Platform shapes pass, free text is '
-        'dropped', () {
-      // Real shapes of Platform.operatingSystemVersion:
-      // - bare dotted version,
-      // - iOS per the Dart API doc example,
-      // - Android/POSIX uname string (this exact string is what
-      //   the Dart VM returns on Linux, the same uname code path
-      //   Android uses).
-      for (final ok in [
-        '14',
-        '14.5',
-        'Version 14.5 (Build 18E182)',
-        'Linux 5.10.149-android13-4-00001 #1 SMP PREEMPT '
-            'Tue Jan 10 12:34:56 UTC 2023',
-        'Linux 7.0.0-44-generic #1 SMP PREEMPT_DYNAMIC '
-            'Fri Nov  6 01:23:31 UTC 2026',
+    test('raw OS versions are not forwarded, even when source-shaped', () {
+      for (final value in ['14', 'Version 14.5 (Build 18E182)',
+        'Linux 5.10.149-android13-4-00001 #1 SMP PREEMPT Tue Jan 10 12:34:56 UTC 2023',
+        probe, medStyle, sentence,
       ]) {
-        expect(
-          Analytics.validateProperties('app_opened', {'os_version': ok}),
-          {'os_version': ok},
-          reason: ok,
-        );
-      }
-      for (final bad in [probe, medStyle, sentence]) {
-        expect(
-          Analytics.validateProperties('app_opened', {'os_version': bad}),
-          isEmpty,
-          reason: bad,
-        );
-        final scrubbed = Analytics.scrubEvent(PostHogEvent(
-          event: 'app_opened',
-          properties: {'os_version': bad},
-        ));
-        expect(scrubbed!.properties!.containsKey('os_version'), isFalse,
-            reason: 'scrub $bad');
+        expect(Analytics.validateProperties('app_opened', {'os_version':value}), isEmpty);
+        final scrubbed = Analytics.scrubEvent('app_opened', {'os_version':value});
+        expect(scrubbed,isEmpty);
       }
     });
 
@@ -563,11 +602,8 @@ void main() {
             'app_opened', {'device_model': 'Pixel 9a'}),
         isEmpty,
       );
-      final scrubbed = Analytics.scrubEvent(PostHogEvent(
-        event: 'app_opened',
-        properties: {'device_model': 'Pixel 9a'},
-      ));
-      expect(scrubbed!.properties!.containsKey('device_model'), isFalse);
+      final scrubbed = Analytics.scrubEvent('app_opened', {'device_model':'Pixel 9a'});
+      expect(scrubbed!.containsKey('device_model'),isFalse);
     });
 
     test('_globalProperties output passes validation end-to-end',
@@ -595,6 +631,7 @@ void main() {
       final revalidated =
           Analytics.validateProperties('app_opened', globals);
       expect(revalidated, isNotNull);
+      expect(globals.keys.any((key) => key.startsWith('\$')),isFalse);
       for (final key in globals.keys) {
         expect(revalidated!.containsKey(key), isTrue,
             reason: 'pipeline global $key must re-validate');
@@ -606,17 +643,21 @@ void main() {
     });
   });
 
+  test('shipping wrapper has no provider SDK call path', () {
+    final source = File('lib/src/data/analytics.dart').readAsLinesSync()
+        .where((line) => !line.trimLeft().startsWith('//')).join('\n');
+    expect(source, isNot(contains('Posthog()')));
+    expect(Analytics.buildEnabled, isFalse);
+  });
+
   group('source scan — no capture call sites outside the wrapper', () {
-    test('lib/ contains no direct Posthog capture outside analytics.dart',
+    test('lib/ contains no provider import or direct capture',
         () {
       final libDir = Directory('lib');
       expect(libDir.existsSync(), isTrue);
       final offenders = <String>[];
       for (final entity in libDir.listSync(recursive: true)) {
         if (entity is! File || !entity.path.endsWith('.dart')) continue;
-        if (entity.path.replaceAll(r'\', '/').endsWith('src/data/analytics.dart')) {
-          continue;
-        }
         final text = entity.readAsStringSync();
         // The wrapper's own SDK calls live in analytics.dart. Any
         // Posthog().capture / Posthog().identify / captureException
@@ -624,7 +665,8 @@ void main() {
         // pre-existing Sentry pipeline (Sentry.captureException in
         // crash_reporting.dart) is a different SDK and is excluded
         // by matching the Posthog receiver specifically.
-        if (text.contains('Posthog().capture') ||
+        if (text.contains('package:posthog_flutter/') ||
+            text.contains('Posthog().capture') ||
             text.contains('Posthog().identify') ||
             text.contains('Posthog().captureException')) {
           offenders.add(entity.path);

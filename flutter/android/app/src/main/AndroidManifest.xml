@@ -197,15 +197,6 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/streak_widget_info" />
         </receiver>
-        <!-- PostHog (Nov 28, 2026): the native SDK must NOT auto-init
-             before the Dart-side gate in analytics.dart reads the
-             stored opt-out preference. Key name verified against the
-             pinned posthog_flutter 5.58.4 source
-             (PosthogFlutterPlugin.kt reads the boolean meta-data
-             "com.posthog.posthog.AUTO_INIT", default true). -->
-        <meta-data
-            android:name="com.posthog.posthog.AUTO_INIT"
-            android:value="false" />
         <!-- Push infrastructure (Dec 3, 2026): system-rendered FCM
              pushes (app backgrounded/closed) land on the EXISTING
              friend_notifications channel with the EXISTING stat

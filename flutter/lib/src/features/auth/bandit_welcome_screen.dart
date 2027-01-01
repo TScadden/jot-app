@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import '../settings/optional_analytics_link.dart';
 import 'package:flutter/services.dart';
 import 'package:tabs_lab/src/data/tabs_environment.dart';
 import 'package:tabs_lab/src/widgets/image_decode_bounds.dart';
@@ -282,6 +283,7 @@ class BanditWelcomeScreen extends StatelessWidget {
                                       ),
                                     ),
                                   ),
+                                  const OptionalAnalyticsLink(preAccount: true),
                                 ],
                               ),
                             ),
