@@ -31,11 +31,7 @@ StagingHealthServerCredentials _credentials({
   String userId = _founder,
   int generation = 7,
   String? token,
-}) => StagingHealthServerCredentials(
-  userId: userId,
-  generation: generation,
-  token: token ?? _token(),
-);
+}) => StagingHealthServerCredentials(userId, generation, token ?? _token());
 
 Map<String, Object?> _metadata(int generation, bool granted) => {
   'mode': 'permission_review_only',
