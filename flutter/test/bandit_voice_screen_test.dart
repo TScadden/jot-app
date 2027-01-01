@@ -43,7 +43,7 @@ class _VoiceBackend extends TabsBackend {
     final version = start ? ticketVersion : availabilityVersion;
     return (status: 200, body: {
       'available': true, 'remainingMicros': remaining,
-      if (version != null) 'consentVersion': version,
+      'consentVersion': ?version,
       if (start) 'ticket': 'synthetic-ticket',
     });
   }
@@ -191,7 +191,7 @@ void main() {
       expect(audioCalls, isNot(contains('start')));
       socket.receive({
         'type': 'ready',
-        if (version != null) 'consentVersion': version,
+        'consentVersion': ?version,
       });
       await tester.pumpAndSettle();
       expect(audioCalls, isNot(contains('start')));
