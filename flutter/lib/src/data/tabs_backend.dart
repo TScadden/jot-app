@@ -19,6 +19,10 @@ import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/sleep_prior_source.dart';
 import 'package:tabs_lab/src/data/streak_engine.dart';
 
+/// Version of the explicit, per-call paid Gemini Live disclosure. The
+/// server must echo this exact value at availability, ticket and ready.
+const banditVoiceConsentVersion = 'bandit-voice-gemini-v1';
+
 /// Round 13 — authenticated reads against the Tabs backend.
 /// Round 18 — extended: full sync-pull cache, profile blobs, friends,
 /// AI POST helper.
@@ -4333,7 +4337,7 @@ class TabsBackend {
     final uri = Uri.parse('$_baseUrl/api/bandit-voice/${start ? 'session' : 'availability'}');
     final response = await _sendAuthed((token) => start
       ? _client.post(uri, headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json'},
-        body: jsonEncode({'consentVersion': 'bandit-voice-meta-v1'}))
+        body: jsonEncode({'consentVersion': banditVoiceConsentVersion}))
       : _client.get(uri, headers: {'Authorization': 'Bearer $token'}),
       expectedGeneration: generation);
     if (response == null) return null;
