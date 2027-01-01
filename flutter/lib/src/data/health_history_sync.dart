@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 
+import 'package:tabs_lab/src/data/battery_depletion_notification.dart';
 import 'package:tabs_lab/src/data/crash_reporting.dart';
 import 'package:tabs_lab/src/data/device_diagnostics_upload.dart';
 import 'package:tabs_lab/src/data/daily_score.dart';
@@ -403,6 +404,7 @@ class HealthHistorySync {
         _durableSeriesCapture = true,
         _detailStore = HeartDayDetailStore.instance,
         _batteryStore = EnergyBatteryStore.instance,
+        _batteryDepletionNotifier = LocalBatteryDepletionNotifier(),
         _timingStore = SpikeCaptureTimingStore.instance,
         _readTimeout = HealthConnectService.readTimeout;
 
@@ -433,6 +435,7 @@ class HealthHistorySync {
     HeartDaySeriesStore? seriesStore,
     HeartDayDetailStore? detailStore,
     EnergyBatteryStore? batteryStore,
+    BatteryDepletionNotifier? batteryDepletionNotifier,
     SpikeCaptureTimingStore? timingStore,
   }) =>
       HealthHistorySync._(
@@ -450,6 +453,10 @@ class HealthHistorySync {
           seriesStore != null || hc == null,
           detailStore,
           batteryStore,
+          batteryDepletionNotifier ??
+              (identical(batteryStore, EnergyBatteryStore.instance)
+                  ? LocalBatteryDepletionNotifier()
+                  : null),
           timingStore ?? (store == null || identical(store, HealthHistoryStore.instance)
               ? SpikeCaptureTimingStore.instance : null));
 
@@ -466,6 +473,7 @@ class HealthHistorySync {
       this._durableSeriesCapture,
       this._detailStore,
       this._batteryStore,
+      this._batteryDepletionNotifier,
       this._timingStore);
 
   HealthConnectService _hc;
@@ -498,6 +506,7 @@ class HealthHistorySync {
   /// path as each heart day's HR samples land. Injectable like [_detailStore];
   /// [instance] passes [EnergyBatteryStore.instance].
   final EnergyBatteryStore? _batteryStore;
+  final BatteryDepletionNotifier? _batteryDepletionNotifier;
 
   final SpikeCaptureTimingStore? _timingStore;
   @visibleForTesting
@@ -3227,6 +3236,7 @@ class HealthHistorySync {
             historyStamp: stamp,
             admission: batteryAdmission,
             spikeCount: walked.spikeCount,
+            observeDepletion: true,
           );
         }
       }
@@ -3627,6 +3637,9 @@ class HealthHistorySync {
         nowMs: evidenceThrough,
         historyStamp: historyStamp, admission: admission,
         allowCalibrationUpdates: false,
+        // Cache-only recovery on opening Home must not create an alert.
+        // A real capture pass can observe fresh current-day evidence.
+        observeDepletion: catchUp,
       );
     } catch (_) {
       // Optional recovery must not fail capture or block Home.
@@ -3660,6 +3673,7 @@ class HealthHistorySync {
     required BatterySessionFence admission,
     int? spikeCount,
     bool allowCalibrationUpdates = true,
+    bool observeDepletion = false,
   }) async {
     final batteryStore = _batteryStore;
     if (batteryStore == null) return;
@@ -3742,6 +3756,10 @@ class HealthHistorySync {
           if (s.bpm > 0) BatteryHrSample(timeMs: s.timeMs, bpm: s.bpm),
       ];
 
+      final notifier = _batteryDepletionNotifier;
+      bool stillCurrent() => _store.stampIsCurrent(historyStamp) &&
+          batteryStore.stampIsCurrent(batteryStamp) &&
+          _historyDateStr(_now()) == dateStr;
       await batteryStore.writeBatterySamples(
         daySeed: daySeed,
         samples: engineSamples,
@@ -3749,6 +3767,11 @@ class HealthHistorySync {
         stamp: batteryStamp,
         samplesAreComplete: !isToday,
         spikeCount: spikeCount,
+        depletionObservationClock: isToday && observeDepletion &&
+            notifier != null && stillCurrent() ? _now() : null,
+        onDepleted: notifier == null ? null : () async {
+          await notifier.show(isCurrent: stillCurrent);
+        },
       );
 
       if (!isToday && closedSummary == null) {

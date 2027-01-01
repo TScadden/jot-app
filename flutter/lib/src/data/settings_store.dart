@@ -102,6 +102,7 @@ class SettingsStore extends ChangeNotifier {
   static const openingSoundKey = 'settings_opening_sound_enabled';
   static const userContextHiddenKey = 'settings_user_context_hidden';
   static const checkInReminderKey = 'settings_checkin_reminder_enabled';
+  static const batteryDepletionAlertsKey = 'settings_battery_depletion_alerts_enabled';
   static const lastSyncTimeKey = 'settings_last_sync_time';
   static const googleCalendarConnectedKey =
       'settings_google_calendar_connected';
@@ -404,6 +405,20 @@ class SettingsStore extends ChangeNotifier {
       _readBool(checkInReminderKey, true);
   Future<void> setCheckInReminderEnabled(bool v) =>
       _writeBool(checkInReminderKey, v);
+
+  /// A device-only preference, default on; the OS must also permit the
+  /// notification and its channel. Fail closed on unreadable settings.
+  Future<bool> getBatteryDepletionAlertsEnabled() async {
+    try {
+      final value = await _read(batteryDepletionAlertsKey);
+      return value == null || value == 'true';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> setBatteryDepletionAlertsEnabled(bool enabled) =>
+      _writeBool(batteryDepletionAlertsKey, enabled);
 
   Future<int> getLastSyncTimeMs() async {
     try {
@@ -953,6 +968,7 @@ class SettingsStore extends ChangeNotifier {
       openingSoundKey,
       userContextHiddenKey,
       checkInReminderKey,
+      batteryDepletionAlertsKey,
       lastSyncTimeKey,
       googleCalendarConnectedKey,
       googleCalendarEmailKey,

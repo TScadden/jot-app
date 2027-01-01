@@ -379,6 +379,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   // as the selection and writes taps through setThemeMode.
   String _themeMode = 'DARK';
   bool _checkInEnabled = true;
+  bool _batteryDepletionAlertsEnabled = true;
   // PostHog opt-out (Nov 28, 2026; Juno ruling §5): the Privacy
   // card's "Usage analytics" toggle, seeded from SettingsStore in
   // _load (default ON). The toggle state is never sent as an
@@ -692,6 +693,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       _store.getUsageAnalyticsEnabled(),
       _store.getThemeMode(),
       _store.getOpeningSoundEnabled(),
+      _store.getBatteryDepletionAlertsEnabled(),
     ]);
     if (!mounted) return;
     final body = results[0] as Map<String, dynamic>?;
@@ -745,6 +747,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       _usageAnalytics = results[6] as bool;
       _themeMode = results[7] as String;
       _openingSound = results[8] as bool;
+      _batteryDepletionAlertsEnabled = results[9] as bool;
       _loaded = true;
     });
     // Analytics `premium` global (Nov 28, 2026): the wrapper reads
@@ -1192,7 +1195,10 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// appears only after "Allow". Returns true only when notifications
   /// are enabled at the end of the flow — on denial the toggle stays
   /// off, exactly like native. Never called from a background path.
-  Future<bool> _ensureNotificationPermission({bool checkIn = false}) async {
+  Future<bool> _ensureNotificationPermission({
+    bool checkIn = false,
+    bool battery = false,
+  }) async {
     bool enabled;
     try {
       enabled = await _notifs.areNotificationsEnabled();
@@ -1216,7 +1222,9 @@ class _SettingsScreenState extends State<SettingsScreen>
         content: Text(
           checkIn
               ? 'Tabs needs permission to send notifications before it can remind you. The reminder fires at 8:00 PM, only on days you have not checked in yet.'
-              : 'Tabs needs permission to send notifications before it can remind you. Each reminder fires at the time shown for its toggle, only while that toggle is on.',
+              : battery
+                  ? 'Tabs needs notification permission to let you know when your Energy Battery runs out.'
+                  : 'Tabs needs permission to send notifications before it can remind you. Each reminder fires at the time shown for its toggle, only while that toggle is on.',
           style: TextStyle(color: NotelColors.textPrimary),
         ),
         actions: [
@@ -8629,6 +8637,22 @@ class _SettingsScreenState extends State<SettingsScreen>
             style: TextStyle(color: NotelColors.textSecondary, fontSize: 11),
           ),
         ],
+        const SizedBox(height: 20),
+        _toggleRow(
+          'Energy Battery Alerts',
+          'Notify me when my Energy Battery runs out.',
+          _batteryDepletionAlertsEnabled,
+          (v) async {
+            if (v && !await _ensureNotificationPermission(battery: true)) return;
+            try {
+              await _store.setBatteryDepletionAlertsEnabled(v);
+              if (mounted) setState(() => _batteryDepletionAlertsEnabled = v);
+            } catch (_) {
+              if (mounted) _snack('Could not update Energy Battery alerts');
+            }
+          },
+          key: const ValueKey('battery_depletion_alerts_toggle'),
+        ),
         const SizedBox(height: 20),
         _toggleRow(
           'HR Spike Alerts',
