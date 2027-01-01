@@ -1656,8 +1656,8 @@ class _EditHint extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      height: 50,
-      padding: const EdgeInsets.symmetric(horizontal: 16),
+      constraints: const BoxConstraints(minHeight: 50),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       decoration: BoxDecoration(
         color: NotelColors.primary.withValues(alpha: 0.14),
         borderRadius: BorderRadius.circular(25),
@@ -1669,7 +1669,6 @@ class _EditHint extends StatelessWidget {
           Expanded(
             child: Text(
               'Drag to swap. Slide edges to resize. Tap Done to save.',
-              maxLines: 2,
               style: TextStyle(
                 fontSize: 13,
                 fontWeight: FontWeight.w600,
