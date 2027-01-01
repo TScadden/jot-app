@@ -217,6 +217,8 @@ void main() {
     var refreshes = 0;
     var serverVerified = false;
     var verifyStatus = 401;
+    final proofCodes = <Object?>[];
+    final proofBearers = <bool>[];
     final client = MockClient((request) async {
       final path = request.url.path;
       calls.add(path);
@@ -229,8 +231,13 @@ void main() {
         }), 200);
       }
       if (path == '/api/auth/verify-email') {
-        expect(request.headers['authorization'], 'Bearer synthetic-pending-bearer');
-        expect(jsonDecode(request.body)['code'], '001234');
+        proofBearers.add(request.headers['authorization'] ==
+            'Bearer synthetic-pending-bearer');
+        final code = (jsonDecode(request.body) as Map)['code'];
+        proofCodes.add(code);
+        if (!proofBearers.last || code != '001234') {
+          return http.Response('{}', 400);
+        }
         if (verifyStatus == 200) serverVerified = true;
         return http.Response('{}', verifyStatus);
       }
@@ -358,6 +365,8 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(calls.where((p) => p == '/api/auth/verify-email'), hasLength(2));
+    expect(proofBearers, [true, true]);
+    expect(proofCodes, ['001234', '001234']);
     expect(serverVerified, isTrue);
     expect(session.emailVerified, isTrue);
     await until(find.byType(OnboardingFlow));
