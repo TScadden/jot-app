@@ -1,7 +1,7 @@
 import 'package:http/http.dart' as http;
 
 /// Build-time routing; a staging binary is never allowed to fall back to
-/// production. The tailnet host is supplied by an approved protected CI
+/// production. The dedicated staging DNS hostname is supplied by an approved protected CI
 /// configuration, never discovered or changed at runtime.
 abstract final class TabsEnvironment {
   static const productionBaseUrl = 'https://api.jottracker.com';
@@ -13,12 +13,13 @@ abstract final class TabsEnvironment {
   static const isStaging = name == 'staging';
   static const apiBaseUrl = isStaging ? stagingBaseUrl : productionBaseUrl;
 
-  /// Strictly canonical Tailnet HTTPS origin: no user info, path, port,
+  /// Strictly canonical dedicated staging HTTPS origin: no user info, path, port,
   /// query, fragment, fallback, or arbitrary host.
   static bool validStagingOrigin(String host, String baseUrl) {
-    final hostname = RegExp(r'^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+\.ts\.net$');
+    final hostname = RegExp(r'^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$');
+    const forbiddenHosts = {'api.jottracker.com', 'jottracker.com', 'www.jottracker.com'};
     return host.length <= 253 && hostname.hasMatch(host) &&
-        baseUrl == 'https://$host';
+        !forbiddenHosts.contains(host) && baseUrl == 'https://$host';
   }
 
   static bool get validBuild =>
