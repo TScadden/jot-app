@@ -1,0 +1,106 @@
+name: Verify analytics consent and synthetic native envelope
+on:
+  push:
+    branches: [rusty/check-analytics-native]
+permissions:
+  contents: read
+jobs:
+  native_probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+      - name: Create disposable SDK-only synthetic app (no real Tabs data)
+        run: |
+          set -eu
+          fixture="$RUNNER_TEMP/analytics-canary"
+          flutter create --platforms=android --project-name tabs_lab --org dev.tabs.synthetic "$fixture"
+          mkdir -p "$fixture/lib/src/data"
+          cp flutter/lib/src/data/analytics.dart flutter/lib/src/data/tabs_environment.dart "$fixture/lib/src/data/"
+          cp flutter/tool/analytics_native_canary.dart "$fixture/lib/main.dart"
+          python3 - "$fixture/android/app/src/debug/AndroidManifest.xml" <<'PY'
+          import pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          text = p.read_text()
+          text = text.replace("</manifest>", '<application android:usesCleartextTraffic="true"><meta-data android:name="com.posthog.posthog.AUTO_INIT" android:value="false"/></application></manifest>')
+          p.write_text(text)
+          PY
+          cd "$fixture"
+          flutter pub add posthog_flutter:5.58.4 package_info_plus:10.2.2 http:1.7.0
+          grep -A 5 '^  posthog_flutter:' pubspec.lock
+          flutter build apk --debug
+      - name: Start isolated Android emulator and fake loopback receiver
+        run: |
+          set -eu
+          test -c /dev/kvm
+          sudo chmod 666 /dev/kvm
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          manager=$(find "$sdk/cmdline-tools" -type f -name sdkmanager | sort | tail -n 1)
+          test -x "$manager"
+          export ANDROID_HOME="$sdk"
+          export PATH="$sdk/platform-tools:$sdk/emulator:$(dirname "$manager"):$PATH"
+          yes | "$manager" --licenses >/dev/null 2>&1 || true
+          "$manager" "platform-tools" "emulator" "system-images;android-34;default;x86_64"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd --force --name tabs-synth --path "$ANDROID_AVD_HOME/tabs-synth.avd" --package "system-images;android-34;default;x86_64"
+          ls -la "$ANDROID_AVD_HOME"
+          test -f "$ANDROID_AVD_HOME/tabs-synth.avd/config.ini"
+          if [ ! -f "$ANDROID_AVD_HOME/tabs-synth.ini" ]; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-34\n' "$ANDROID_AVD_HOME/tabs-synth.avd" >"$ANDROID_AVD_HOME/tabs-synth.ini"
+          fi
+          "$sdk/emulator/emulator" -list-avds | grep -x tabs-synth
+          df -h "$RUNNER_TEMP" "$HOME"
+          "$sdk/emulator/emulator" -accel-check || true
+          adb start-server
+          "$sdk/emulator/emulator" -avd tabs-synth -no-window -no-audio -no-boot-anim -gpu swiftshader -feature -Vulkan -no-snapshot -partition-size 1024 -memory 2048 -cores 2 -port 5554 -skip-adb-auth >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator_pid=$!
+          sleep 5
+          if ! kill -0 "$emulator_pid" 2>/dev/null; then
+            tail -n 100 "$RUNNER_TEMP/emulator.log"
+            exit 1
+          fi
+          if ! timeout 240 adb wait-for-device; then
+            tail -n 120 "$RUNNER_TEMP/emulator.log"
+            adb devices -l
+            exit 124
+          fi
+          for n in $(seq 1 60); do
+            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
+            sleep 5
+          done
+          if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" != 1 ]; then
+            tail -n 120 "$RUNNER_TEMP/emulator.log"
+            adb devices -l
+            exit 124
+          fi
+          adb reverse tcp:8765 tcp:8765
+          python3 flutter/tool/analytics_native_canary_receiver.py serve "$RUNNER_TEMP/native-envelope.jsonl" >"$RUNNER_TEMP/receiver.log" 2>&1 &
+          sleep 1
+          adb install "$RUNNER_TEMP/analytics-canary/build/app/outputs/flutter-apk/app-debug.apk"
+          adb shell am start -n dev.tabs.synthetic.tabs_lab/.MainActivity
+          for n in $(seq 1 90); do
+            if grep -q '"marker": "done"' "$RUNNER_TEMP/native-envelope.jsonl" 2>/dev/null; then break; fi
+            sleep 2
+          done
+          if ! grep -q '"marker": "done"' "$RUNNER_TEMP/native-envelope.jsonl" 2>/dev/null; then
+            adb logcat -d | grep -E 'flutter|FATAL EXCEPTION' | tail -n 60 || true
+          fi
+          python3 flutter/tool/analytics_native_canary_receiver.py inspect "$RUNNER_TEMP/native-envelope.jsonl" | tee "$RUNNER_TEMP/native-envelope-report.json"
+          grep -q '"complete_probe": true' "$RUNNER_TEMP/native-envelope-report.json"
+      - name: Archive sanitized report only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-native-envelope-report
+          path: ${{ runner.temp }}/native-envelope-report.json
+          if-no-files-found: warn
