@@ -101,7 +101,7 @@ internal class StagingHealthPermissionPrompt(private val activity: MainActivity)
             if (!origin.startsWith("https://") || host.length > 253 || !HOST.matches(host) ||
                 host in setOf("api.jottracker.com", "jottracker.com", "www.jottracker.com") ||
                 origin != "https://$host") return null
-            if (HealthConnectClient.getSdkStatus(activity) != HealthConnectClient.SDK_AVAILABLE) return null
+            if (HealthConnectClient.getSdkStatus(activity, "com.google.android.apps.healthdata") != HealthConnectClient.SDK_AVAILABLE) return null
             origin
         } catch (_: Exception) {
             null
@@ -113,25 +113,24 @@ internal class StagingHealthPermissionPrompt(private val activity: MainActivity)
         val args = arguments as? Map<*, *>
         val lease = args?.get("lease_id") as? String
         val token = args?.get("token") as? String
-        val generation = args?.get("generation")
-        val expiry = args?.get("expires_at_ms")
+        val generation = integer(args?.get("generation"))
+        val expiry = integer(args?.get("expires_at_ms"))
         val now = System.currentTimeMillis()
         if (origin == null || pending != null || args == null ||
             args.keys != setOf("lease_id", "token", "generation", "expires_at_ms") ||
             lease == null || !UUID.matches(lease) || token.isNullOrBlank() || token.length > 8192 ||
-            (generation !is Int && generation !is Long) || (generation as Number).toLong() <= 0 ||
-            (expiry !is Int && expiry !is Long) || (expiry as Number).toLong() <= now ||
-            expiry.toLong() > now + 60000L) {
+            generation == null || generation <= 0 ||
+            expiry == null || expiry <= now || expiry > now + 60000L) {
             result.success("unavailable")
             return
         }
-        val current = Pending(result, expiry.toLong())
+        val current = Pending(result, expiry)
         pending = current
         // No logging, redirects, custom TLS handling, token storage or retry.
         // Native independently consumes the lease with the same bearer at
         // the manifest-pinned stage origin before the OS dialog can launch.
         Thread {
-            val allowed = consume(origin, lease, token, generation.toLong(), expiry.toLong())
+            val allowed = consume(origin, lease, token, generation, expiry)
             main.post {
                 if (pending !== current || current.cancelled) return@post
                 if (!allowed || readyOrigin() != origin || System.currentTimeMillis() >= current.expiresAt) {
@@ -146,6 +145,12 @@ internal class StagingHealthPermissionPrompt(private val activity: MainActivity)
                 }
             }
         }.start()
+    }
+
+    private fun integer(value: Any?): Long? = when (value) {
+        is Int -> value.toLong()
+        is Long -> value
+        else -> null
     }
 
     private fun consume(origin: String, lease: String, token: String, generation: Long, expiry: Long): Boolean {
@@ -177,16 +182,15 @@ internal class StagingHealthPermissionPrompt(private val activity: MainActivity)
                 }
             }
             val json = JSONObject(bytes.toString("UTF-8"))
-            val gen = json.opt("generation")
-            val expires = json.opt("expires_at_ms")
+            val gen = integer(json.opt("generation"))
+            val expires = integer(json.opt("expires_at_ms"))
             json.keys().asSequence().toSet() == setOf(
                 "mode", "generation", "permission", "lease_id", "expires_at_ms",
                 "os_permission_authorized", "health_reads_authorized",
                 "health_import_authorized", "health_ai_authorized"
             ) && json.opt("mode") == "permission_prompt_only" &&
                 json.opt("permission") == STEPS && json.opt("lease_id") == lease &&
-                (gen is Int || gen is Long) && (gen as Number).toLong() == generation &&
-                (expires is Int || expires is Long) && (expires as Number).toLong() == expiry &&
+                gen == generation && expires == expiry &&
                 expiry > System.currentTimeMillis() &&
                 json.opt("os_permission_authorized") == true &&
                 json.opt("health_reads_authorized") == false &&
