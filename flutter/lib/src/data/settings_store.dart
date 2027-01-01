@@ -224,6 +224,36 @@ class SettingsStore extends ChangeNotifier {
   }) =>
       SettingsStore._(read, write, delete);
 
+  // Serialize receipt creation so concurrent Home instances cannot both
+  // present the same owner/day/kind. Store only a marker, no health values.
+  static Future<void> _banditHeadsUpClaims = Future<void>.value();
+
+  Future<bool> claimBanditHeadsUp({
+    required String owner,
+    required String date,
+    required String insightKey,
+  }) {
+    final normalized = owner.trim().toLowerCase();
+    if (normalized.isEmpty || date.isEmpty || insightKey.isEmpty) {
+      return Future.value(false);
+    }
+    final id = base64Url.encode(utf8.encode(jsonEncode([
+      normalized, date, insightKey,
+    ])));
+    final key = 'bandit_heads_up_seen_$id';
+    final result = _banditHeadsUpClaims.then((_) async {
+      try {
+        if (await _read(key) != null) return false;
+        await _write(key, '1');
+        return true;
+      } catch (_) {
+        return false;
+      }
+    });
+    _banditHeadsUpClaims = result.then<void>((_) {});
+    return result;
+  }
+
   /// Ids of research entries the user has opened. Empty when never
   /// set or unreadable.
   Future<Set<String>> getResearchReadEntryIds() async {

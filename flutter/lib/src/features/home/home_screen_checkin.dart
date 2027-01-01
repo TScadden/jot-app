@@ -57,6 +57,7 @@ extension _HomeCheckIn on _HomeScreenState {
           final today = dateStrOf(DateTime.now());
           _knownEntryBase = (cacheDate != null && dateStrOf(cacheDate) == today) ||
               saved.any((e) => dateStrOf(DateTime.fromMillisecondsSinceEpoch(e.timestamp)) == today);
+          _headsUpCheckInSession = session;
           _deriveCheckInState(saved);
           _update(() {});
         }
@@ -73,6 +74,7 @@ extension _HomeCheckIn on _HomeScreenState {
       _feelingCategoryId = resolveFeelingCategoryId(sources.categories);
       _flareCategoryId = resolveFlareCategoryId(sources.categories);
       _knownEntryBase = true;
+      _headsUpCheckInSession = session;
       _deriveCheckInState(sources.entries);
       _update(() {});
     } catch (_) {

@@ -12,7 +12,7 @@ extension _HomeNavigation on _HomeScreenState {
   /// The header's Bandit bar — opens the coach (Bandit), replacing
   /// the old Tools-only entry point. Membership gating stays inside
   /// [HealthCoachScreen].
-  Future<void> _openCoach() async {
+  Future<void> _openCoach({String? initialDraft}) async {
     await Navigator.of(context).push(
       PageRouteBuilder<void>(
         transitionDuration: animationsDisabled(context)
@@ -24,6 +24,7 @@ extension _HomeNavigation on _HomeScreenState {
           notificationService: _checkInNotifs,
           accountEmail: widget.email,
           openInChat: true,
+          initialDraft: initialDraft,
           billingService: widget.billingService,
           revenueCatService: widget.revenueCatService,
         ),
