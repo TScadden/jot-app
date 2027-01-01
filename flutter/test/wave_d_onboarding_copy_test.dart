@@ -9,12 +9,8 @@ import 'package:tabs_lab/src/data/voice_input.dart';
 import 'package:tabs_lab/src/features/onboarding/profile_setup_screen.dart';
 import 'package:tabs_lab/src/features/onboarding/setup_loading_screen.dart';
 
-/// Wave D — D3 (SCORECARD-11 §4 item 3; copy: JUNO-WAVE-D-COPY,
-/// Juno's signed strings byte-exact). Tappable quick-picks ahead
-/// of the profile free-text: a tap inserts the signed starter
-/// line as plain editable text, a second tap removes it, zero
-/// taps is a complete way through, and the free-text path stays
-/// fully sufficient on its own.
+/// Quick picks are independent goal context. Only typed/dictated
+/// words belong in the editable field; zero picks remains valid.
 
 OnboardingStore _fakeStore(Map<String, String> map) =>
     OnboardingStore.withStorage(
@@ -24,12 +20,19 @@ OnboardingStore _fakeStore(Map<String, String> map) =>
     );
 
 class _FakeBackend extends TabsBackend {
+  Map<String, dynamic>? postedProfile;
+  int profilePosts = 0;
+
   @override
   Future<Map<String, dynamic>?> fetchProfile() async => null;
   @override
   Future<bool> fetchIsUnlimited() async => false;
   @override
-  Future<bool> postSyncProfile(Map<String, dynamic> fields) async => true;
+  Future<bool> postSyncProfile(Map<String, dynamic> fields) async {
+    profilePosts++;
+    postedProfile = fields;
+    return true;
+  }
 }
 
 class _FakeVoice extends VoiceInput {
@@ -40,6 +43,9 @@ class _FakeVoice extends VoiceInput {
 Future<void> _pumpProfile(
   WidgetTester tester, {
   required void Function() onNext,
+  OnboardingStore? store,
+  _FakeBackend? backend,
+  bool deferServerSync = false,
 }) async {
   tester.view.physicalSize = const Size(1080, 2400);
   tester.view.devicePixelRatio = 3.0;
@@ -48,12 +54,13 @@ Future<void> _pumpProfile(
     home: ProfileSetupScreen(
       onBack: () {},
       onNavigateNext: onNext,
-      onboardingStore: _fakeStore({}),
-      backend: _FakeBackend(),
+      onboardingStore: store ?? _fakeStore({}),
+      backend: backend ?? _FakeBackend(),
       voiceInput: _FakeVoice(),
+      deferServerSync: deferServerSync,
     ),
   ));
-  await tester.pump();
+  await tester.pumpAndSettle();
 }
 
 String _boxText(WidgetTester tester) =>
@@ -87,8 +94,8 @@ void main() {
         expect(find.text(labels[i]), findsOneWidget, reason: labels[i]);
       }
       expect(
-        find.text('Tapping adds a starting line to the box. Change '
-            'or delete any of it — your own words work just as well.'),
+        find.text('Selected goals are included as context. '
+            'The box below is just for your own words.'),
         findsOneWidget,
       );
       // The existing step copy is untouched (Juno §4).
@@ -108,64 +115,125 @@ void main() {
       expect(promptY, lessThan(boxY));
     });
 
-    testWidgets('tap inserts the exact starter line; a second tap '
-        'removes exactly that line', (tester) async {
+    testWidgets('quick-picks toggle selected state without touching the box',
+        (tester) async {
       await _pumpProfile(tester, onNext: () {});
-      await tester.ensureVisible(
-          find.byKey(const ValueKey('profile_quick_pick_0')));
+      final first = find.byKey(const ValueKey('profile_quick_pick_0'));
+      final third = find.byKey(const ValueKey('profile_quick_pick_2'));
+      bool selected(Finder f) => tester.widget<Semantics>(
+        find.descendant(of: f, matching: find.byType(Semantics)).first,
+      ).properties.selected!;
+      await tester.ensureVisible(first);
+      await tester.tap(first);
       await tester.pump();
-      await tester.tap(find.byKey(const ValueKey('profile_quick_pick_0')));
+      expect(selected(first), isTrue);
+      expect(_boxText(tester), '');
+      await tester.ensureVisible(third);
+      await tester.tap(third);
       await tester.pump();
-      expect(_boxText(tester), 'I want to track my symptoms day to day.');
+      expect(selected(third), isTrue);
+      expect(_boxText(tester), '');
+      expect(find.text('0 / 100 words'), findsOneWidget);
 
-      await tester.tap(find.byKey(const ValueKey('profile_quick_pick_2')));
+      await tester.ensureVisible(first);
+      await tester.tap(first);
       await tester.pump();
-      expect(
-        _boxText(tester),
-        'I want to track my symptoms day to day.\n'
-        'I want to be ready for doctor visits.',
-      );
-
-      // Second tap on pick 0 removes ONLY its line.
-      await tester.tap(find.byKey(const ValueKey('profile_quick_pick_0')));
-      await tester.pump();
-      expect(_boxText(tester), 'I want to be ready for doctor visits.');
-
-      // Second tap on pick 2 empties the box again.
-      await tester.tap(find.byKey(const ValueKey('profile_quick_pick_2')));
-      await tester.pump();
+      expect(selected(first), isFalse);
+      expect(selected(third), isTrue);
       expect(_boxText(tester), '');
     });
 
-    testWidgets('inserted lines append after text the user already '
-        'typed, and stay plain editable text', (tester) async {
+    testWidgets('typed starter-like words and cursor survive a toggle',
+        (tester) async {
       await _pumpProfile(tester, onNext: () {});
-      await tester.enterText(
-          find.byType(TextField), 'My own opening words come first here.');
+      const words = 'I want to keep everything in one place.';
+      await tester.enterText(find.byType(TextField), words);
       await tester.pump();
-      await tester.ensureVisible(
-          find.byKey(const ValueKey('profile_quick_pick_4')));
+      final controller = tester.widget<TextField>(find.byType(TextField)).controller!;
+      controller.selection = const TextSelection(baseOffset: 2, extentOffset: 5);
+      final pick = find.byKey(const ValueKey('profile_quick_pick_4'));
+      await tester.ensureVisible(pick);
       await tester.pump();
-      await tester.tap(find.byKey(const ValueKey('profile_quick_pick_4')));
+      await tester.tap(pick);
       await tester.pump();
-      expect(
-        _boxText(tester),
-        'My own opening words come first here.\n'
-        'I want to keep everything in one place.',
-      );
-      // The user can edit the combined text freely (it is ordinary
-      // field text, not a locked chip).
-      await tester.enterText(
-        find.byType(TextField),
-        'I want to keep everything in one place, especially my '
-        'migraine notes and the treatments I have already tried.',
-      );
+      expect(_boxText(tester), words);
+      await tester.tap(pick);
       await tester.pump();
-      expect(
-        _boxText(tester),
-        'I want to keep everything in one place, especially my '
-        'migraine notes and the treatments I have already tried.',
-      );
+      expect(_boxText(tester), words);
+    });
+
+    testWidgets('Next sends typed text and only selected context; Back restores both',
+        (tester) async {
+      final store = _fakeStore({});
+      final backend = _FakeBackend();
+      var advanced = false;
+      const words = 'I feel tired and want to keep track of my fictional daily symptoms.';
+      await _pumpProfile(tester, onNext: () => advanced = true, store: store, backend: backend);
+      await tester.enterText(find.byType(TextField), words);
+      await tester.pump();
+      final first = find.byKey(const ValueKey('profile_quick_pick_0'));
+      final third = find.byKey(const ValueKey('profile_quick_pick_2'));
+      await tester.ensureVisible(first);
+      await tester.tap(first);
+      await tester.pump();
+      await tester.ensureVisible(third);
+      await tester.tap(third);
+      await tester.pump();
+      await tester.ensureVisible(first);
+      await tester.tap(first);
+      await tester.pump();
+      expect(_boxText(tester), words);
+      final next = find.widgetWithText(FilledButton, 'Next Step');
+      await tester.ensureVisible(next);
+      await tester.pump();
+      await tester.tap(next);
+      await tester.pumpAndSettle();
+      expect(advanced, isTrue);
+      const selectedGoal = 'I want to be ready for doctor visits.';
+      final combined = '$words\n\nSelected goals:\n$selectedGoal';
+      expect(backend.postedProfile?['userContext'], combined);
+      expect(await store.getUserContext(), combined);
+      expect((await store.getProfileContextDraft())?.text, words);
+      expect((await store.getProfileContextDraft())?.goals, [selectedGoal]);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+      await _pumpProfile(tester, onNext: () {}, store: store, backend: backend);
+      expect(_boxText(tester), words);
+      final selected = tester.widget<Semantics>(find.descendant(
+        of: find.byKey(const ValueKey('profile_quick_pick_2')),
+        matching: find.byType(Semantics),
+      ).first).properties.selected;
+      expect(selected, isTrue);
+    });
+
+    testWidgets('pre-account picks remain local and count as context',
+        (tester) async {
+      final store = _fakeStore({});
+      final backend = _FakeBackend();
+      var advanced = false;
+      await _pumpProfile(tester, onNext: () => advanced = true,
+        store: store, backend: backend, deferServerSync: true);
+      for (final i in [0, 2]) {
+        final pick = find.byKey(ValueKey('profile_quick_pick_$i'));
+        await tester.ensureVisible(pick);
+        await tester.tap(pick);
+        await tester.pump();
+      }
+      expect(_boxText(tester), '');
+      final next = find.widgetWithText(FilledButton, 'Next Step');
+      await tester.ensureVisible(next);
+      await tester.pump();
+      await tester.tap(next);
+      await tester.pumpAndSettle();
+      expect(advanced, isTrue);
+      expect(backend.profilePosts, 0);
+      expect((await store.getProfileContextDraft())?.text, '');
+      expect((await store.getProfileContextDraft())?.goals.length, 2);
+      expect(await store.getUserContext(), contains('Selected goals:'));
+      await store.clearPreAccountState();
+      expect(await store.getUserContext(), '');
+      expect(await store.getProfileContextDraft(), isNull);
     });
 
     testWidgets('zero taps is complete: typed text alone enables '
