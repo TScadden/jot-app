@@ -182,12 +182,19 @@ final class StagingHealthServerReview {
 
   bool get _eligible => _enabled && !_disposed && _isForeground();
 
+  bool _alive(int revision) {
+    try {
+      return revision == _revision && _eligible;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<StagingHealthServerCredentials?> _current(int revision) async {
     try {
-      if (!_eligible || revision != _revision) return null;
+      if (!_alive(revision)) return null;
       final credentials = await _capture();
-      if (!_eligible ||
-          revision != _revision ||
+      if (!_alive(revision) ||
           credentials == null ||
           !_valid(credentials)) {
         return null;
@@ -203,7 +210,7 @@ final class StagingHealthServerReview {
     int revision,
   ) async {
     final current = await _current(revision);
-    return current != null && credentials._sameAs(current);
+    return _alive(revision) && current != null && credentials._sameAs(current);
   }
 
   static StagingHealthServerReviewStatus? _parse(List<int> bytes) {
@@ -244,7 +251,9 @@ final class StagingHealthServerReview {
     Map<String, Object?>? body,
   }) async {
     try {
-      if (!await _stillCurrent(credentials, revision)) return null;
+      if (!await _stillCurrent(credentials, revision) || !_alive(revision)) {
+        return null;
+      }
       final request = http.Request(
         body == null ? 'GET' : 'POST',
         Uri.parse('$_origin/api/staging-health/$action'),
@@ -287,7 +296,9 @@ final class StagingHealthServerReview {
     final credentials = await _current(revision);
     if (credentials == null) return null;
     final status = await _request('status', credentials, revision);
-    if (status == null || !await _stillCurrent(credentials, revision)) {
+    if (status == null ||
+        !await _stillCurrent(credentials, revision) ||
+        !_alive(revision)) {
       return null;
     }
     _bound = credentials;
@@ -322,7 +333,8 @@ final class StagingHealthServerReview {
     if (status == null ||
         !status.reviewGranted ||
         status.generation != offer.status.generation + 1 ||
-        !await _stillCurrent(credentials, revision)) {
+        !await _stillCurrent(credentials, revision) ||
+        !_alive(revision)) {
       if (revision == _revision) cancelLocal();
       return null;
     }
@@ -339,11 +351,17 @@ final class StagingHealthServerReview {
     final status = await _request('status', credentials, revision);
     if (status == null ||
         (prior != null && status.generation < prior) ||
-        !await _stillCurrent(credentials, revision)) {
+        !await _stillCurrent(credentials, revision) ||
+        !_alive(revision)) {
       if (revision == _revision) cancelLocal();
       return null;
     }
-    if (status.generation != prior) _offer = null;
+    final latest = _lastGeneration;
+    if (latest != null && status.generation < latest) {
+      cancelLocal();
+      return null;
+    }
+    if (status.generation != latest) _offer = null;
     _lastGeneration = status.generation;
     return status;
   }
@@ -365,7 +383,8 @@ final class StagingHealthServerReview {
     if (status == null ||
         status.reviewGranted ||
         status.generation <= prior ||
-        !await _stillCurrent(credentials, revision)) {
+        !await _stillCurrent(credentials, revision) ||
+        !_alive(revision)) {
       return null;
     }
     return status;
