@@ -27,9 +27,9 @@ final class StagingHealthPermissionReview {
     required bool Function() isForeground,
     SessionStore? sessionStore,
   }) : this._(
-         isStaging: TabsEnvironment.isStaging && TabsEnvironment.validBuild,
-         isForeground: isForeground,
-         captureOwner: () => _captureOwner(sessionStore ?? SessionStore()),
+         TabsEnvironment.isStaging && TabsEnvironment.validBuild,
+         isForeground,
+         () => _captureOwner(sessionStore ?? SessionStore()),
        );
 
   /// Exercise the lifecycle using synthetic auth epochs; no native grants.
@@ -39,18 +39,16 @@ final class StagingHealthPermissionReview {
     required bool Function() isForeground,
     required Future<StagingHealthReviewOwner?> Function() captureOwner,
   }) : this._(
-         isStaging: isStaging,
-         isForeground: isForeground,
-         captureOwner: captureOwner,
+         isStaging,
+         isForeground,
+         captureOwner,
        );
 
-  StagingHealthPermissionReview._({
-    required bool isStaging,
-    required bool Function() isForeground,
-    required Future<StagingHealthReviewOwner?> Function() captureOwner,
-  }) : _isStaging = isStaging,
-       _isForeground = isForeground,
-       _capture = captureOwner;
+  StagingHealthPermissionReview._(
+    this._isStaging,
+    this._isForeground,
+    this._capture,
+  );
 
   final bool _isStaging;
   final bool Function() _isForeground;
