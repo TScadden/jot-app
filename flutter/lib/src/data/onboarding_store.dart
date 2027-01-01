@@ -47,6 +47,7 @@ class OnboardingStore {
   static const hasConsentedKey = 'has_consented';
   static const introConsultationSeenKey = 'intro_consultation_seen';
   static const userContextKey = 'user_context';
+  static const profileContextDraftKey = 'onboarding_profile_context_draft_v1';
   static const onboardingConditionsKey = 'onboarding_conditions_selected';
   static const trackingGoalsKey = 'onboarding_tracking_goals';
   static const userConditionsKey = 'user_conditions';
@@ -227,6 +228,7 @@ class OnboardingStore {
   Future<void> clearPreAccountState() async {
     for (final k in const [
       userContextKey,
+      profileContextDraftKey,
       trackingGoalsKey,
       onboardingConditionsKey,
       userConditionsKey,
@@ -274,6 +276,7 @@ class OnboardingStore {
       hasConsentedKey,
       introConsultationSeenKey,
       userContextKey,
+      profileContextDraftKey,
       trackingGoalsKey,
       onboardingConditionsKey,
       userConditionsKey,
@@ -301,7 +304,54 @@ class OnboardingStore {
     }
   }
 
-  Future<void> setUserContext(String v) => _write(userContextKey, v);
+  Future<void> setUserContext(String v) async {
+    await _write(userContextKey, v);
+    try {
+      await _delete(profileContextDraftKey);
+    } catch (_) {}
+  }
+
+  /// Keep the typed story and chosen goals distinct in the editor, while
+  /// retaining the existing plain-text userContext wire/storage contract
+  /// consumed by onboarding sync and personalized categories.
+  static String composeProfileContext(String text, List<String> goals) {
+    if (goals.isEmpty) return text;
+    final selected = 'Selected goals:\n${goals.join('\n')}';
+    return text.trim().isEmpty ? selected : '$text\n\n$selected';
+  }
+
+  Future<void> setProfileContext(String text, List<String> goals) async {
+    final selected = List<String>.of(goals);
+    // Write the split representation first. It is only trusted when its
+    // composed text equals the current legacy context, so an interrupted
+    // write cannot silently replace the previously saved user's text.
+    await _write(profileContextDraftKey, jsonEncode({
+      'text': text,
+      'goals': selected,
+    }));
+    await _write(userContextKey, composeProfileContext(text, selected));
+  }
+
+  Future<({String text, List<String> goals})?> getProfileContextDraft() async {
+    try {
+      final raw = await _read(profileContextDraftKey);
+      if (raw == null) return null;
+      final value = jsonDecode(raw);
+      if (value is! Map || value['text'] is! String || value['goals'] is! List) {
+        return null;
+      }
+      final text = value['text'] as String;
+      final rawGoals = value['goals'] as List;
+      if (rawGoals.any((goal) => goal is! String)) return null;
+      final goals = rawGoals.cast<String>().toList();
+      if (composeProfileContext(text, goals) != await getUserContext()) {
+        return null;
+      }
+      return (text: text, goals: goals);
+    } catch (_) {
+      return null;
+    }
+  }
 
   Future<List<String>> getTrackingGoals() async {
     try {
@@ -364,6 +414,7 @@ class OnboardingStore {
       hasConsentedKey,
       introConsultationSeenKey,
       userContextKey,
+      profileContextDraftKey,
       trackingGoalsKey,
       onboardingConditionsKey,
       userConditionsKey,
