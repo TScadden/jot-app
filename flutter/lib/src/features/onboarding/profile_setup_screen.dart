@@ -85,14 +85,13 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
   final _controller = TextEditingController();
   bool _saving = false;
   bool _listening = false;
+  final Set<String> _selectedPickStarters = {};
+  bool _userEdited = false;
+  bool _applyingPrefill = false;
+  String _lastObservedText = '';
 
-  /// Wave D (D3, JUNO-WAVE-D-COPY — Juno's signed strings,
-  /// byte-exact): the tappable quick-picks ahead of the free-text
-  /// box. A tap inserts the pick's starter line into the box as
-  /// plain editable text; a second tap removes that line. The
-  /// picks are a starting ramp, never a replacement or a gate:
-  /// zero taps is a complete way through this step and the free
-  /// text stays fully sufficient on its own.
+  /// Quick picks are separate, optional goal context. Selecting or
+  /// deselecting them never inserts, removes, or changes user text.
   static const _quickPicks = <({String label, String starter})>[
     (
       label: 'Track my symptoms day to day',
@@ -116,40 +115,30 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
     ),
   ];
 
-  /// A pick reads active while its starter line stands in the box
-  /// as its own line — once the user edits that line it is simply
-  /// their text, and the pick reads inactive again.
-  bool _isPickActive(({String label, String starter}) pick) => _controller
-      .text
-      .split('\n')
-      .any((line) => line.trim() == pick.starter);
+  bool _isPickActive(({String label, String starter}) pick) =>
+      _selectedPickStarters.contains(pick.starter);
+
+  List<String> get _selectedGoals => [
+        for (final pick in _quickPicks)
+          if (_selectedPickStarters.contains(pick.starter)) pick.starter,
+      ];
 
   void _togglePick(({String label, String starter}) pick) {
-    final text = _controller.text;
-    final lines = text.split('\n');
-    final index = lines.indexWhere((line) => line.trim() == pick.starter);
-    final String next;
-    if (index >= 0) {
-      lines.removeAt(index);
-      next = lines.join('\n');
-    } else if (text.isEmpty) {
-      next = pick.starter;
-    } else if (text.endsWith('\n')) {
-      next = '$text${pick.starter}';
-    } else {
-      next = '$text\n${pick.starter}';
-    }
-    _controller.value = TextEditingValue(
-      text: next,
-      selection: TextSelection.collapsed(offset: next.length),
-    );
+    if (_saving) return;
+    setState(() {
+      _userEdited = true;
+      if (!_selectedPickStarters.add(pick.starter)) {
+        _selectedPickStarters.remove(pick.starter);
+      }
+    });
   }
 
   VoiceInput get _voice => widget.voiceInput ?? VoiceInput();
 
-  /// Native word count: trimmed split on whitespace, non-blank tokens.
-  int get _wordCount {
-    final text = _controller.text;
+  /// Count only what the user wrote or dictated in the displayed box.
+  int get _wordCount => _countWords(_controller.text);
+
+  static int _countWords(String text) {
     if (text.trim().isEmpty) return 0;
     return text
         .trim()
@@ -158,8 +147,13 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
         .length;
   }
 
+  // Preserve the prior minimum-context rule without counting selected
+  // goals as words typed into the field.
+  int get _contextWordCount =>
+      _wordCount + _selectedGoals.fold<int>(0, (sum, goal) => sum + _countWords(goal));
+
   bool get _isReady => !_saving &&
-      (widget.flexibleTrackingProfile || _wordCount >= 10);
+      (widget.flexibleTrackingProfile || _contextWordCount >= 10);
 
   (String, Color) get _feedback {
     final count = _wordCount;
@@ -170,6 +164,11 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
             : 'Thanks. You can keep writing if you want.',
         NotelColors.textSecondary,
       );
+    }
+    if (_selectedGoals.isNotEmpty && count < 10) {
+      return _contextWordCount >= 10
+          ? ('Selected goals will be included.', NotelColors.success)
+          : ('Selected goals included. Add a few words.', NotelColors.warning);
     }
     return switch (count) {
       0 => ('Provide more context for better AI.', NotelColors.textSecondary),
@@ -207,7 +206,18 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
   }
 
   void _onTextChanged() {
+    final text = _controller.text;
+    if (text != _lastObservedText && !_applyingPrefill) {
+      _userEdited = true;
+    }
+    _lastObservedText = text;
     if (mounted) setState(() {});
+  }
+
+  void _setPrefillText(String text) {
+    _applyingPrefill = true;
+    _controller.text = text;
+    _applyingPrefill = false;
   }
 
   /// Native pre-fill: stored context first, then the server's —
@@ -215,9 +225,20 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
   Future<void> _prefill() async {
     try {
       final local = await _store.getUserContext();
+      final draft = widget.flexibleTrackingProfile
+          ? null : await _store.getProfileContextDraft();
       if (!mounted) return;
-      if (_controller.text.isEmpty && local.isNotEmpty) {
-        _controller.text = local;
+      if (!_userEdited && _controller.text.isEmpty) {
+        if (draft != null) {
+          final recognized = _quickPicks.map((pick) => pick.starter).toSet();
+          _selectedPickStarters.addAll(
+              draft.goals.where(recognized.contains));
+          _setPrefillText(draft.text);
+          setState(() {});
+        } else if (local.isNotEmpty) {
+          // Legacy context has no provenance; preserve it verbatim.
+          _setPrefillText(local);
+        }
       }
     } catch (_) {}
     // Pre-account: zero network — the server prefill fetch is
@@ -227,8 +248,9 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
       final profile = await _backend.fetchProfile();
       if (!mounted) return;
       final server = profile?['userContext'];
-      if (_controller.text.isEmpty && server is String && server.isNotEmpty) {
-        _controller.text = server;
+      if (!_userEdited && _controller.text.isEmpty &&
+          _selectedGoals.isEmpty && server is String && server.isNotEmpty) {
+        _setPrefillText(server);
       }
     } catch (_) {}
   }
@@ -257,10 +279,16 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
     if (!_isReady) return;
     setState(() => _saving = true);
     final text = _controller.text;
+    final goals = _selectedGoals;
+    final combined = OnboardingStore.composeProfileContext(text, goals);
     try {
-      await _store.setUserContext(text);
-    } catch (_) {
       if (widget.flexibleTrackingProfile) {
+        await _store.setUserContext(text);
+      } else {
+        await _store.setProfileContext(text, goals);
+      }
+    } catch (_) {
+      if (widget.flexibleTrackingProfile || goals.isNotEmpty) {
         if (!mounted) return;
         setState(() => _saving = false);
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -272,7 +300,7 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
     // Pre-account: local write only — no push (Juno ruling 3).
     if (!widget.deferServerSync) {
       try {
-        await _backend.postSyncProfile({'userContext': text});
+        await _backend.postSyncProfile({'userContext': combined});
       } catch (_) {}
     }
     if (!mounted) return;
@@ -439,9 +467,8 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
                       Align(
                         alignment: Alignment.centerLeft,
                         child: Text(
-                          'Tapping adds a starting line to the box. '
-                          'Change or delete any of it — your own words '
-                          'work just as well.',
+                          'Selected goals are included as context. '
+                          'The box below is just for your own words.',
                           style: TextStyle(
                             fontSize: 12,
                             color: NotelColors.textSecondary,

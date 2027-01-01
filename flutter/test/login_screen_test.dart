@@ -211,7 +211,8 @@ void main() {
         return Future<ByteData?>.value(codec.encodeSuccessEnvelope(null));
       }
       if (call.method == 'delete' && const {
-        'user_context', 'onboarding_tracking_goals',
+        'user_context', 'onboarding_profile_context_draft_v1',
+        'onboarding_tracking_goals',
         'onboarding_conditions_selected', 'user_conditions',
         'onboarding_step_v1', 'has_consented', 'intro_consultation_seen',
         'onboarding_pre_account_in_progress',
