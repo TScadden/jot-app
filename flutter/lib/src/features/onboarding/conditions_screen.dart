@@ -3,7 +3,6 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
-import 'package:tabs_lab/src/data/common_conditions.dart';
 import 'package:tabs_lab/src/data/onboarding_store.dart';
 import 'package:tabs_lab/src/data/onboarding_condition_catalog.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
@@ -23,8 +22,8 @@ import 'package:tabs_lab/src/theme/notel_colors.dart';
 ///   `common_conditions.dart`.
 /// - Tapping the search bar opens a full-screen search overlay
 ///   ("Search conditions" / "Search all conditions"); tapping a
-///   result toggles it and closes the overlay. Matching is a
-///   case-insensitive substring filter, as native.
+///   result toggles it and closes the overlay. Exact and name-prefix
+///   matches appear first, followed by alias and substring matches.
 /// - Selection persists through native's ConditionRepository:
 ///   local `user_conditions` (JSON array string) immediately, and a
 ///   profile push debounced 1.5s carrying `conditions` as that same
@@ -71,6 +70,7 @@ class _OnboardingConditionsScreenState
   bool _searching = false;
   String _query = '';
   final _searchInput = TextEditingController();
+  final _searchResults = ScrollController(keepScrollOffset: false);
   Timer? _pushDebounce;
   bool _loaded = false;
   bool _saving = false;
@@ -80,11 +80,12 @@ class _OnboardingConditionsScreenState
     if (widget.optionalProfileSetup) {
       return OnboardingConditionCatalog.search(_query);
     }
-    if (_query.isEmpty) return commonConditions;
-    final q = _query.toLowerCase();
-    return commonConditions
-        .where((c) => c.toLowerCase().contains(q))
-        .toList();
+    return OnboardingConditionCatalog.searchCommon(_query);
+  }
+
+  void _updateQuery(String value) {
+    if (_query == value) return;
+    setState(() => _query = value);
   }
 
   bool _isSelected(String condition) =>
@@ -102,6 +103,7 @@ class _OnboardingConditionsScreenState
   void dispose() {
     _pushDebounce?.cancel();
     _searchInput.dispose();
+    _searchResults.dispose();
     super.dispose();
   }
 
@@ -491,7 +493,7 @@ class _OnboardingConditionsScreenState
                   : IconButton(
                       onPressed: () {
                         _searchInput.clear();
-                        setState(() => _query = '');
+                        _updateQuery('');
                       },
                       icon: Icon(
                         Icons.close,
@@ -505,7 +507,7 @@ class _OnboardingConditionsScreenState
                 borderSide: BorderSide(color: NotelColors.primary),
               ),
             ),
-            onChanged: (v) => setState(() => _query = v),
+            onChanged: _updateQuery,
           ),
           const SizedBox(height: 16),
           if (widget.optionalProfileSetup &&
@@ -522,6 +524,11 @@ class _OnboardingConditionsScreenState
             ),
           Expanded(
             child: ListView.separated(
+              // Recreate the scrollable when the result order changes. A
+              // pre-layout jump alone can be overridden by sliver offset
+              // correction on long lists.
+              key: ValueKey(_query),
+              controller: _searchResults,
               itemCount: results.length,
               separatorBuilder: (_, _) => Divider(
                 color: BanditOnboardingStyle.surfaceHigh(context).withValues(alpha: 0.5),
