@@ -209,6 +209,10 @@ void main() {
       (tester) async {
     var requests = 0;
     var checks = 0;
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(420, 1000);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     for (final item in HealthPickerSource.values) {
       await tester.pumpWidget(app(
         stagingHealthDisabled: true,
@@ -219,7 +223,7 @@ void main() {
           return HealthPickerEvidence.detected;
         },
       ));
-      await tester.ensureVisible(source(item));
+      await tester.scrollUntilVisible(source(item), 150);
       await tester.tap(source(item));
       await tester.pumpAndSettle();
       expect(
