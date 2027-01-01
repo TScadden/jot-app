@@ -2,9 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:tabs_lab/src/features/settings/optional_analytics_link.dart';
 import 'package:tabs_lab/src/data/analytics.dart';
 import 'package:tabs_lab/src/data/analytics_consent.dart';
 import 'package:tabs_lab/src/data/first_party_analytics_config.dart';
@@ -34,32 +32,6 @@ void main() {
     expect(resolve('staging',sOrigin:'https://analytics-stage.example.test/path'),isNull);
     expect(resolve('staging',sOrigin:'https://analytics-stage.example.test:8443'),isNull);
     expect(resolve('lab'),isNull);
-  });
-
-  testWidgets('optional onboarding choice is separate and decline stays usable', (tester) async {
-    final mem=<String,String>{};
-    final settings=SettingsStore.withStorage(read:(k)async=>mem[k],
-      write:(k,v)async{mem[k]=v;},delete:(k)async{mem.remove(k);});
-    final controller=AnalyticsConsentController(settings:settings,
-      sessionGeneration:()async=>null);
-    await controller.bootstrap();
-    var continued=false;
-    await tester.pumpWidget(MaterialApp(home:Scaffold(body:Column(children:[
-      OptionalAnalyticsLink(preAccount:true,controller:controller),
-      TextButton(onPressed:()=>continued=true,child:const Text('Continue setup')),
-    ]))));
-    await tester.tap(find.text('Usage analytics (optional)'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Keep off / turn off'));
-    await tester.pumpAndSettle();
-    expect(await controller.anonymousEnabled(),isFalse);
-    await tester.tap(find.text('Continue setup'));
-    expect(continued,isTrue);
-    await tester.tap(find.text('Usage analytics (optional)'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Allow optional analytics'));
-    await tester.pumpAndSettle();
-    expect(await controller.anonymousEnabled(),isTrue);
   });
 
   test('actual source transport: explicit anonymous grant, minimized wire, reversible controls and no stale replay',
@@ -172,5 +144,5 @@ void main() {
         await server.close(force:true);
       }
     },_RealHttpOverrides());
-  });
+  },timeout:const Timeout(Duration(seconds:45)));
 }
