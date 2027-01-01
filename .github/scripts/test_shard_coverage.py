@@ -1,7 +1,8 @@
 import json
 from pathlib import Path
 import unittest
-from shard_coverage import expected_suites, report, verify
+from tempfile import TemporaryDirectory
+from shard_coverage import assign_suites, expected_suites, report, verify
 
 
 class CoverageTests(unittest.TestCase):
@@ -36,6 +37,21 @@ class CoverageTests(unittest.TestCase):
         stream = json.dumps([{"type": "suite", "suite": {"path": str(root / "test/example_test.dart")}},
                              {"type": "testDone", "skipped": False}])
         self.assertEqual(report(stream, root, 0, self.sha)["suites"], ["test/example_test.dart"])
+
+    def test_partition_keeps_complete_suites_disjoint(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            directory = root / "test" / "nested"
+            directory.mkdir(parents=True)
+            for i in range(19):
+                (directory / f"suite_{i}_test.dart").write_text("x" * (i + 1))
+            (directory / "not_test_helper.dart").write_text("helper")
+            plan = assign_suites(root)
+            self.assertEqual(plan, assign_suites(root))
+            self.assertTrue(all(plan))
+            self.assertEqual(len({p for shard in plan for p in shard}), 19)
+            self.assertEqual(sum(len(shard) for shard in plan), 19)
+            self.assertEqual(set().union(*map(set, plan)), expected_suites(root))
 
     def test_empty_machine_stream(self):
         with self.assertRaises(ValueError):
