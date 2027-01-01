@@ -1,0 +1,22 @@
+name: Onboarding condition search verification (no publish)
+on:
+  push:
+    branches: [rusty/verify-onboarding-condition-search]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - run: cd flutter && flutter pub get
+      - run: cd flutter && flutter test --reporter expanded test/onboarding_condition_search_test.dart
