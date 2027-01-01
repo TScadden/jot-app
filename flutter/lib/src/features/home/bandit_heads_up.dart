@@ -227,7 +227,7 @@ class _BanditHeadsUpState extends State<BanditHeadsUp>
                 child: CustomPaint(
                   painter: const _SpeechTail(),
                   child: Container(
-                    margin: const EdgeInsets.only(top: 7),
+                    margin: const EdgeInsets.only(top: 8),
                     decoration: BoxDecoration(
                       color: const Color(0xFF30214B),
                       borderRadius: BorderRadius.circular(16),
