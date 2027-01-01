@@ -213,6 +213,60 @@ extension _HomeLayout on _HomeScreenState {
   // and gems stay reachable from the drawer; water lives in
   // Tools → Water). The scroll view stays only as a fallback
   // for short screens and the transient banners.
+  Widget _buildBanditHeadsUp() {
+    final owner = widget.email?.trim().toLowerCase();
+    final session = _headsUpCheckInSession;
+    final date = historyDateStr(DateTime.now());
+    final store = widget.healthHistoryStore ?? HealthHistoryStore.instance;
+    final checkedIn = _checkInToday != null &&
+        _todayRanking != null && !_feelingVisible &&
+        energyDayLabel(_checkInToday!.timestamp) == date &&
+        _grace?.activeWindow == null &&
+        session != null && session.owner == owner;
+    final insight = checkedIn ? banditHeadsUpInsight(
+      owner: owner,
+      historyOwner: store.ownerEmail,
+      date: date,
+      row: store.peekDay(date),
+    ) : null;
+    final receipt = insight == null ? null : '$owner/$date/${insight.kind}';
+
+    Future<bool> current() async {
+      if (!mounted || session == null || owner == null) return false;
+      ({String owner, int generation})? active;
+      try {
+        active = await _backend.captureCoachActionSession();
+      } catch (_) {
+        return false;
+      }
+      return mounted && active == session &&
+          _headsUpCheckInSession == session &&
+          widget.email?.trim().toLowerCase() == owner &&
+          store.ownerEmail == owner &&
+          historyDateStr(DateTime.now()) == date &&
+          _checkInToday != null && _todayRanking != null &&
+          energyDayLabel(_checkInToday!.timestamp) == date &&
+          _grace?.activeWindow == null && !_feelingTapInFlight &&
+          !_headsUpDrawerOpen;
+    }
+
+    return BanditHeadsUp(
+      insight: insight,
+      receipt: receipt,
+      eligible: checkedIn && !_feelingTapInFlight && !_headsUpDrawerOpen,
+      claim: () async {
+        if (owner == null || insight == null || !await current()) return false;
+        final claimed = await _settingsStore.claimBanditHeadsUp(
+          owner: owner, date: date, insightKey: insight.kind,
+        );
+        return claimed && await current();
+      },
+      onOpen: (draft) async {
+        if (await current()) await _openCoach(initialDraft: draft);
+      },
+    );
+  }
+
   Widget _buildHomeBody(BuildContext context) {
     final cache = HomeDataCache.instance;
     final owner = widget.email;
@@ -222,6 +276,7 @@ extension _HomeLayout on _HomeScreenState {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          _buildBanditHeadsUp(),
           const SizedBox(height: 16),
           StaggeredEntrance(
             index: 0,

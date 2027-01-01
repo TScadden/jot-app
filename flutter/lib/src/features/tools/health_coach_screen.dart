@@ -1714,6 +1714,7 @@ class HealthCoachScreen extends StatefulWidget {
   final SettingsStore? settingsStore;
 
   final bool openInChat;
+  final String? initialDraft;
 
   const HealthCoachScreen(
       {super.key,
@@ -1726,7 +1727,8 @@ class HealthCoachScreen extends StatefulWidget {
       this.accountEmail,
       this.calendarService,
       this.settingsStore,
-      this.openInChat = false});
+      this.openInChat = false,
+      this.initialDraft});
 
   @override
   State<HealthCoachScreen> createState() => _HealthCoachScreenState();
@@ -1933,6 +1935,7 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
           sessionId: session?.id,
           sessionTitle: session?.title ?? 'New Chat',
           sessionCreatedAt: session?.createdAt ?? 0,
+          initialDraft: direct && session == null ? widget.initialDraft : null,
           initialMessages: session == null
               ? const []
               : (_messagesBySession[session.id] ?? const []),
@@ -2686,6 +2689,7 @@ class CoachChatScreen extends StatefulWidget {
   final String sessionTitle;
   final int sessionCreatedAt;
   final List<CoachChatMessage> initialMessages;
+  final String? initialDraft;
   final Map<String, dynamic>? profile;
   final List<Map<String, dynamic>> pullEntries;
   final List<Map<String, dynamic>> pullCategories;
@@ -2718,6 +2722,7 @@ class CoachChatScreen extends StatefulWidget {
     this.sessionTitle = 'New Chat',
     this.sessionCreatedAt = 0,
     this.initialMessages = const [],
+    this.initialDraft,
     this.profile,
     this.pullEntries = const [],
     this.pullCategories = const [],
@@ -2895,6 +2900,9 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
     _createdAt = widget.sessionCreatedAt;
     _sessionPersisted = widget.sessionId != null;
     _messages = List.of(widget.initialMessages);
+    if (widget.sessionId == null && widget.initialDraft != null) {
+      _input.text = widget.initialDraft!;
+    }
     // Capture the fence before starting any asynchronous owner lookup.
     _loadingChatMetadata = widget.banditDesign && _messages.isNotEmpty;
     if (widget.banditDesign) {

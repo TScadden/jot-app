@@ -76,6 +76,7 @@ import 'package:tabs_lab/src/features/tools/medications_screen.dart';
 import 'package:tabs_lab/src/features/home/hc_repair_card.dart';
 import 'package:tabs_lab/src/features/home/health_connect_banner.dart';
 import 'package:tabs_lab/src/features/home/home_checkin_strip.dart';
+import 'package:tabs_lab/src/features/home/bandit_heads_up.dart';
 import 'package:tabs_lab/src/features/home/migraine_block.dart';
 import 'package:tabs_lab/src/features/home/guided_migraine_flow.dart';
 import 'package:tabs_lab/src/data/chest_service.dart';
@@ -475,6 +476,8 @@ class _HomeScreenState extends State<HomeScreen>
   /// succeeded, so a failed flare/good stage leaves the summary
   /// showing the ranking alone.
   QuickLogEntry? _checkInToday;
+  ({String owner, int generation})? _headsUpCheckInSession;
+  bool _headsUpDrawerOpen = false;
   QuickLogEntry? _flareToday;
   QuickLogEntry? _goodToday;
 
@@ -986,7 +989,11 @@ class _HomeScreenState extends State<HomeScreen>
       // The card/summary keep their derived state; a failed stage
       // changed no logged state.
     } finally {
-      _feelingTapInFlight = false;
+      if (mounted) {
+        setState(() => _feelingTapInFlight = false);
+      } else {
+        _feelingTapInFlight = false;
+      }
     }
   }
 
@@ -1186,8 +1193,10 @@ class _HomeScreenState extends State<HomeScreen>
       // Drawer nav fade (founder, Nov 20, 2026): forward the
       // drawer's open/close state to the shell so its nav dock can
       // fade (see [HomeScreen.onDrawerOpenChanged]).
-      onDrawerChanged: (isOpened) =>
-          widget.onDrawerOpenChanged?.call(isOpened),
+      onDrawerChanged: (isOpened) {
+        if (mounted) setState(() => _headsUpDrawerOpen = isOpened);
+        widget.onDrawerOpenChanged?.call(isOpened);
+      },
       drawer: _buildHomeDrawer(context),
       appBar: _buildHomeAppBar(context),
       body: _buildHomeBody(context),
