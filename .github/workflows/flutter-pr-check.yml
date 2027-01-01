@@ -103,6 +103,14 @@ jobs:
         working-directory: flutter
         run: flutter analyze
 
+      - name: Verify staging-only auth and origin controls
+        working-directory: flutter
+        run: >
+          flutter test test/tabs_environment_test.dart
+          --dart-define=TABS_ENVIRONMENT=staging
+          --dart-define=TABS_STAGING_APPROVED_HOST=tabs-staging.example.test
+          --dart-define=TABS_STAGING_API_URL=https://tabs-staging.example.test
+
       - name: Test (baseline-gated)
         working-directory: flutter
         run: |
