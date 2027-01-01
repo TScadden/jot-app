@@ -257,33 +257,33 @@ class _BanditVoiceScreenState extends State<BanditVoiceScreen>
 
   Future<void> _startAudio(int gen) async {
     _audioStarting = true;
-    final owner = _owner;
-    if (owner == null ||
-        await widget.backend.captureCoachActionSession() != owner) {
-      if (mounted && gen == _generation) _failed('Your account changed.');
-      return;
-    }
-    if (!mounted || gen != _generation) return;
-    _capture = _pcm.receiveBroadcastStream().listen(
-      (dynamic data) {
-        if (mounted && gen == _generation && _live && !_muted && data is Uint8List &&
-            data.isNotEmpty && data.length <= 4800) {
-          _socket?.add(data);
-        }
-      },
-      onError: (Object _) {
-        if (mounted && gen == _generation) _failed('Microphone stopped.');
-      },
-    );
     try {
-      await _audio.invokeMethod<void>('start');
-      if (!mounted || gen != _generation ||
+      final owner = _owner;
+      if (owner == null ||
           await widget.backend.captureCoachActionSession() != owner) {
-        await _audio.invokeMethod<void>('stop');
         if (mounted && gen == _generation) _failed('Your account changed.');
         return;
       }
       if (!mounted || gen != _generation) return;
+      _capture = _pcm.receiveBroadcastStream().listen(
+        (dynamic data) {
+          if (mounted && gen == _generation && _live && !_muted &&
+              data is Uint8List && data.isNotEmpty && data.length <= 4800) {
+            _socket?.add(data);
+          }
+        },
+        onError: (Object _) {
+          if (mounted && gen == _generation) _failed('Microphone stopped.');
+        },
+      );
+      await _audio.invokeMethod<void>('start');
+      final current = mounted && gen == _generation &&
+          await widget.backend.captureCoachActionSession() == owner;
+      if (!current || !mounted || gen != _generation) {
+        await _audio.invokeMethod<void>('stop');
+        if (mounted && gen == _generation) _failed('Your account changed.');
+        return;
+      }
       _readyTimer?.cancel();
       setState(() { _live = true; _starting = false; _phase = 'Listening'; });
     } catch (_) {
