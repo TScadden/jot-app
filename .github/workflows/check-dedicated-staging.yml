@@ -1,0 +1,170 @@
+name: Synthetic staging identity verification (no publish)
+on:
+  push:
+    branches: [rusty/check-direct-staging-and-alpha-policy]
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+      - working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+      - working-directory: flutter
+        run: |
+          flutter analyze
+          flutter test --reporter expanded test/tabs_environment_test.dart test/auth_api_test.dart test/tabs_backend_test.dart test/wrapped_video_persistence_test.dart
+          flutter test --reporter expanded --dart-define=TABS_ENVIRONMENT=staging --dart-define=TABS_STAGING_APPROVED_HOST=tabs-staging.example.test --dart-define=TABS_STAGING_API_URL=https://tabs-staging.example.test test/tabs_environment_test.dart
+      - name: Archive workflow has no upload action or prod keys
+        run: |
+          set -euo pipefail
+          F=.github/workflows/tabs-staging-archive.yml
+          grep -q -- '--flavor staging' "$F"
+          grep -q "com.notel.notel.staging" "$F"
+          grep -q "Tabs-Staging-INTERNAL-ONLY" "$F"
+          if grep -qE 'r0adkll|upload-google-play|PLAY_SERVICE_ACCOUNT_JSON|secrets.UPLOAD_KEYSTORE_BASE64|--flavor prod' "$F"; then exit 1; fi
+          # The two current production-package paths are opt-in alpha only.
+          grep -F 'tracks: alpha' .github/workflows/flutter-prod-aab.yml
+          grep -F 'TRACKS: alpha' .github/workflows/play-rollout.yml
+          grep -F 'inputs.publish_closed_alpha == true' .github/workflows/flutter-prod-aab.yml
+          grep -F 'inputs.publish_closed_alpha == true' .github/workflows/play-rollout.yml
+          if grep -qE 'tracks: internal|tracks: production|inputs.tracks' .github/workflows/flutter-prod-aab.yml .github/workflows/play-rollout.yml; then exit 1; fi
+          if grep -q 'r0adkll/upload-google-play' .github/workflows/play-internal-release.yml; then exit 1; fi
+          python .github/scripts/test_play_rollout_policy.py
+  staging-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+      - working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+      - name: Missing staging host must fail
+        working-directory: flutter
+        run: |
+          set -euo pipefail
+          if flutter build apk --debug --flavor staging > /tmp/stage-deny 2>&1; then
+            echo "Unsafe staging build unexpectedly succeeded"; exit 1
+          fi
+          grep -F 'Staging requires a pinned approved non-production HTTPS origin' /tmp/stage-deny || { tail -80 /tmp/stage-deny; exit 1; }
+      - name: Lab must reject staging URL
+        working-directory: flutter
+        run: |
+          set -euo pipefail
+          if flutter build apk --debug --flavor lab --dart-define=TABS_ENVIRONMENT=staging --dart-define=TABS_STAGING_APPROVED_HOST=tabs-staging.example.test --dart-define=TABS_STAGING_API_URL=https://tabs-staging.example.test > /tmp/lab-deny 2>&1; then
+            echo "Unsafe Lab staging route unexpectedly succeeded"; exit 1
+          fi
+          grep -F 'Production/Lab may never carry a staging route' /tmp/lab-deny || { tail -80 /tmp/lab-deny; exit 1; }
+      - name: Staging must reject even an explicitly configured production origin
+        working-directory: flutter
+        run: |
+          set -euo pipefail
+          if flutter build apk --debug --flavor staging --dart-define=TABS_ENVIRONMENT=staging --dart-define=TABS_STAGING_APPROVED_HOST=api.jottracker.com --dart-define=TABS_STAGING_API_URL=https://api.jottracker.com > /tmp/prod-deny 2>&1; then
+            echo "Unsafe production staging route unexpectedly succeeded"; exit 1
+          fi
+          grep -F 'Staging requires a pinned approved non-production HTTPS origin' /tmp/prod-deny || { tail -80 /tmp/prod-deny; exit 1; }
+      - name: Build disposable synthetic staging APK only (never contacts host)
+        working-directory: flutter
+        run: flutter build apk --release --flavor staging --target-platform android-arm64 --dart-define=TABS_ENVIRONMENT=staging --dart-define=TABS_STAGING_APPROVED_HOST=tabs-staging.example.test --dart-define=TABS_STAGING_API_URL=https://tabs-staging.example.test
+      - name: Verify staging Android identity and permission removal
+        run: |
+          set -euo pipefail
+          APK=flutter/build/app/outputs/flutter-apk/app-staging-release.apk
+          AAPT2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          BADGING=$("$AAPT2" dump badging "$APK")
+          grep "^package: name='com.notel.notel.staging' " <<< "$BADGING"
+          grep "^application-label:'Tabs Staging'" <<< "$BADGING"
+          "$AAPT2" dump resources "$APK" | grep 'ic_staging_launcher' | head -10
+          if grep -qE 'android.permission.health\.|android.permission.(READ_CALENDAR|WRITE_CALENDAR)' <<< "$BADGING"; then
+            echo "Unexpected real data permission"; exit 1
+          fi
+          "$APKSIGNER" verify "$APK"
+          sha256sum "$APK"
+      - name: Staging bundle must reject absent separate signing
+        working-directory: flutter
+        run: |
+          set -euo pipefail
+          args=(--release --flavor staging --dart-define=TABS_ENVIRONMENT=staging --dart-define=TABS_STAGING_APPROVED_HOST=tabs-staging.example.test --dart-define=TABS_STAGING_API_URL=https://tabs-staging.example.test)
+          if flutter build appbundle "${args[@]}" > /tmp/bundle-deny 2>&1; then
+            echo "Unsigned staging AAB unexpectedly succeeded"; exit 1
+          fi
+          grep -F 'Staging App Bundle requires separate tabsStagingUpload signing' /tmp/bundle-deny || { tail -80 /tmp/bundle-deny; exit 1; }
+      - name: Create disposable CI-only signing key (never use on Play)
+        working-directory: flutter
+        run: |
+          set -euo pipefail
+          keytool -genkeypair -alias tabs-staging-upload -keystore "$RUNNER_TEMP/staging-fixture.keystore" -storetype PKCS12 -keyalg RSA -keysize 2048 -validity 1 -storepass fixture-ci-only -keypass fixture-ci-only -dname "CN=Staging CI Fixture"
+          {
+            printf '\ntabsStagingUpload.storeFile=%s/staging-fixture.keystore\n' "$RUNNER_TEMP"
+            printf 'tabsStagingUpload.storePassword=fixture-ci-only\n'
+            printf 'tabsStagingUpload.keyPassword=fixture-ci-only\n'
+            printf 'tabsStagingUpload.keyAlias=tabs-staging-upload\n'
+          } >> android/gradle.properties
+      - name: Build disposable staging AAB with fixture signing
+        working-directory: flutter
+        run: flutter build appbundle --release --flavor staging --build-number=987 --build-name=987 --dart-define=TABS_ENVIRONMENT=staging --dart-define=TABS_STAGING_APPROVED_HOST=tabs-staging.example.test --dart-define=TABS_STAGING_API_URL=https://tabs-staging.example.test
+      - name: Verify staging AAB manifest, cert, and no live permissions
+        run: |
+          set -euo pipefail
+          AAB=flutter/build/app/outputs/bundle/stagingRelease/app-staging-release.aab
+          BT="$RUNNER_TEMP/staging-bundletool.jar"
+          curl -fsSL -o "$BT" https://github.com/google/bundletool/releases/download/1.18.2/bundletool-all-1.18.2.jar
+          echo "378b5434cd1378bef6b2bc527b8c7f0ff2584b273830335bce54d6d0813c8584  $BT" | sha256sum -c -
+          PKG=$(java -jar "$BT" dump manifest --bundle="$AAB" --xpath="/manifest/@package" | tr -d '[:space:]')
+          LABEL=$(java -jar "$BT" dump manifest --bundle="$AAB" --xpath="/manifest/application/@android:label" | tr -d '\r\n')
+          VC=$(java -jar "$BT" dump manifest --bundle="$AAB" --xpath="/manifest/@android:versionCode" | tr -d '[:space:]')
+          [ "$PKG" = com.notel.notel.staging ]
+          [ "$LABEL" = "Tabs Staging" ]
+          [ "$VC" = 987 ]
+          printf 'Verified AAB package=%s label=%s version=%s\n' "$PKG" "$LABEL" "$VC"
+          java -jar "$BT" dump manifest --bundle="$AAB" > "$RUNNER_TEMP/staging-manifest.xml"
+          if grep -qE 'android.permission.health\.|android.permission.(READ_CALENDAR|WRITE_CALENDAR)|WatchNoteListener|WatchRefreshListener|com.google.firebase.provider.FirebaseInitProvider' "$RUNNER_TEMP/staging-manifest.xml"; then
+            echo "Unexpected staging real data permission/listener"; exit 1
+          fi
+          ACTUAL=$(keytool -printcert -jarfile "$AAB" | grep -i 'SHA256:' | awk '{print $2}')
+          EXPECTED=$(keytool -list -v -keystore "$RUNNER_TEMP/staging-fixture.keystore" -storepass fixture-ci-only -alias tabs-staging-upload | grep -i 'SHA256:' | awk '{print $2}')
+          [ "$ACTUAL" = "$EXPECTED" ]
+          echo "AAB manifest and fixture signing verified"
+          sha256sum "$AAB"
+  lab-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+      - working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+      - working-directory: flutter
+        run: flutter build apk --release --flavor lab --target-platform android-arm64
+      - name: Verify unchanged Lab package
+        run: |
+          set -euo pipefail
+          AAPT2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
+          APK=flutter/build/app/outputs/flutter-apk/app-lab-release.apk
+          BADGING=$("$AAPT2" dump badging "$APK")
+          grep "^package: name='com.notel.notel.playground.flutter' " <<< "$BADGING"
+          grep "^application-label:'Tabs Lab'" <<< "$BADGING"
+          grep 'android.permission.health.READ_HEART_RATE' <<< "$BADGING"
+          if grep -q 'ic_staging_launcher' <<< "$BADGING"; then exit 1; fi
