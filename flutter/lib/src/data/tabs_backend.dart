@@ -1860,9 +1860,8 @@ class TabsBackend {
   /// Uploads the ordered card PNG sequence for the vertical video
   /// export (`POST /api/wrapped/:year/video`, DESIGN §1): the
   /// server stitches with ffmpeg and answers a capability
-  /// download URL. Returns the URL on success, null on any
-  /// failure (the viewer surfaces a plain error — no silent
-  /// no-op).
+  /// download URL. Returns the URL on success or a bounded diagnostic on
+  /// failure (no response contents or credentials).
   ///
   /// Wire shape (F-A1): the server route parses JSON ONLY
   /// (wt-server `src/routes/wrapped.js` — `express.json`, no
@@ -1871,22 +1870,64 @@ class TabsBackend {
   /// **201** `{downloadUrl, expiresAt}`. The previous multipart
   /// upload + 200-only check could never succeed against it.
   /// Success here = any 2xx with a usable download URL.
-  Future<String?> postWrappedVideo(int year, List<File> frames) async {
+  Future<({String? url, String? diagnostic})> postWrappedVideo(
+      int year, List<File> frames) async {
     final encoded = <String>[];
-    for (final frame in frames) {
-      encoded.add(base64Encode(await frame.readAsBytes()));
+    try {
+      for (final frame in frames) {
+        encoded.add(base64Encode(await frame.readAsBytes()));
+      }
+    } catch (_) {
+      return (url: null, diagnostic: 'frame_read_failed');
     }
-    final result = await _postJsonWithStatus(
-      '/api/wrapped/$year/video',
-      {'frames': encoded},
+    final result = await _sendAuthedDetailed(
+      (token) => _client.post(
+        Uri.parse('$_baseUrl/api/wrapped/$year/video'),
+        headers: {
+          'Authorization': 'Bearer $token',
+          'Content-Type': 'application/json',
+        },
+        body: jsonEncode({'frames': encoded}),
+      ),
       timeout: wrappedVideoRequestTimeout,
     );
-    final code = result.statusCode;
-    if (code == null || code < 200 || code >= 300) return null;
-    final body = result.body;
-    if (body == null) return null;
-    final url = body['downloadUrl'] ?? body['url'];
-    return (url is String && url.isNotEmpty) ? url : null;
+    final response = result.response;
+    if (response == null) {
+      return (url: null, diagnostic: result.failure?.name ?? 'noResponse');
+    }
+    final code = response.statusCode;
+    Map<String, dynamic>? body;
+    try {
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map<String, dynamic>) body = decoded;
+    } catch (_) {
+      // Proxies can return HTML. Never surface the raw body.
+    }
+    final url = body?['downloadUrl'] ?? body?['url'];
+    if (code >= 200 && code < 300 && url is String && url.isNotEmpty) {
+      return (url: url, diagnostic: null);
+    }
+
+    // Only bounded, first-party error codes and UUID request IDs
+    // may leave the backend. Do not expose response bodies, frame
+    // contents, capability URLs, auth headers or exception messages.
+    const knownErrors = {
+      'invalid_frames', 'video_stitch_busy', 'ffmpeg_unavailable',
+      'video_stitch_failed', 'video_store_failed', 'wrapped_not_generated',
+      'wrapped_opted_out', 'invalid_year', 'PAYLOAD_TOO_LARGE',
+    };
+    final error = body?['error'];
+    final requestId = response.headers['x-request-id'];
+    final uuid = RegExp(
+      r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+    );
+    final detail = [
+      'HTTP $code',
+      if (code >= 200 && code < 300) 'missing_download_url',
+      if (error is String && knownErrors.contains(error)) error,
+      if (requestId != null && uuid.hasMatch(requestId)) 'Request $requestId',
+    ];
+    return (url: null, diagnostic: detail.join(' · '));
   }
 
   /// Reports a completed share of the Wrapped deck's final
