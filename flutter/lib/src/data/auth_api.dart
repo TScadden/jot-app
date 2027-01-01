@@ -1,3 +1,4 @@
+import 'package:tabs_lab/src/data/tabs_environment.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -34,7 +35,7 @@ import 'app_check_service.dart';
 ///   (flutter_secure_storage), never plain preferences.
 /// - Tests must mock [http.Client]; no real credentials in tests.
 class AuthApiClient {
-  static const String defaultBaseUrl = 'https://api.jottracker.com';
+  static const String defaultBaseUrl = TabsEnvironment.apiBaseUrl;
 
   final http.Client _client;
   final String _baseUrl;
@@ -50,7 +51,7 @@ class AuthApiClient {
     http.Client? client,
     this._baseUrl = defaultBaseUrl,
     Future<Map<String, String>> Function()? creationHeaders,
-  })  : _client = client ?? http.Client(),
+  })  : _client = TabsEnvironment.apiClient(client),
         _creationHeaders =
             creationHeaders ?? AppCheckService.instance.creationHeaders;
 
