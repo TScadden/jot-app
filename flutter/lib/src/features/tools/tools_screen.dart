@@ -2079,20 +2079,14 @@ class _FeaturedCard extends StatelessWidget {
           caption,
         ] else if (valueText != null) ...[
           SizedBox(height: tall ? 14 : 10),
-          if (tall)
-            FittedBox(
+          Flexible(
+            flex: tall ? 3 : 1,
+            child: FittedBox(
               fit: BoxFit.scaleDown,
               alignment: Alignment.centerLeft,
               child: valueText,
-            )
-          else
-            Flexible(
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerLeft,
-                child: valueText,
-              ),
             ),
+          ),
           caption,
         ] else ...[
           const Spacer(),

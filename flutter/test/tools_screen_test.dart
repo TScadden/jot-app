@@ -791,8 +791,10 @@ void main() {
           items: [ToolLiveItem('Physical therapy', true),
             ToolLiveItem('Massage gun', true)]),
     });
+    expect(tester.takeException(), isNull, reason: 'Initial live card');
     await tester.tap(find.byIcon(Icons.swap_vert));
     await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull, reason: 'Edit mode');
     final habits = find.byKey(const ValueKey('tools_cell_habits'));
     final grip = find.byKey(const ValueKey('tools_resize_height_habits'));
     final before = tester.getRect(habits);
@@ -800,13 +802,14 @@ void main() {
     final gesture = await tester.startGesture(origin);
     await gesture.moveTo(origin + const Offset(0, -45));
     await tester.pump();
+    expect(tester.takeException(), isNull, reason: 'Held height');
     final preview = tester.getRect(habits);
     expect(preview.height, closeTo(before.height - 45, 1));
     expect(preview.top, closeTo(before.top, 1));
     expect(await store.loadSizes(), isEmpty);
     await gesture.up();
     await tester.pump(const Duration(milliseconds: 60));
-    expect(tester.takeException(), isNull);
+    expect(tester.takeException(), isNull, reason: 'Snap animation');
     await tester.pumpAndSettle();
     expect(tester.getRect(habits).height, lessThan(preview.height));
     expect(await store.loadSizes(), isEmpty);
