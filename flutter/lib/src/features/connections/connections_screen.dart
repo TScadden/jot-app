@@ -884,8 +884,9 @@ class _ConnectionsScreenState extends State<ConnectionsScreen>
                 onContinue: _onConnectTap,
                 stagingPermissionTest: TabsEnvironment.isStaging &&
                         TabsEnvironment.stagingHealthPermissionCandidate
-                    ? () => showStagingHealthPermissionTest(context,
-                        sessionStore: _sessions)
+                    ? (source) => showStagingHealthPermissionTest(context,
+                        sessionStore: _sessions,
+                        ouraSource: source == HealthPickerSource.oura)
                     : null,
               ),
             const SizedBox(height: 24),
