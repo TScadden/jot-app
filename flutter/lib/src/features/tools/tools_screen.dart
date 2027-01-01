@@ -1465,6 +1465,7 @@ class _ToolResizeHandle extends StatefulWidget {
 
 class _ToolResizeHandleState extends State<_ToolResizeHandle> {
   Offset? _origin;
+  int? _pointer;
   bool _active = false;
 
   void _start(DragStartDetails details) {
@@ -1487,6 +1488,7 @@ class _ToolResizeHandleState extends State<_ToolResizeHandle> {
   void _finish(bool commit) {
     if (!_active) return;
     _origin = null;
+    _pointer = null;
     setState(() => _active = false);
     widget.onFinish(commit);
   }
@@ -1503,33 +1505,46 @@ class _ToolResizeHandleState extends State<_ToolResizeHandle> {
       decreasedValue: widget.current > 1 ? '1 of 2 cells' : null,
       onIncrease: widget.current < 2 ? () => widget.onResize(1) : null,
       onDecrease: widget.current > 1 ? () => widget.onResize(-1) : null,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        dragStartBehavior: DragStartBehavior.down,
-        onHorizontalDragStart: widget.horizontal ? _start : null,
-        onHorizontalDragUpdate: widget.horizontal ? _update : null,
-        onHorizontalDragEnd: widget.horizontal ? _end : null,
-        onHorizontalDragCancel: widget.horizontal ? _cancel : null,
-        onVerticalDragStart: widget.horizontal ? null : _start,
-        onVerticalDragUpdate: widget.horizontal ? null : _update,
-        onVerticalDragEnd: widget.horizontal ? null : _end,
-        onVerticalDragCancel: widget.horizontal ? null : _cancel,
-        child: SizedBox(
-          width: widget.horizontal ? 32 : 48,
-          height: widget.horizontal ? 48 : 32,
-          child: Align(
-            alignment: widget.horizontal
-                ? (widget.reverse ? Alignment.centerLeft : Alignment.centerRight)
-                : (widget.reverse ? Alignment.topCenter : Alignment.bottomCenter),
-            child: Container(
-              width: widget.horizontal ? 5 : 24,
-              height: widget.horizontal ? 24 : 5,
-              margin: widget.horizontal
-                  ? (widget.reverse ? const EdgeInsets.only(left: 2) : const EdgeInsets.only(right: 2))
-                  : (widget.reverse ? const EdgeInsets.only(top: 2) : const EdgeInsets.only(bottom: 2)),
-              decoration: BoxDecoration(
-                color: color,
-                borderRadius: BorderRadius.circular(8),
+      // An accepted Flutter drag can report a pointer cancellation as
+      // DragEndDetails. Observe the raw event first so it never commits.
+      child: Listener(
+        onPointerDown: (event) => _pointer ??= event.pointer,
+        onPointerUp: (event) {
+          if (_pointer == event.pointer && !_active) _pointer = null;
+        },
+        onPointerCancel: (event) {
+          if (_pointer != event.pointer) return;
+          _pointer = null;
+          _cancel();
+        },
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          dragStartBehavior: DragStartBehavior.down,
+          onHorizontalDragStart: widget.horizontal ? _start : null,
+          onHorizontalDragUpdate: widget.horizontal ? _update : null,
+          onHorizontalDragEnd: widget.horizontal ? _end : null,
+          onHorizontalDragCancel: widget.horizontal ? _cancel : null,
+          onVerticalDragStart: widget.horizontal ? null : _start,
+          onVerticalDragUpdate: widget.horizontal ? null : _update,
+          onVerticalDragEnd: widget.horizontal ? null : _end,
+          onVerticalDragCancel: widget.horizontal ? null : _cancel,
+          child: SizedBox(
+            width: widget.horizontal ? 32 : 48,
+            height: widget.horizontal ? 48 : 32,
+            child: Align(
+              alignment: widget.horizontal
+                  ? (widget.reverse ? Alignment.centerLeft : Alignment.centerRight)
+                  : (widget.reverse ? Alignment.topCenter : Alignment.bottomCenter),
+              child: Container(
+                width: widget.horizontal ? 5 : 24,
+                height: widget.horizontal ? 24 : 5,
+                margin: widget.horizontal
+                    ? (widget.reverse ? const EdgeInsets.only(left: 2) : const EdgeInsets.only(right: 2))
+                    : (widget.reverse ? const EdgeInsets.only(top: 2) : const EdgeInsets.only(bottom: 2)),
+                decoration: BoxDecoration(
+                  color: color,
+                  borderRadius: BorderRadius.circular(8),
+                ),
               ),
             ),
           ),
@@ -2064,11 +2079,20 @@ class _FeaturedCard extends StatelessWidget {
           caption,
         ] else if (valueText != null) ...[
           SizedBox(height: tall ? 14 : 10),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: valueText,
-          ),
+          if (tall)
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: valueText,
+            )
+          else
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: valueText,
+              ),
+            ),
           caption,
         ] else ...[
           const Spacer(),
