@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/features/home/home_screen.dart';
@@ -139,6 +141,66 @@ void main() {
     await tester.tap(dockIcon(Icons.favorite));
     await settleDock(tester);
     expect(iconColor(tester, Icons.favorite), Colors.white);
+  });
+
+  // The Android gesture dispatches through handlePopRoute. Verify the
+  // actual shell root, not a direct call to its tab-selection handler.
+  testWidgets('system back from every secondary tab returns straight Home',
+      (tester) async {
+    await tester.pumpWidget(shell());
+    await settleDock(tester);
+    for (final icon in [Icons.assignment, Icons.edit, Icons.favorite]) {
+      await tester.tap(dockIcon(icon));
+      await settleDock(tester);
+      expect(find.byType(HomeScreen), findsNothing);
+      expect(iconColor(tester, icon), Colors.white);
+
+      expect(await tester.binding.handlePopRoute(), isTrue);
+      await settleDock(tester);
+
+      expect(find.byType(HomeScreen), findsOneWidget);
+      expect(iconColor(tester, Icons.home), Colors.white);
+      expect(iconColor(tester, icon), const Color(0xFFC6C6CE));
+    }
+  });
+
+  testWidgets('system back pops detail before returning Home, then exits shell',
+      (tester) async {
+    final navigatorKey = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: navigatorKey,
+      home: const Scaffold(body: Text('Caller route')),
+    ));
+    // Use an underlying route so an accidental shell pop is observable.
+    unawaited(navigatorKey.currentState!.push(MaterialPageRoute<void>(
+      builder: (_) => const MainShell(),
+    )));
+    await settleDock(tester);
+    await tester.tap(dockIcon(Icons.edit));
+    await settleDock(tester);
+    expect(find.byType(HomeScreen), findsNothing);
+
+    unawaited(navigatorKey.currentState!.push(MaterialPageRoute<void>(
+      builder: (_) => const Scaffold(body: Text('Detail route')),
+    )));
+    await settleDock(tester);
+    expect(find.text('Detail route'), findsOneWidget);
+
+    expect(await tester.binding.handlePopRoute(), isTrue);
+    await settleDock(tester);
+    expect(find.text('Detail route'), findsNothing);
+    expect(iconColor(tester, Icons.edit), Colors.white);
+    expect(find.byType(HomeScreen), findsNothing);
+
+    expect(await tester.binding.handlePopRoute(), isTrue);
+    await settleDock(tester);
+    expect(find.byType(HomeScreen), findsOneWidget);
+    expect(iconColor(tester, Icons.home), Colors.white);
+
+    expect(await tester.binding.handlePopRoute(), isTrue);
+    await settleDock(tester);
+    expect(find.text('Caller route'), findsOneWidget);
+    expect(find.byType(MainShell), findsNothing);
   });
 
   testWidgets('dock stays visible on blank tabs', (tester) async {

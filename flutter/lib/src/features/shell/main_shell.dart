@@ -712,7 +712,7 @@ class _MainShellState extends State<MainShell>
   @override
   Widget build(BuildContext context) {
     final ambient = Theme.of(context);
-    return Stack(
+    final body = Stack(
       children: [
         // Snackbar clearance: the dock below is an overlay SIBLING
         // of the tab bodies, not any tab Scaffold's
@@ -855,6 +855,20 @@ class _MainShellState extends State<MainShell>
           ),
         ),
       ],
+    );
+    // A dock tab is state, not a pushed Navigator route. At the
+    // shell root, Android back (including the edge gesture) returns
+    // every secondary tab to Home using the ordinary tab switch.
+    // At Home, keep the Navigator's normal back behavior. A pushed
+    // detail route or modal handles its own back before this scope.
+    return PopScope<Object?>(
+      canPop: _tab == DockTab.home,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _tab != DockTab.home) {
+          _selectTab(DockTab.home);
+        }
+      },
+      child: body,
     );
   }
 }
