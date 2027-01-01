@@ -338,6 +338,42 @@ void main() {
           contains(equals({'habitReminderEnabled': true})));
     });
 
+    testWidgets('Energy Battery switch saves locally and respects permission',
+        (tester) async {
+      final map = <String, String>{SettingsStore.batteryDepletionAlertsKey: 'false'};
+      final backend = r29.FakeSettingsBackend()..pullBody = r29.pull();
+      final notifs = FakeReminderNotificationService(
+          enabled: false, grantOnRequest: false);
+      tester.view.physicalSize = const Size(1080, 3400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: SettingsScreen(
+            backend: backend,
+            settingsStore: store(map),
+            notificationService: notifs,
+            urlLauncher: (uri) async => true,
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Notifications'));
+      await tester.pumpAndSettle();
+      final toggle = find.descendant(
+          of: find.byKey(const ValueKey('battery_depletion_alerts_toggle')),
+          matching: find.byType(Switch));
+      expect(tester.widget<Switch>(toggle).value, isFalse);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(find.text('Allow notifications?'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('notif_allow_button')));
+      await tester.pumpAndSettle();
+      expect(tester.widget<Switch>(toggle).value, isFalse);
+      expect(map[SettingsStore.batteryDepletionAlertsKey], 'false');
+      expect(backend.profilePushes, isEmpty);
+    });
+
     testWidgets('check-in denial shows the native denied explanation',
         (tester) async {
       final backend = r29.FakeSettingsBackend()..pullBody = r29.pull();

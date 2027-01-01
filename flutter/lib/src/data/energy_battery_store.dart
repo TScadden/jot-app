@@ -38,6 +38,15 @@ class BatterySessionFence {
   @override
   int get hashCode => _port.hashCode;
 }
+/// Owner-fenced episode state. A true zero is non-positive; missing or
+/// invalid data never creates or changes an observation. The last HR sample
+/// timestamp (not the time a cache was rebuilt) orders observations.
+typedef _BatteryDepletionObservation = ({
+  String date,
+  int sampleAtMs,
+  bool positive,
+});
+
 typedef BatteryScoreInputs = ({
   int? scoreValue,
   int legsPresent,
@@ -316,6 +325,7 @@ class EnergyBatteryStore {
   final _features = <String, BatteryFeatureDay>{};
   final _startOverrides = <String, int>{};
   BatteryCalibrationState? _calibration;
+  _BatteryDepletionObservation? _depletionObservation;
   String? _firstBoundDate;
   String? _recentHistoryCheckedFor;
   bool _recentHistoryComplete = false;
@@ -508,6 +518,7 @@ class EnergyBatteryStore {
     _features.clear();
     _startOverrides.clear();
     _calibration = null;
+    _depletionObservation = null;
     _firstBoundDate = null;
     _recentHistoryCheckedFor = null;
     _recentHistoryComplete = false;
@@ -795,6 +806,14 @@ class EnergyBatteryStore {
     final rawGen = blob['persistedGeneration'];
     final persistedGeneration = rawGen is int && rawGen > 0 ? rawGen : 1;
     final rawBound = blob['firstBoundDate'];
+    final observation = _object(blob['depletionObservation']);
+    final date = observation['date'];
+    final sampleAtMs = observation['sampleAtMs'];
+    final positive = observation['positive'];
+    final _BatteryDepletionObservation? depletion =
+        date is String && sampleAtMs is int && sampleAtMs > 0 && positive is bool
+            ? (date: date, sampleAtMs: sampleAtMs, positive: positive)
+            : null;
     return _BatteryBlobSnapshot(
       days: days,
       live: live,
@@ -802,6 +821,7 @@ class EnergyBatteryStore {
       features: features,
       startOverrides: startOverrides,
       calibration: calibrationState,
+      depletionObservation: depletion,
       firstBoundDate: rawBound is String ? rawBound : null,
       persistedGeneration: persistedGeneration,
     );
@@ -824,6 +844,7 @@ class EnergyBatteryStore {
       ..clear()
       ..addAll(snapshot?.startOverrides ?? const {});
     _calibration = snapshot?.calibration;
+    _depletionObservation = snapshot?.depletionObservation;
     // A snapshot from a blob written before the field existed carries no
     // bound date; keep the stamp this session already made rather than
     // losing the anchor to a rebase.
@@ -841,6 +862,7 @@ class EnergyBatteryStore {
         days: Map.of(_days), live: Map.of(_live),
         samples: Map.of(_samples), features: Map.of(_features),
         startOverrides: Map.of(_startOverrides), calibration: _calibration,
+        depletionObservation: _depletionObservation,
         firstBoundDate: _firstBoundDate, persistedGeneration: nextGeneration,
       ),
     );
@@ -887,6 +909,12 @@ class EnergyBatteryStore {
       'features': snapshot.features.map((date, day) => MapEntry(date, day.toJson())),
       'startOverrides': snapshot.startOverrides,
       'calibration': snapshot.calibration?._toJson(),
+      if (snapshot.depletionObservation case final observation?)
+        'depletionObservation': {
+          'date': observation.date,
+          'sampleAtMs': observation.sampleAtMs,
+          'positive': observation.positive,
+        },
       'firstBoundDate': ?snapshot.firstBoundDate,
     });
   }
@@ -1068,6 +1096,8 @@ class EnergyBatteryStore {
     required EnergyBatteryStoreStamp stamp,
     bool samplesAreComplete = false,
     int? spikeCount,
+    DateTime? depletionObservationClock,
+    Future<void> Function()? onDepleted,
   }) => writeSamples(
     daySeed: daySeed,
     samples: [
@@ -1078,6 +1108,8 @@ class EnergyBatteryStore {
     stamp: stamp,
     samplesAreComplete: samplesAreComplete,
     spikeCount: spikeCount,
+    depletionObservationClock: depletionObservationClock,
+    onDepleted: onDepleted,
   );
 
   /// Ingests a delta, or replaces the retained series with an authoritative
@@ -1089,54 +1121,121 @@ class EnergyBatteryStore {
     required EnergyBatteryStoreStamp stamp,
     bool samplesAreComplete = false,
     int? spikeCount,
-  }) => _mutate(stamp, () async {
-    if (daySeed.version != BatteryDaySummary.currentVersion) return false;
-    final date = daySeed.date;
-    final closed = _days[date];
-    final previous = closed ?? _live[date];
-    final retained = _samples[date];
-    final mergeRequest = (date: date, retained: const <HrSample>[], incoming: samples);
-    final batch = _useWorkerIsolates && samples.length >= 4096
-        ? await compute(_mergeSamplesWorker, mergeRequest)
-        : _mergeSamplesWorker(mergeRequest);
-    if (!_accepts(stamp)) return false;
-    if (closed != null && batch.isEmpty && !samplesAreComplete) return false;
-    if (closed != null && closed.aggregateDerived && batch.isEmpty) {
+    // Supplied only by the current-day capture path, never history
+    // imports, aggregate backfills, or a UI-only cache recovery.
+    DateTime? depletionObservationClock,
+    Future<void> Function()? onDepleted,
+  }) async {
+    var claimedDepletion = false;
+    await _mutate(stamp, () async {
+      if (daySeed.version != BatteryDaySummary.currentVersion) return false;
+      final date = daySeed.date;
+      final closed = _days[date];
+      final previous = closed ?? _live[date];
+      final retained = _samples[date];
+      final mergeRequest = (date: date, retained: const <HrSample>[], incoming: samples);
+      final batch = _useWorkerIsolates && samples.length >= 4096
+          ? await compute(_mergeSamplesWorker, mergeRequest)
+          : _mergeSamplesWorker(mergeRequest);
+      if (!_accepts(stamp)) return false;
+      if (closed != null && batch.isEmpty && !samplesAreComplete) return false;
+      if (closed != null && closed.aggregateDerived && batch.isEmpty) {
+        return false;
+      }
+      if (closed != null &&
+          !closed.aggregateDerived &&
+          (closed._coverageMinutes > 0 || closed.euSpent > 0) &&
+          retained == null &&
+          !samplesAreComplete) {
+        throw StateError('A complete HR series is required to revise $date.');
+      }
+      final mergedRequest = (date: date, retained: retained ?? const <HrSample>[], incoming: batch);
+      final merged = retained == null || samplesAreComplete
+          ? batch
+          : _useWorkerIsolates && retained.length + batch.length >= 4096
+              ? await compute(_mergeSamplesWorker, mergedRequest)
+              : _mergeSamplesWorker(mergedRequest);
+      if (!_accepts(stamp)) return false;
+      final atMs = math.max(previous?.computedAtMs ?? computedAtMs, computedAtMs);
+      final base = closed == null || closed.aggregateDerived ? daySeed : closed;
+      final summary = await _summarizeSamples(base, merged, atMs);
+      if (!_accepts(stamp)) return false;
+      if (closed == null) {
+        _live[date] = summary;
+      } else {
+        final feature = await _buildFeature(
+          summary,
+          merged,
+          spikeCount ?? _features[date]?.labels.spikeCount,
+        );
+        if (!_accepts(stamp)) return false;
+        _days[date] = summary;
+        _features[date] = feature;
+      }
+      _samples[date] = merged;
+      if (closed == null && depletionObservationClock != null) {
+        claimedDepletion = _observeDepletion(
+          summary, batch, merged, depletionObservationClock,
+        );
+      }
+      return true;
+    });
+    // The marker was committed under the cross-isolate writer lock before
+    // posting. Losing permission, a process dying before the post, or a
+    // failed post consumes the episode rather than replaying a stale alert.
+    if (claimedDepletion && _accepts(stamp) && onDepleted != null) {
+      try {
+        await onDepleted();
+      } catch (_) {
+        // Notifications never fail a health capture.
+      }
+    }
+  }
+
+  /// A live observation needs a recent real HR sample, a calibrated and
+  /// started Battery, a nonzero measured coverage span, and an actual
+  /// finite percentage. The newest sample must advance past the last
+  /// observation: refreshing/rebuilding the same prefix cannot alert.
+  bool _observeDepletion(
+    BatteryDaySummary summary,
+    List<HrSample> incoming,
+    List<HrSample> retained,
+    DateTime now,
+  ) {
+    final remaining = summary.endRemainingPercent;
+    if (summary.date != batteryDateKey(now) ||
+        summary.aggregateDerived ||
+        _calibration == null ||
+        summary.b0InForce == null || summary.b0InForce! <= 0 ||
+        summary.rhrBaselineUsed == null || summary.rhrBaselineUsed! <= 0 ||
+        summary.startPercent == null || summary.startPercent! <= 0 ||
+        summary.scoreValue == null || summary.legsPresent < 2 ||
+        summary._coverageMinutes <= 0 ||
+        remaining == null || !remaining.isFinite ||
+        incoming.isEmpty || retained.isEmpty) {
       return false;
     }
-    if (closed != null &&
-        !closed.aggregateDerived &&
-        (closed._coverageMinutes > 0 || closed.euSpent > 0) &&
-        retained == null &&
-        !samplesAreComplete) {
-      throw StateError('A complete HR series is required to revise $date.');
+    final nowMs = now.millisecondsSinceEpoch;
+    final newest = retained.map((s) => s.timeMs).reduce(math.max);
+    // Existing capture is thirty-minute cadence; allow normal tracker
+    // delivery lag without resurfacing historical depletion.
+    const maxAge = Duration(minutes: 45);
+    if (newest > nowMs ||
+        nowMs - newest > maxAge.inMilliseconds ||
+        !incoming.any((s) => s.timeMs == newest)) {
+      return false;
     }
-    final mergedRequest = (date: date, retained: retained ?? const <HrSample>[], incoming: batch);
-    final merged = retained == null || samplesAreComplete
-        ? batch
-        : _useWorkerIsolates && retained.length + batch.length >= 4096
-            ? await compute(_mergeSamplesWorker, mergedRequest)
-            : _mergeSamplesWorker(mergedRequest);
-    if (!_accepts(stamp)) return false;
-    final atMs = math.max(previous?.computedAtMs ?? computedAtMs, computedAtMs);
-    final base = closed == null || closed.aggregateDerived ? daySeed : closed;
-    final summary = await _summarizeSamples(base, merged, atMs);
-    if (!_accepts(stamp)) return false;
-    if (closed == null) {
-      _live[date] = summary;
-    } else {
-      final feature = await _buildFeature(
-        summary,
-        merged,
-        spikeCount ?? _features[date]?.labels.spikeCount,
-      );
-      if (!_accepts(stamp)) return false;
-      _days[date] = summary;
-      _features[date] = feature;
-    }
-    _samples[date] = merged;
-    return true;
-  });
+    final previous = _depletionObservation;
+    if (previous != null && newest <= previous.sampleAtMs) return false;
+    final positive = remaining > 0;
+    _depletionObservation = (
+      date: summary.date,
+      sampleAtMs: newest,
+      positive: positive,
+    );
+    return previous != null &&
+        previous.date == summary.date && previous.positive && !positive;
+  }
 
   static List<HrSample> _mergeSamplesWorker(({
     String date, List<HrSample> retained, List<HrSample> incoming,
@@ -1422,6 +1521,7 @@ class _BatteryBlobSnapshot {
     required this.features,
     required this.startOverrides,
     required this.calibration,
+    required this.depletionObservation,
     required this.firstBoundDate,
     required this.persistedGeneration,
   });
@@ -1432,6 +1532,7 @@ class _BatteryBlobSnapshot {
   final Map<String, BatteryFeatureDay> features;
   final Map<String, int> startOverrides;
   final BatteryCalibrationState? calibration;
+  final _BatteryDepletionObservation? depletionObservation;
   final String? firstBoundDate;
   final int persistedGeneration;
 }

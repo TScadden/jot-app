@@ -66,7 +66,7 @@ void main() {
 
     final entry = find.byKey(const ValueKey('open_source_licenses'));
     expect(entry, findsOneWidget);
-    expect(find.text('Open Source Licenses'), findsOneWidget);
+    expect(find.text('Licenses'), findsOneWidget);
 
     await tester.ensureVisible(entry);
     await tester.pumpAndSettle();

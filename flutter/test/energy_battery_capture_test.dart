@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tabs_lab/src/data/battery_depletion_notification.dart';
 import 'package:tabs_lab/src/data/energy_battery.dart';
 import 'package:tabs_lab/src/data/energy_battery_store.dart';
 import 'package:tabs_lab/src/data/hc_coverage.dart' show kHcCoverageTypes;
@@ -246,6 +247,17 @@ Future<HealthHistoryStore> _seedBaselineHistory({
   return store;
 }
 
+class _RecordingBatteryNotifier implements BatteryDepletionNotifier {
+  int calls = 0;
+
+  @override
+  Future<bool> show({required bool Function() isCurrent}) async {
+    if (!isCurrent()) return false;
+    calls++;
+    return true;
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -254,6 +266,152 @@ void main() {
   });
   tearDown(() {
     HealthHistorySync.debugResetFlight();
+  });
+
+  test('background capture alerts once on current real depletion', () async {
+    const today = '2026-12-15';
+    var now = DateTime(2026, 12, 15, 8, 5);
+    final historyStore = await _seedBaselineHistory(
+      disk: {}, now: now,
+    );
+    final batteryStore = await _seedCalibratedBatteryStore(
+      disk: {}, setOnDate: today, initialB0: 40.0,
+    );
+    final samples = <String, List<HrSample>>{
+      today: [_hrSample(today, 8, 4, 62)],
+    };
+    final hc = _FakeCaptureHc(
+      rhrRows: const [(date: today, bpm: 62)],
+      sleepRows: const [(date: today, mins: 480, deep: 90)],
+      hrvSamples: [(t: _dayTimeMs(today, 2), ms: 50.0, tier: 100)],
+      samplesByDate: samples,
+    );
+    final notifier = _RecordingBatteryNotifier();
+    final sync = HealthHistorySync.withDeps(
+      hc: hc,
+      store: historyStore,
+      now: () => now,
+      coverageStore: await _coveredPastStore(now),
+      seriesStore: _emptySeriesStore(),
+      batteryStore: batteryStore,
+      batteryDepletionNotifier: notifier,
+    );
+    expect(await sync.captureInBackground(), isTrue);
+    expect(batteryStore.peekDay(today)?.endRemainingPercent, greaterThan(0));
+    expect(notifier.calls, 0);
+
+    now = DateTime(2026, 12, 15, 8, 40);
+    samples[today] = [
+      _hrSample(today, 8, 4, 62),
+      for (var minute = 5; minute < 40; minute++)
+        _hrSample(today, 8, minute, 180),
+    ];
+    expect(await sync.captureInBackground(), isTrue);
+    expect(batteryStore.peekDay(today)?.endRemainingPercent, lessThanOrEqualTo(0));
+    expect(notifier.calls, 1);
+
+    now = DateTime(2026, 12, 15, 9, 15);
+    expect(await sync.captureInBackground(), isTrue);
+    await sync.recoverTodayBatteryFromSavedHeart();
+    expect(notifier.calls, 1);
+  });
+
+  test('durable episode: exact zero, repeat, restart, recovery and owner fence',
+      () async {
+    const today = '2026-12-15';
+    final disk = <String, String>{};
+    var store = await _seedCalibratedBatteryStore(
+      disk: disk, setOnDate: today, initialB0: 40.0,
+    );
+    var calls = 0;
+    Future<void> observe(
+      List<HrSample> samples, {
+      required int clockMinute,
+      int start = 25,
+      String day = today,
+      bool live = true,
+      EnergyBatteryStoreStamp? stamp,
+    }) => store.writeBatterySamples(
+      daySeed: _validDaySummary(day, b0: 40, startPercent: start),
+      samples: [
+        for (final sample in samples)
+          BatteryHrSample(timeMs: sample.timeMs, bpm: sample.bpm),
+      ],
+      computedAtMs: _dayTimeMs(day, 8, clockMinute),
+      stamp: stamp ?? store.ownerStamp,
+      depletionObservationClock:
+          live ? DateTime(2026, 12, 15, 8, clockMinute) : null,
+      onDepleted: () async { calls++; },
+    );
+
+    await observe([], clockMinute: 1);
+    expect(calls, 0, reason: 'missing data is not an observation');
+    await observe([_hrSample(today, 8, 1, 62)], clockMinute: 2);
+    expect(store.peekDay(today)?.endRemainingPercent, 25);
+    expect(calls, 0);
+    final depletion = [
+      for (var minute = 2; minute <= 6; minute++)
+        _hrSample(today, 8, minute, 180),
+    ];
+    await observe(depletion, clockMinute: 7);
+    expect(store.peekDay(today)?.endRemainingPercent, 0);
+    expect(calls, 1);
+    await observe(depletion, clockMinute: 8);
+    expect(calls, 1);
+
+    final reopened = EnergyBatteryStore.testInstance();
+    reopened.debugSetStore(
+      read: (k) async => disk[k],
+      write: (k, v) async => disk[k] = v,
+      delete: (k) async => disk.remove(k),
+    );
+    await reopened.warmFromDisk(currentEmail: _owner);
+    store = reopened;
+    await observe([_hrSample(today, 8, 7, 180)], clockMinute: 8);
+    expect(calls, 1, reason: 'persisted episode survives restart');
+
+    // The corrected morning start is now known positive on NEW evidence.
+    await observe([_hrSample(today, 8, 8, 62)], clockMinute: 9, start: 100);
+    expect(store.peekDay(today)?.endRemainingPercent, greaterThan(0));
+    await observe([
+      for (var minute = 9; minute <= 24; minute++)
+        _hrSample(today, 8, minute, 180),
+    ], clockMinute: 25, start: 100);
+    expect(store.peekDay(today)?.endRemainingPercent, lessThanOrEqualTo(0));
+    expect(calls, 2, reason: 'known recovery rearms the next depletion');
+
+    final oldStamp = store.ownerStamp;
+    await store.warmFromDisk(currentEmail: 'different@example.com');
+    await observe([_hrSample(today, 8, 25, 180)], clockMinute: 26, stamp: oldStamp);
+    expect(calls, 2, reason: 'old-owner work cannot post');
+  });
+
+  test('historical, stale and first-observed zero never send', () async {
+    const today = '2026-12-15';
+    final store = await _seedCalibratedBatteryStore(
+      disk: {}, setOnDate: today, initialB0: 40.0,
+    );
+    var calls = 0;
+    Future<void> write(String day, List<int> bpms, DateTime? observedAt) =>
+        store.writeBatterySamples(
+          daySeed: _validDaySummary(day, b0: 40, startPercent: 25),
+          samples: [
+            for (var i = 0; i < bpms.length; i++)
+              BatteryHrSample(timeMs: _dayTimeMs(day, 8, i), bpm: bpms[i]),
+          ],
+          computedAtMs: _dayTimeMs(day, 9),
+          stamp: store.ownerStamp,
+          samplesAreComplete: day != today,
+          depletionObservationClock: observedAt,
+          onDepleted: () async { calls++; },
+        );
+    await write('2026-12-14', List.filled(10, 180), DateTime(2026, 12, 15, 8, 10));
+    await write(today, List.filled(10, 180), null); // cache-only rebuild
+    await write(today, List.filled(10, 180), DateTime(2026, 12, 15, 10)); // stale
+    expect(calls, 0);
+    await write(today, [...List.filled(10, 180), 180], DateTime(2026, 12, 15, 8, 11));
+    expect(store.peekDay(today)?.endRemainingPercent, lessThanOrEqualTo(0));
+    expect(calls, 0, reason: 'a first observation of an already empty battery is not a transition');
   });
 
   group('group 1 capture ordering (score-write before battery start)', () {
