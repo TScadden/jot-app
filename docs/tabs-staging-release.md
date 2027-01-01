@@ -18,13 +18,13 @@ needed. Do not promote a staging artifact to Closed Alpha or production.
 
 ## Preconditions (not completed by this PR)
 
-- Verified existing private Tailscale Serve HTTPS origin for `tabs-staging`
-  from the approved tailnet, exact full hostname ending in `.ts.net`.
-  No public DNS guess or production fallback. At time of writing the
-  real hostname/device approval is not verified. The tester's phone
-  must be authorized on the tailnet and able to reach the exact HTTPS
-  health endpoint. Verify correct server environment and DB, independent
-  of prod, without real user records.
+- Verify a dedicated staging AWS HTTPS origin using a full approved DNS
+  hostname and valid TLS. Tyson explicitly wants no Tailscale requirement.
+  Do not invent or create DNS, expose a server, or use production fallback.
+  The actual hostname/access architecture is not verified. Before enabling,
+  confirm restricted tester authentication, HTTPS and correct server/DB
+  environment independently of prod without real records. The phone must
+  reach the exact approved HTTPS endpoint without a VPN.
 - Separate staging account, with non-production credentials and synthetic
   fixture data. No real Google/Health Connect/calendar/wearable account.
 - Server response URLs (including capability downloads, reset emails)
@@ -47,7 +47,7 @@ needed. Do not promote a staging artifact to Closed Alpha or production.
 
 ## Build gates
 
-`TabsEnvironment` accepts only the approved full tailnet HTTPS host and exact
+`TabsEnvironment` accepts only the approved full dedicated non-production HTTPS host and exact
 origin; no custom port/path/userinfo/query, no redirects, no fallback. Both
 auth and authenticated API share this configuration. Staging startup validates
 native package before reading session/cache or touching network. The Gradle
@@ -87,7 +87,7 @@ authorized with separate test infrastructure.
   build, synthetic staging APK compile with no real networking, merged
   manifest permissions and red logo identity proof. Disposable synthetic
   build fixtures are not a live URL and must never be uploaded.
-- Actual private endpoint reachability on approved tester device; known
+- Actual dedicated HTTPS endpoint reachability on approved tester device; known
   staging DB and matching API revision; login with synthetic-only account;
   no prod auth/session/cache transfer; real Health Connect/Wear/calendar
   denied and no FCM token registration.
