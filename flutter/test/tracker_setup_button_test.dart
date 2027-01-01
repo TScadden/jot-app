@@ -15,6 +15,9 @@ void main() {
     bool isIOS = false,
     bool unavailable = false,
     bool connected = false,
+    bool stagingHealthDisabled = false,
+    bool stagingPreAccount = false,
+    Future<void> Function()? stagingPermissionTest,
     Future<void> Function()? request,
     VoidCallback? skip,
     HealthPickerVerifier? verifier,
@@ -25,6 +28,9 @@ void main() {
           isIOS: isIOS,
           canRequest: !unavailable && !connected,
           unavailable: unavailable,
+          stagingHealthDisabled: stagingHealthDisabled,
+          stagingPreAccount: stagingPreAccount,
+          stagingPermissionTest: stagingPermissionTest,
           isConnected: connected,
           onContinue: request ?? () async {},
           onSkip: skip ?? () {},
@@ -201,6 +207,97 @@ void main() {
     await tester.pumpAndSettle();
     expect(checked, HealthPickerSource.withings);
     expect(find.text('No recent data detected from this source.'), findsOneWidget);
+  });
+
+  testWidgets('staging explains disabled access, not a phone incompatibility',
+      (tester) async {
+    var requests = 0;
+    var checks = 0;
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(420, 1000);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    for (final item in HealthPickerSource.values) {
+      await tester.pumpWidget(app(
+        stagingHealthDisabled: true,
+        unavailable: true,
+        request: () async { requests++; },
+        verifier: (_) async {
+          checks++;
+          return HealthPickerEvidence.detected;
+        },
+      ));
+      await tester.scrollUntilVisible(source(item), 150);
+      await tester.tap(source(item));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Health data access is disabled in Tabs Staging. Use your separate test account and synthetic data.'),
+        findsOneWidget,
+      );
+      expect(find.text('Health Connect is unavailable on this phone.'), findsNothing);
+      expect(find.byKey(const ValueKey('health_picker_permission')), findsNothing);
+      expect(find.text('Check for data'), findsNothing);
+      await tester.tap(find.text('Done'));
+      await tester.pumpAndSettle();
+    }
+    expect(requests, 0);
+    expect(checks, 0);
+  });
+
+  testWidgets('staging guide cannot request access even with an available hub',
+      (tester) async {
+    var requests = 0;
+    await tester.pumpWidget(app(
+      stagingHealthDisabled: true,
+      request: () async { requests++; },
+    ));
+    await tester.tap(source(HealthPickerSource.phone));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('disabled in Tabs Staging'), findsOneWidget);
+    expect(find.byKey(const ValueKey('health_picker_permission')), findsNothing);
+    await tester.tap(find.text('Done'));
+    expect(requests, 0);
+  });
+
+  testWidgets('staging phone and Oura use permission-only entry, never normal source read',
+      (tester) async {
+    var prompts = 0;
+    var normal = 0;
+    await tester.pumpWidget(app(
+      stagingHealthDisabled: true,
+      unavailable: true,
+      stagingPermissionTest: () async { prompts++; },
+      request: () async { normal++; },
+    ));
+    for (final item in [HealthPickerSource.phone, HealthPickerSource.oura]) {
+      await tester.ensureVisible(source(item));
+      await tester.tap(source(item));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('does not connect a tracker account'), findsOneWidget);
+      expect(find.byKey(const ValueKey('health_picker_permission')), findsNothing);
+      expect(find.text('Check for data'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('staging_health_permission_test')));
+      await tester.pumpAndSettle();
+    }
+    expect(prompts, 2);
+    expect(normal, 0);
+  });
+
+  testWidgets('pre-account staging guide explains sign in and does not expose permission',
+      (tester) async {
+    var prompts = 0;
+    await tester.pumpWidget(app(
+      stagingHealthDisabled: true,
+      stagingPreAccount: true,
+      unavailable: true,
+      stagingPermissionTest: () async { prompts++; },
+    ));
+    await tester.tap(source(HealthPickerSource.oura));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Sign in to your verified staging founder account'), findsOneWidget);
+    expect(find.byKey(const ValueKey('staging_health_permission_test')), findsNothing);
+    expect(find.byKey(const ValueKey('health_picker_permission')), findsNothing);
+    expect(prompts, 0);
   });
 
   testWidgets('an unavailable phone hub never starts a permission prompt',
