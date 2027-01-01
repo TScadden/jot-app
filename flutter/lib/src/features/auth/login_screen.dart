@@ -7,6 +7,7 @@ import 'package:tabs_lab/src/data/analytics.dart';
 import 'package:tabs_lab/src/data/apple_sign_in_service.dart';
 import 'package:tabs_lab/src/data/auth_api.dart';
 import 'package:tabs_lab/src/data/google_sign_in_service.dart';
+import 'package:tabs_lab/src/data/tabs_environment.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/features/auth/auth_top_logo_header.dart';
@@ -1249,8 +1250,13 @@ class _LoginScreenState extends State<LoginScreen> {
             ],
           ),
           const SizedBox(height: 16),
+          // The staging package must not bind a production Google account.
+          if (TabsEnvironment.isStaging)
+            const Text('Use only your separate Tabs Staging test account and synthetic data.',
+                textAlign: TextAlign.center),
           // Google button (Round 24: real sign-in; disabled while
           // any auth attempt is in flight so it cannot double-fire).
+          if (!TabsEnvironment.isStaging)
           SizedBox(
             width: double.infinity,
             height: 50,
