@@ -1,3 +1,4 @@
+import 'package:tabs_lab/src/data/tabs_environment.dart';
 import 'dart:async';
 
 import 'package:firebase_core/firebase_core.dart';
@@ -114,6 +115,7 @@ class PushTokenService {
   /// (once) so a rotated token re-registers without a restart.
   /// NEVER throws and never blocks the caller.
   Future<void> registerCurrentToken() async {
+    if (TabsEnvironment.isStaging) return;
     _ensureRefreshListener();
     try {
       final token = await _source.getToken();
@@ -132,6 +134,7 @@ class PushTokenService {
   /// stops receiving the prior account's pushes even if the
   /// server call failed. NEVER throws.
   Future<void> unregisterCurrentToken() async {
+    if (TabsEnvironment.isStaging) return;
     try {
       final token = _currentToken ?? await _source.getToken();
       if (token != null && token.isNotEmpty) {
@@ -268,6 +271,7 @@ class PushNotificationHandler {
 /// the app runs exactly as it did before push existed.
 abstract final class PushBootstrap {
   static Future<bool> initialize() async {
+    if (TabsEnvironment.isStaging) return false;
     try {
       await Firebase.initializeApp();
       FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
@@ -280,6 +284,7 @@ abstract final class PushBootstrap {
   /// Whether a Firebase app is live in this process — the gate the
   /// message wiring checks before touching FirebaseMessaging.
   static bool get isAvailable {
+    if (TabsEnvironment.isStaging) return false;
     try {
       return Firebase.apps.isNotEmpty;
     } catch (_) {
