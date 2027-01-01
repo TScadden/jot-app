@@ -121,6 +121,7 @@ class _SetupLoadingScreenState extends State<SetupLoadingScreen> {
   /// three empty → no summary at all.
   List<String> _summaryConditions = const [];
   String _summaryGoalText = '';
+  List<String> _summarySelectedGoals = const [];
   List<String> _summaryTrackers = const [];
 
   @override
@@ -146,8 +147,17 @@ class _SetupLoadingScreenState extends State<SetupLoadingScreen> {
   Future<void> _finalize() async {
     final started = DateTime.now();
     var userContext = '';
+    String? typedStory;
+    var selectedGoals = <String>[];
     try {
       userContext = await _store.getUserContext();
+      final draft = await _store.getProfileContextDraft();
+      if (draft != null &&
+          OnboardingStore.composeProfileContext(draft.text, draft.goals) ==
+              userContext) {
+        typedStory = draft.text;
+        selectedGoals = draft.goals;
+      }
     } catch (_) {}
     // D4: the conditions the user chose, in selection order.
     var chosenConditions = <String>[];
@@ -267,7 +277,8 @@ class _SetupLoadingScreenState extends State<SetupLoadingScreen> {
     if (!mounted) return;
     setState(() {
       _summaryConditions = chosenConditions;
-      _summaryGoalText = userContext;
+      _summaryGoalText = typedStory ?? userContext;
+      _summarySelectedGoals = selectedGoals;
       _summaryTrackers = builtTrackers;
       _finished = true;
     });
@@ -279,6 +290,7 @@ class _SetupLoadingScreenState extends State<SetupLoadingScreen> {
   bool get _hasSummary =>
       _summaryConditions.isNotEmpty ||
       _summaryGoalText.trim().isNotEmpty ||
+      _summarySelectedGoals.isNotEmpty ||
       _summaryTrackers.isNotEmpty;
 
   /// Wave D (D4, JUNO-WAVE-D-COPY — Juno's signed heading,
@@ -314,6 +326,16 @@ class _SetupLoadingScreenState extends State<SetupLoadingScreen> {
             '${_summaryConditions.join(', ')}',
             textAlign: TextAlign.center,
             style: lineStyle,
+          ),
+          const SizedBox(height: 6),
+        ],
+        if (_summarySelectedGoals.isNotEmpty) ...[
+          Text(
+            'Your selected goals: ${_summarySelectedGoals.join(' ')}',
+            textAlign: TextAlign.center,
+            style: lineStyle,
+            maxLines: 4,
+            overflow: TextOverflow.ellipsis,
           ),
           const SizedBox(height: 6),
         ],
