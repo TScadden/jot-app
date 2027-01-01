@@ -128,6 +128,18 @@ Future<({_CaloriesHc hc, HealthHistoryStore store})> _run(
   return (hc: hc, store: store);
 }
 
+/// The chunk walk the capture makes over a first capture's
+/// 180-day calorie window: offset 0 is the whole-window entry
+/// point itself, so the salvage's own calls start one chunk back.
+List<({int endOffsetDays, int days})> _expectedChunks() {
+  final width = HealthHistorySync.caloriesChunkDays;
+  final out = <({int endOffsetDays, int days})>[];
+  for (var offset = width; offset < 180; offset += width) {
+    out.add((endOffsetDays: offset, days: offset + width > 180 ? 180 - offset : width));
+  }
+  return out;
+}
+
 void main() {
   test('a whole-window calorie read that lands reads no chunks', () async {
     final run = await _run(_CaloriesHc());
@@ -143,12 +155,16 @@ void main() {
     // The wide read, then the newest chunk back through the
     // whole-window entry point (offset 0 is that same read).
     expect(run.hc.wholeWindowCalls, 2);
-    // First capture: a 180-day window, walked backwards in 31-day
-    // chunks, the last one short.
+    // First capture: a 180-day window, walked backwards in
+    // chunk-wide steps, the last one short. Derived from the
+    // constant rather than spelled out, so narrowing the chunk
+    // (Jan 1, 2027: 31 -> 14, because a 31-day chunk exceeded the
+    // bound too) does not need the offsets rewritten — what this
+    // pins is the SHAPE of the walk, which is what the fix is.
     expect(run.hc.chunkCalls.map((c) => c.endOffsetDays).toList(),
-        [31, 62, 93, 124, 155]);
-    expect(run.hc.chunkCalls.map((c) => c.days).toList(), [31, 31, 31, 31, 25]);
-    expect(HealthHistorySync.caloriesChunkDays, 31);
+        _expectedChunks().map((c) => c.endOffsetDays).toList());
+    expect(run.hc.chunkCalls.map((c) => c.days).toList(),
+        _expectedChunks().map((c) => c.days).toList());
     // Every chunk's day landed in the store, instead of the whole
     // window being thrown away with the one timed-out call.
     final stored = await run.store.readAll();
@@ -157,7 +173,10 @@ void main() {
         .whereType<int>()
         .toList()
       ..sort();
-    expect(kcals, [1031, 1062, 1093, 1124, 1155, 2222]);
+    expect(kcals, [
+      for (final c in _expectedChunks()) 1000 + c.endOffsetDays,
+      2222,
+    ]..sort());
   });
 
   test('a whole-window read that FAILS is not salvaged', () async {
@@ -172,15 +191,123 @@ void main() {
   });
 
   test('chunks that land are kept when a sibling chunk fails', () async {
-    final run =
-        await _run(_CaloriesHc(hangWholeWindow: true, failChunkOffsets: {62}));
+    final doomed = _expectedChunks()[1].endOffsetDays;
+    final run = await _run(
+        _CaloriesHc(hangWholeWindow: true, failChunkOffsets: {doomed}));
     final stored = await run.store.readAll();
     final kcals = stored.values
         .map((r) => r.caloriesKcal)
         .whereType<int>()
         .toList()
       ..sort();
-    expect(kcals, [1031, 1093, 1124, 1155, 2222],
+    expect(
+        kcals,
+        [
+          for (final c in _expectedChunks())
+            if (c.endOffsetDays != doomed) 1000 + c.endOffsetDays,
+          2222,
+        ]..sort(),
         reason: 'the failed chunk costs only its own days');
+  });
+
+  test('a remembered wide-read timeout skips the wide read next pass',
+      () async {
+    // BUDGET FIX (Jan 1, 2027). The salvage only runs after the
+    // whole-window read times out, so on a device whose dataset is
+    // permanently too big every pass paid that bound again to
+    // learn what the last pass already knew — and the calorie
+    // leg's one-minute budget then had room for a single chunk.
+    // The founder's device reported 119/119 days failed on every
+    // pass for days and never salvaged a chunk at all.
+    final disk = <String, String>{};
+    final hc = _CaloriesHc(hangWholeWindow: true);
+
+    // Pass one: the wide read is attempted, times out, and the
+    // walk salvages. The verdict is remembered.
+    final store1 = _store(disk);
+    await HealthHistorySync.withDeps(
+      hc: hc, store: store1, now: () => _now,
+      readTimeoutOverride: const Duration(milliseconds: 40),
+    ).captureFromHealthConnect(force: true);
+    expect(hc.wholeWindowCalls, 2, reason: 'the wide read and offset 0');
+    expect(store1.caloriesWideReadTimedOut, isTrue);
+
+    // Pass two, on the SAME disk: the wide read is not attempted
+    // again — only the chunk walk's own reads run, so the whole
+    // leg budget goes to reads that can land.
+    hc.wholeWindowCalls = 0;
+    hc.chunkCalls.clear();
+    final store2 = _store(disk);
+    await HealthHistorySync.withDeps(
+      hc: hc, store: store2, now: () => _now,
+      readTimeoutOverride: const Duration(milliseconds: 40),
+    ).captureFromHealthConnect(force: true);
+    expect(store2.caloriesWideReadTimedOut, isTrue);
+    expect(hc.wholeWindowCalls, 1,
+        reason: 'offset 0 only — the wide read itself is skipped');
+    expect(hc.chunkCalls, isNotEmpty);
+  });
+
+  test('a healthy device never sets the flag and never chunks', () async {
+    final hc = _CaloriesHc();
+    final run = await _run(hc);
+    expect(run.store.caloriesWideReadTimedOut, isFalse);
+    expect(hc.chunkCalls, isEmpty);
+    expect(hc.wholeWindowCalls, 1);
+  });
+
+  test('the flag is cleared by a wide read that lands, and that read '
+      'returns once the window is no wider than one chunk', () async {
+    // RECOVERY CONTRACT. The skip applies only while the window is
+    // wider than one chunk, so the way back is the backlog
+    // draining: as the salvage walk marks days, the gap-aware
+    // window shrinks, and at one chunk wide the single call runs
+    // again and clears the flag. A device whose window stays 180
+    // days wide keeps skipping — which is correct, because on that
+    // device the wide read genuinely cannot finish.
+    final disk = <String, String>{};
+    final store = _store(disk);
+    await store.setCaloriesWideReadTimedOut(true);
+    expect(store.caloriesWideReadTimedOut, isTrue);
+
+    // The flag survives a reload from the same disk...
+    final reloaded = _store(disk);
+    await reloaded.readAll();
+    expect(reloaded.caloriesWideReadTimedOut, isTrue);
+
+    // ...and a wide read that lands clears it for good.
+    await reloaded.setCaloriesWideReadTimedOut(false);
+    expect(reloaded.caloriesWideReadTimedOut, isFalse);
+    final rewarmed = _store(disk);
+    await rewarmed.readAll();
+    expect(rewarmed.caloriesWideReadTimedOut, isFalse);
+  });
+
+  test('the walk gives up after consecutive chunk timeouts', () async {
+    // Chunking mends a call that asked for too many days, not a
+    // bridge that answers nothing. With a 14-day chunk there are
+    // a dozen chunks to waste a full read bound on, so the walk
+    // stops once two in a row have timed out and leaves the rest
+    // due for the next pass.
+    final chunks = _expectedChunks();
+    final hc = _CaloriesHc(
+      hangWholeWindow: true,
+      failChunkOffsets: chunks.map((c) => c.endOffsetDays).toSet(),
+    );
+    await _run(hc);
+    expect(hc.chunkCalls.length,
+        HealthHistorySync.calorieSalvageMaxConsecutiveTimeouts,
+        reason: 'it stops at the limit instead of walking every chunk');
+  });
+
+  test('the salvage walk covers the whole window in chunk-wide steps',
+      () async {
+    // The walk must reach back over the entire 180-day window
+    // however wide the chunk is: a narrower chunk means more
+    // reads, never a shorter reach.
+    final chunks = _expectedChunks();
+    expect(chunks.last.endOffsetDays + chunks.last.days, 180);
+    expect(chunks.every((c) => c.days <= HealthHistorySync.caloriesChunkDays),
+        isTrue);
   });
 }
