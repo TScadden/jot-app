@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../data/tabs_environment.dart';
 import '../../theme/notel_colors.dart';
 import '../../widgets/image_decode_bounds.dart';
 import '../onboarding/bandit_onboarding_style.dart';
@@ -28,6 +29,7 @@ class UniversalHealthPicker extends StatelessWidget {
     this.verifySource,
     this.skipLabel,
     this.onManageAccess,
+    this.stagingHealthDisabled = false,
   });
 
   final bool isIOS;
@@ -41,6 +43,10 @@ class UniversalHealthPicker extends StatelessWidget {
   final HealthPickerVerifier? verifySource;
   final String? skipLabel;
   final VoidCallback? onManageAccess;
+
+  /// Allows the disabled-state UI to be exercised without a staging binary.
+  /// The build-time staging restriction cannot be overridden by this value.
+  final bool stagingHealthDisabled;
 
   @override
   Widget build(BuildContext context) {
@@ -78,6 +84,7 @@ class UniversalHealthPicker extends StatelessWidget {
                     canRequest: canRequest,
                     isConnected: isConnected,
                     unavailable: unavailable,
+                    stagingHealthDisabled: stagingHealthDisabled,
                     onContinue: onContinue,
                     verifySource: verifySource,
                   ),
@@ -312,9 +319,12 @@ Future<void> _openGuide(
   required bool unavailable,
   required Future<void> Function() onContinue,
   HealthPickerVerifier? verifySource,
+  bool stagingHealthDisabled = false,
 }) async {
   final hub = isIOS ? 'Apple Health' : 'Health Connect';
+  final disabledInStaging = TabsEnvironment.isStaging || stagingHealthDisabled;
   final supported =
+      !disabledInStaging &&
       !unavailable &&
       !(isIOS &&
           (source == HealthPickerSource.galaxy ||
@@ -354,6 +364,7 @@ Future<void> _openGuide(
       description: description,
       supported: supported,
       unavailable: unavailable,
+      disabledInStaging: disabledInStaging,
       canRequest: canRequest,
       isConnected: isConnected,
       verifySource: verifySource,
@@ -371,6 +382,7 @@ class _GuideSheet extends StatefulWidget {
     required this.description,
     required this.supported,
     required this.unavailable,
+    required this.disabledInStaging,
     required this.canRequest,
     required this.isConnected,
     required this.verifySource,
@@ -381,6 +393,7 @@ class _GuideSheet extends StatefulWidget {
   final String description;
   final bool supported;
   final bool unavailable;
+  final bool disabledInStaging;
   final bool canRequest;
   final bool isConnected;
   final HealthPickerVerifier? verifySource;
@@ -412,7 +425,9 @@ class _GuideSheetState extends State<_GuideSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final status = widget.unavailable
+    final status = widget.disabledInStaging
+        ? 'Health data access is disabled in Tabs Staging. Use your separate test account and synthetic data.'
+        : widget.unavailable
         ? '${widget.hub} is unavailable on this phone.'
         : !widget.supported
         ? 'Not supported on this phone.'
