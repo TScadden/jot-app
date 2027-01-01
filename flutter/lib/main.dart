@@ -1320,7 +1320,24 @@ class _AppFlowState extends State<AppFlow>
       // failure-silent (PushTokenService retries at the next
       // start); the restore's presence-only rule is unchanged —
       // this is a registration POST, not a validation.
-      unawaited(PushTokenService.instance.registerCurrentToken());
+      // Staging has restricted signup credentials. Read the recorded
+      // proof state before running any signed-in startup work; a missing
+      // flag is not authority to use a staging account's product data.
+      final stageVerified = TabsEnvironment.isStaging
+          ? await _sessionStore.readEmailVerified()
+          : null;
+      if (TabsEnvironment.isStaging && stageVerified == null) {
+        if (mounted && _stage == _FlowStage.welcome) {
+          setState(() {
+            _sessionEmailVerified = false;
+            _stage = _FlowStage.login;
+          });
+        }
+        return;
+      }
+      if (!TabsEnvironment.isStaging || stageVerified == true) {
+        unawaited(PushTokenService.instance.registerCurrentToken());
+      }
       // The email read is isolated (see _readEmailOrNull). A token
       // read failure instead leaves the session intact and retryable.
       //
@@ -1419,7 +1436,9 @@ class _AppFlowState extends State<AppFlow>
       // explicitly-unverified stored session restores INTO the
       // verify stage. Absent/null (every legacy session) and a
       // throwing read both pass through as verified.
-      final storedVerified = await _readEmailVerifiedOrNull();
+      final storedVerified = TabsEnvironment.isStaging
+          ? stageVerified
+          : await _readEmailVerifiedOrNull();
       final hasState = hadStateBeforeClaim;
       final resumeStep = hasState
           ? (await _readOnboardingGate(knownState: claim.hasState)).resumeStep
@@ -1437,6 +1456,7 @@ class _AppFlowState extends State<AppFlow>
         // _onVerificationSuccess).
         setState(() {
           _loggedInEmail = email;
+          _sessionEmailVerified = false;
           _verifyOrigin = _VerifyOrigin.restore;
           _stage = _FlowStage.verifyEmail;
         });
@@ -1850,7 +1870,9 @@ class _AppFlowState extends State<AppFlow>
     // covers the sign-in paths; this covers every login uniformly,
     // and the pull is TTL-cached so it costs no extra fetch in the
     // common case).
-    unawaited(_seedIdentityFromProfilePull());
+    if (!TabsEnvironment.isStaging || emailVerified) {
+      unawaited(_seedIdentityFromProfilePull());
+    }
     // Round 32 — native parity: email login and Google sign-in (both
     // modes) mark onboarding complete (LoginViewModel.login /
     // loginWithGoogleAccount call setOnboardingComplete(true)), and
@@ -2626,9 +2648,31 @@ class _AppFlowState extends State<AppFlow>
   // login payload carries the flag again), then route by origin
   // to the destination that door would have reached.
   Future<void> _onVerificationSuccess() async {
-    try {
-      await _sessionStore.saveEmailVerified(true);
-    } catch (_) {}
+    if (TabsEnvironment.isStaging) {
+      // The staging backend wrapper commits the proof against the exact
+      // submitting generation/token before reporting success. Never turn
+      // a transport or disk failure into an authenticated app route.
+      final expectedEmail = _loggedInEmail?.trim().toLowerCase();
+      try {
+        if (expectedEmail == null || expectedEmail.isEmpty) return;
+        final verifiedForOwner = await _sessionStore.withCredentials(
+          (generation) async => generation != null &&
+              await _sessionStore.readEmailVerified() == true &&
+              (await _sessionStore.readEmail())?.trim().toLowerCase() ==
+                  expectedEmail,
+        );
+        if (!verifiedForOwner || !mounted ||
+            _stage != _FlowStage.verifyEmail) {
+          return;
+        }
+      } catch (_) {
+        return;
+      }
+    } else {
+      try {
+        await _sessionStore.saveEmailVerified(true);
+      } catch (_) {}
+    }
     // Keep the in-memory session flag in step with the persisted
     // one: Membership's billing gate reads _sessionEmailVerified
     // (forwarded to OnboardingFlow below), so persisting alone
@@ -3385,6 +3429,11 @@ class _AppFlowState extends State<AppFlow>
     // Forward resumes to the billing sync (native ON_RESUME →
     // checkSubscriptionStatus).
     if (state == AppLifecycleState.resumed) {
+      // Email switching / background resume is not a product-data
+      // trigger during the staging authentication/verification flow.
+      // Transport guards also protect any app-level observers that run
+      // independently of this lifecycle callback.
+      if (TabsEnvironment.isStaging && _stage != _FlowStage.home) return;
       _billingSync?.onResumed();
       // Migraine timer: a resume refreshes the ongoing
       // notification's elapsed text and retries pending Trends
