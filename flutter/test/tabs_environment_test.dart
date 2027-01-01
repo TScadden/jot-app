@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -150,4 +152,126 @@ void main() {
       }
     });
   }
+
+  const owner = '11111111-1111-4111-8111-111111111111';
+  const family = '22222222-2222-4222-8222-222222222222';
+  const address = 'fixture@example.test';
+  final challenge = List.filled(64, 'a').join();
+  final proof = List.filled(64, 'b').join();
+  final refresh = List.filled(80, 'c').join();
+  String fixtureToken(String issuer) => 'fixture.${base64Url.encode(utf8.encode(
+      jsonEncode({'iss':issuer,'userId':owner,'email':address,
+        'stageSessionFamily':family,'securityVersion':1})))}.fixture';
+  Map<String,Object> session(String issuer) => {
+    'token':fixtureToken(issuer),'refreshToken':refresh,'userId':owner,
+    'email':address,'emailVerified':true,
+  };
+
+  test('standing enrollment requests are stage origin only with proof before password', () async {
+    final calls = <String>[];
+    var wrongIssuer = false;
+    final api = AuthApiClient(client: MockClient((request) async {
+      expect(request.url.origin, fixtureUrl);
+      expect(request.followRedirects, isFalse);
+      final body = jsonDecode(request.body) as Map<String,dynamic>;
+      final step = request.url.path.split('/').last;
+      calls.add(step);
+      switch (step) {
+        case 'start':
+          expect(body, {'email':address});
+          return http.Response(jsonEncode({'challenge':challenge}),200);
+        case 'verify':
+          expect(body, {'challenge':challenge,'code':'012345'});
+          return http.Response(jsonEncode({'proof':proof}),200);
+        case 'complete':
+          expect(body, {'proof':proof, 'password':'stage-test-password','ageConfirmed':true});
+          return http.Response(jsonEncode(session(wrongIssuer ?
+              TabsEnvironment.productionBaseUrl : fixtureUrl)),201);
+        default:
+          fail('Unexpected route');
+      }
+    }));
+    if (!TabsEnvironment.isStaging) {
+      expect(await api.startStagingEnrollment(email:address), isNull);
+      expect(await api.verifyStagingEnrollment(challenge:challenge,code:'012345'),isNull);
+      expect(await api.completeStagingEnrollment(proof:proof,email:address,
+          password:'stage-test-password',ageConfirmed:true),isA<LoginFailure>());
+      expect(calls,isEmpty);
+      return;
+    }
+    expect(await api.startStagingEnrollment(email:address), challenge);
+    expect(await api.verifyStagingEnrollment(challenge:challenge,code:'012345'),proof);
+    expect(await api.completeStagingEnrollment(proof:proof,email:address,
+        password:'stage-test-password',ageConfirmed:true),isA<LoginSuccess>());
+    expect(calls,['start','verify','complete']);
+    wrongIssuer=true;
+    expect(await api.completeStagingEnrollment(proof:proof,email:address,
+        password:'stage-test-password',ageConfirmed:true),isA<LoginFailure>());
+  });
+
+  testWidgets('approved-email signup is red-only; password first appears after verified mailbox',
+      (tester) async {
+    final store = FakeSessionStore();
+    final calls = <String>[];
+    AuthSuccess? success;
+    final api = AuthApiClient(client:MockClient((request) async {
+      expect(request.url.origin, fixtureUrl);
+      final step=request.url.path.split('/').last;
+      calls.add(step);
+      final body=jsonDecode(request.body) as Map<String,dynamic>;
+      switch(step) {
+        case 'start':
+          expect(body,{'email':address});
+          return http.Response(jsonEncode({'challenge':challenge}),200);
+        case 'verify':
+          expect(body,{'challenge':challenge,'code':'012345'});
+          return http.Response(jsonEncode({'proof':proof}),200);
+        case 'complete':
+          expect(body,{'proof':proof,'password':'stage-test-password','ageConfirmed':true});
+          return http.Response(jsonEncode(session(fixtureUrl)),201);
+        default: fail('Unexpected route');
+      }
+    }));
+    await tester.pumpWidget(MaterialApp(home:LoginScreen(
+        initialRegisterMode:true,authApi:api,sessionStore:store,
+        onRegisterSuccess:(value){success=value;})));
+    final option=find.byKey(const ValueKey('stage_approved_email_signup'));
+    if(!TabsEnvironment.isStaging) {
+      expect(option,findsNothing);
+      expect(calls,isEmpty);
+      return;
+    }
+    await tester.ensureVisible(find.byType(Checkbox));
+    await tester.tap(find.byType(Checkbox));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(option);
+    await tester.tap(option);
+    await tester.pumpAndSettle();
+    final email=find.byKey(const ValueKey('stage_enroll_email'));
+    final code=find.byKey(const ValueKey('stage_enroll_code'));
+    final password=find.byKey(const ValueKey('stage_enroll_password'));
+    final next=find.byKey(const ValueKey('stage_enroll_next'));
+    expect(email,findsOneWidget);
+    expect(password,findsNothing);
+    await tester.enterText(email,address);
+    await tester.tap(next);
+    await tester.pumpAndSettle();
+    expect(code,findsOneWidget);
+    expect(password,findsNothing);
+    expect(store.token,isNull);
+    await tester.enterText(code,'012345');
+    await tester.tap(next);
+    await tester.pumpAndSettle();
+    expect(password,findsOneWidget);
+    expect(store.token,isNull);
+    await tester.enterText(password,'stage-test-password');
+    await tester.tap(next);
+    await tester.pumpAndSettle();
+    expect(calls,['start','verify','complete']);
+    expect(store.email,address);
+    expect(store.emailVerified,true);
+    expect(store.userId,owner);
+    expect(success?.emailVerified,true);
+    expect(tester.takeException(),isNull);
+  });
 }
