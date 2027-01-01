@@ -6,6 +6,10 @@ import 'package:tabs_lab/src/data/auth_api.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/tabs_environment.dart';
 import 'package:tabs_lab/src/features/auth/bandit_welcome_screen.dart';
+import 'package:tabs_lab/src/features/auth/login_screen.dart';
+
+import 'google_sign_in_r24_test.dart'
+    show FakeAuthApiClient, FakeGoogleSignInService;
 
 import 'test_helpers.dart';
 
@@ -84,19 +88,66 @@ void main() {
     expect(calls, 1);
   });
 
-  testWidgets('staging welcome warns about synthetic-only data, with email sign-in',
+  testWidgets('welcome Google remains visible but inert in staging',
       (tester) async {
+    var googleCalls = 0;
+    var emailCalls = 0;
     await tester.pumpWidget(MaterialApp(home: BanditWelcomeScreen(
-      onGoogle: () {}, onEmail: () {},
+      onGoogle: () { googleCalls++; },
+      onEmail: () { emailCalls++; },
     )));
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('welcome_email')), findsOneWidget);
+    final google = find.byKey(const ValueKey('welcome_google'));
+    final email = find.byKey(const ValueKey('welcome_email'));
+    expect(google, findsOneWidget);
+    expect(email, findsOneWidget);
+    expect(find.text('Continue with Google'), findsOneWidget);
+    expect(tester.widget<FilledButton>(google).onPressed == null,
+        TabsEnvironment.isStaging);
     if (TabsEnvironment.isStaging) {
       expect(find.textContaining('separate test account'), findsOneWidget);
-      expect(find.byKey(const ValueKey('welcome_google')), findsNothing);
+      expect(tester.widget<FilledButton>(google).style!.backgroundColor!
+          .resolve({WidgetState.disabled}), const Color(0x55FFFFFF));
     } else {
-      expect(find.byKey(const ValueKey('welcome_google')), findsOneWidget);
       expect(find.textContaining('separate test account'), findsNothing);
     }
+    await tester.ensureVisible(google);
+    await tester.tap(google);
+    await tester.pumpAndSettle();
+    expect(googleCalls, TabsEnvironment.isStaging ? 0 : 1);
+    await tester.ensureVisible(email);
+    await tester.tap(email);
+    await tester.pumpAndSettle();
+    expect(emailCalls, 1);
+    expect(tester.takeException(), isNull);
   });
+
+  for (final register in [false, true]) {
+    testWidgets('Google form button preserves stage isolation (register=$register)',
+        (tester) async {
+      final service = FakeGoogleSignInService();
+      final api = FakeAuthApiClient();
+      await tester.pumpWidget(MaterialApp(home: LoginScreen(
+        initialRegisterMode: register,
+        googleSignInService: service,
+        authApi: api,
+        sessionStore: FakeSessionStore(),
+      )));
+      final button = find.byKey(const ValueKey('auth_google'));
+      await tester.ensureVisible(button);
+      await tester.pumpAndSettle();
+      expect(button, findsOneWidget);
+      expect(find.text(register ? 'Continue with Google' : 'Log in with Google'),
+          findsOneWidget);
+      expect(tester.widget<ElevatedButton>(button).onPressed == null,
+          TabsEnvironment.isStaging);
+      if (TabsEnvironment.isStaging) {
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+        expect(service.calls, 0);
+        expect(api.googleCalls, 0);
+        expect(tester.takeException(), isNull);
+      }
+    });
+  }
 }
