@@ -603,24 +603,31 @@ void main() {
       }
       return _reply(_metadata(generation, granted));
     };
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpWidget(MaterialApp(
       home: StagingHealthPermissionTestDialog(review: review, platform: platform),
     ));
+    // The synthetic HTTP response streams use real async delivery. Do not
+    // advance fake widget time through the 12s transport timeout while
+    // a busy progress indicator is animating.
+    Future<void> tapAsync(String label) async {
+      await tester.runAsync(() async {
+        await tester.tap(find.text(label));
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      });
+      await tester.pumpAndSettle();
+    }
     expect(transport.requests, isEmpty);
-    await tester.tap(find.text('Start permission test'));
-    await tester.pumpAndSettle();
+    await tapAsync('Start permission test');
     expect(find.text(StagingHealthServerReviewCopy.text), findsOneWidget);
     expect(platform.requests, 0);
-    await tester.tap(find.text('Review and continue'));
-    await tester.pumpAndSettle();
+    await tapAsync('Review and continue');
     expect(find.text(StagingHealthPromptCopy.text), findsOneWidget);
     expect(platform.requests, 0);
-    await tester.tap(find.text('Open Steps permission dialog'));
-    await tester.pumpAndSettle();
+    await tapAsync('Open Steps permission dialog');
     expect(find.textContaining('Steps permission granted. No health records were read or synced.'), findsOneWidget);
     expect(platform.requests, 1);
-    await tester.tap(find.text('Revoke review'));
-    await tester.pumpAndSettle();
+    await tapAsync('Revoke review');
     expect(find.textContaining('Staging review revoked'), findsOneWidget);
     expect(transport.requests.last.url.path, '/api/staging-health/revoke');
   });
