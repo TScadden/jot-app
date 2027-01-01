@@ -1,37 +1,12 @@
-# Flutter PR check — automated analyze + test gate for pull requests.
-#
-# Why this exists (Dec 14, 2026): until now, no workflow ran
-# `flutter analyze` or `flutter test` on pull requests. The dispatch-only
-# tmp-flutter-apk workflow verified changes only when someone remembered
-# to run it by hand, and PRs to main were gated solely by the legacy
-# native pipeline's build. This workflow makes the Flutter check
-# automatic for every PR that touches flutter/** or .github/**.
-#
-# Secret-free by design: this workflow references NO repository secrets,
-# so it also runs on Dependabot PRs (which get no secret access) and can
-# validate dependency bumps in /flutter.
-#
-# Shape (supervisor-reviewed, Dec 14, 2026): the heavy work is filtered
-# to flutter/** and .github/** changes, but the filter lives INSIDE the
-# workflow, not in the trigger. A workflow-level `paths:` filter would
-# report no check at all on unrelated PRs, and once this check is the
-# required status check on main, those PRs would deadlock at
-# "Expected — Waiting for status to be reported". So: the `changes`
-# job detects relevant paths, the `test` job runs only when they
-# match, and the `Flutter PR check` job always runs and reports —
-# green when the test job passed or was legitimately skipped.
-#
-# The test step uses the same fail-closed baseline gate as the ship
-# workflow (flutter-prod-aab.yml): the full suite runs with the machine
-# reporter and .github/scripts/baseline_gate.py passes the run only when
-# every failure is inside its Vera-reviewed tolerated list (currently
-# the four SleepScreen / sleep-debt environment failures). Never edit
-# that list here; changes are Vera-reviewed PRs to the gate script.
-
+# Secret-free PR and exact-main verification. All four complete-file Flutter
+# shards must pass the existing baseline gate and cover every discovered
+# suite exactly once. Keep the required "Flutter PR check" name stable.
 name: Flutter PR check
 
 on:
   pull_request:
+    branches: [main]
+  push:
     branches: [main]
   workflow_dispatch:
 
@@ -39,8 +14,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: flutter-pr-check-${{ github.ref }}
-  cancel-in-progress: true
+  group: flutter-pr-check-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   FLUTTER_VERSION: "3.47.7"
@@ -52,99 +27,175 @@ jobs:
     outputs:
       flutter: ${{ steps.filter.outputs.flutter }}
     steps:
-      - name: Check out code
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-
-      - name: Detect flutter or .github changes
+      - name: Detect relevant changes
         id: filter
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
             echo "flutter=true" >> "$GITHUB_OUTPUT"
-            echo "Manual dispatch: running the full check."
             exit 0
           fi
-          if git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -qE '^(flutter/|\.github/)'; then
+          changed="$(git diff --name-only origin/main...HEAD)"
+          if grep -qE '^(flutter/|\.github/)' <<< "$changed"; then
             echo "flutter=true" >> "$GITHUB_OUTPUT"
-            echo "Relevant changes detected: running the full check."
           else
             echo "flutter=false" >> "$GITHUB_OUTPUT"
-            echo "No flutter/** or .github/** changes: the test job will be skipped and this check reports green."
           fi
 
-  test:
-    name: Flutter analyze + test
+  analyze:
+    name: Flutter analyze + focused tests
     needs: changes
     if: needs.changes.outputs.flutter == 'true'
     runs-on: ubuntu-latest
     steps:
-      - name: Check out code
-        uses: actions/checkout@v7
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v6
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
-
-      - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
-
-      - name: Install dependencies
+      - name: Install locked dependencies
         working-directory: flutter
-        run: flutter pub get
-
+        run: flutter pub get --enforce-lockfile
       - name: Analyze
         working-directory: flutter
         run: flutter analyze
-
       - name: Verify staging-only auth and origin controls
         working-directory: flutter
-        run: >
+        run: >-
           flutter test test/tabs_environment_test.dart
           --dart-define=TABS_ENVIRONMENT=staging
           --dart-define=TABS_STAGING_APPROVED_HOST=tabs-staging.example.test
           --dart-define=TABS_STAGING_API_URL=https://tabs-staging.example.test
-
-      - name: Test (baseline-gated)
+      - name: Focused changed tests (early feedback)
+        if: github.event_name == 'pull_request'
         working-directory: flutter
         run: |
-          # Same shape as the Test step in flutter-prod-aab.yml: full
-          # suite with the machine reporter, then the fail-closed
-          # baseline gate compares every failing identity against the
-          # tolerated list in .github/scripts/baseline_gate.py.
-          set -u
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+          changed = subprocess.check_output(
+              ["git", "diff", "--name-only", "origin/main...HEAD"],
+              text=True).splitlines()
+          changed_tests = {p.removeprefix("flutter/") for p in changed
+                           if p.startswith("flutter/test/") and p.endswith("_test.dart")
+                           and Path(p.removeprefix("flutter/")).is_file()}
+          stems = {Path(p).stem for p in changed if p.startswith("flutter/lib/") and p.endswith(".dart")}
+          matches = {p.as_posix() for p in Path("test").rglob("*_test.dart")
+                     if p.stem.removesuffix("_test") in stems}
+          # Focused checks are additive only; every suite still runs in the shards.
+          selected = sorted(changed_tests | matches)[:8]
+          if selected:
+              subprocess.run(["flutter", "test", *selected], check=True)
+          else:
+              print("No direct test-name match; full shards handle coverage.")
+          PY
+      - name: Test coverage verifier
+        run: python3 -m unittest discover -s .github/scripts -p test_shard_coverage.py
+
+  test:
+    name: Flutter test shard ${{ matrix.shard }}
+    needs: changes
+    if: needs.changes.outputs.flutter == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - name: Install locked dependencies
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+      - name: Test (baseline-gated complete-file shard)
+        working-directory: flutter
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
           rm -f test-machine.json test-stderr.log test-exit.txt
+          # Do NOT use Flutter's native case-level sharding: it splits
+          # stateful widget suites across runners. Select whole test files.
+          python3 ../.github/scripts/shard_coverage.py --root . plan --shard "$SHARD" > shard-files.txt
+          mapfile -t files < shard-files.txt
+          [ "${#files[@]}" -gt 0 ]
           set +e
-          flutter test --machine > test-machine.json 2> test-stderr.log
+          flutter test --machine "${files[@]}" > test-machine.json 2> test-stderr.log
           echo $? > test-exit.txt
           set -e
-          echo "----- flutter test stderr (tail) -----"
           tail -n 30 test-stderr.log || true
           TEST_EXIT_CODE="$(cat test-exit.txt)" python3 ../.github/scripts/baseline_gate.py test-machine.json
+      - name: Record covered suites
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          python3 .github/scripts/shard_coverage.py report --shard "$SHARD" --stream flutter/test-machine.json --output "shard-$SHARD.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flutter-coverage-${{ matrix.shard }}
+          path: shard-${{ matrix.shard }}.json
+          if-no-files-found: error
+          retention-days: 3
+
+  coverage:
+    name: Verify all Flutter shard coverage
+    needs: [changes, analyze, test]
+    if: needs.changes.outputs.flutter == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: flutter-coverage-*
+          path: coverage-reports
+          merge-multiple: true
+      - name: Require all suites exactly once on this SHA
+        run: python3 .github/scripts/shard_coverage.py verify --reports coverage-reports
 
   flutter-check:
     name: Flutter PR check
-    needs: [changes, test]
+    needs: [changes, analyze, test, coverage]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Report gate result
+        env:
+          CHANGE_RESULT: ${{ needs.changes.result }}
+          RELEVANT: ${{ needs.changes.outputs.flutter }}
+          ANALYZE_RESULT: ${{ needs.analyze.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+          COVERAGE_RESULT: ${{ needs.coverage.result }}
         run: |
-          echo "changes job: ${{ needs.changes.result }} (flutter=${{ needs.changes.outputs.flutter }})"
-          echo "test job: ${{ needs.test.result }}"
-          if [ "${{ needs.changes.result }}" != "success" ]; then
-            echo "::error::The changes-detection job did not succeed; failing closed."
-            exit 1
-          fi
-          if [ "${{ needs.test.result }}" = "success" ] || [ "${{ needs.test.result }}" = "skipped" ]; then
-            echo "Flutter PR check passes."
+          set -euo pipefail
+          [ "$CHANGE_RESULT" = success ]
+          if [ "$RELEVANT" = true ]; then
+            [ "$ANALYZE_RESULT" = success ]
+            [ "$TEST_RESULT" = success ]
+            [ "$COVERAGE_RESULT" = success ]
+          elif [ "$RELEVANT" = false ] && [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            [ "$ANALYZE_RESULT" = skipped ]
+            [ "$TEST_RESULT" = skipped ]
+            [ "$COVERAGE_RESULT" = skipped ]
           else
-            echo "::error::Flutter analyze + test job result: ${{ needs.test.result }}"
+            echo "::error::Unrecognized change detection result."
             exit 1
           fi
+          echo "Flutter PR check passes."
