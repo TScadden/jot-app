@@ -236,7 +236,8 @@ fun environmentProblems(staging: Boolean): List<String> {
     for (encoded in raw.split(",").filter { it.isNotBlank() }) {
         val decoded = runCatching {
             String(Base64.getDecoder().decode(encoded), Charsets.UTF_8)
-        }.getOrElse {
+        }.getOrNull()
+        if (decoded == null) {
             problems += "Invalid encoded Flutter build define."
             continue
         }
