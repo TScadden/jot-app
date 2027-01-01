@@ -1,3 +1,4 @@
+import 'package:tabs_lab/src/data/tabs_environment.dart';
 import 'dart:async';
 import 'dart:io' show Platform;
 
@@ -193,7 +194,7 @@ class Analytics {
   /// Production enablement gate (Juno condition: code ships with
   /// analytics DISABLED by default; only a build that explicitly
   /// sets the define — the Tabs Lab canary — enables it).
-  static const bool buildEnabled =
+  static const bool buildEnabled = !TabsEnvironment.isStaging &&
       bool.fromEnvironment('POSTHOG_ENABLED', defaultValue: false);
 
   /// The project key, from the build-time dart-define ONLY.
