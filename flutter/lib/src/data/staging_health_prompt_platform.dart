@@ -13,6 +13,59 @@ abstract final class StagingHealthPromptCopy {
 
 enum StagingHealthPromptResult { granted, denied, unavailable, cancelled }
 
+abstract final class StagingHealthPreviewCopy {
+  static const version = 'staging-health-local-steps-preview-v1';
+  static const text =
+      'Show a one-time total of steps shared with Android Health Connect over the last 24 hours. If you selected Oura, only steps shared by the Oura app are included. This total is read on this phone and displayed only in this staging screen. It is not saved, synced, sent to the Tabs server, or shared with AI. You can close the preview, revoke the review, or remove Android permission at any time.';
+  static final sha256Hex = sha256.convert(utf8.encode(text)).toString();
+}
+
+enum StagingHealthPreviewSource { phone, oura }
+enum StagingHealthPreviewStatus { data, noData, denied, unavailable, cancelled }
+
+/// One ephemeral UI-only total, never written to an app model/cache.
+final class StagingHealthStepsPreview {
+  const StagingHealthStepsPreview(this.status, {this.steps});
+  final StagingHealthPreviewStatus status;
+  final int? steps;
+
+  static StagingHealthStepsPreview fromNative(Object? value) {
+    if (value is! Map) {
+      return const StagingHealthStepsPreview(StagingHealthPreviewStatus.unavailable);
+    }
+    if (value['status'] == 'data' &&
+        value.keys.toSet().length == 2 &&
+        value.containsKey('steps') &&
+        value['steps'] is int &&
+        (value['steps'] as int) >= 0) {
+      return StagingHealthStepsPreview(
+        StagingHealthPreviewStatus.data,
+        steps: value['steps'] as int,
+      );
+    }
+    if (value.length != 1) {
+      return const StagingHealthStepsPreview(StagingHealthPreviewStatus.unavailable);
+    }
+    return StagingHealthStepsPreview(switch (value['status']) {
+      'no_data' => StagingHealthPreviewStatus.noData,
+      'denied' => StagingHealthPreviewStatus.denied,
+      'cancelled' => StagingHealthPreviewStatus.cancelled,
+      _ => StagingHealthPreviewStatus.unavailable,
+    });
+  }
+}
+
+abstract interface class StagingHealthPreviewPlatform {
+  Future<bool> previewAvailable();
+  Future<StagingHealthStepsPreview> preview({
+    required StagingHealthPreviewSource source,
+    required String leaseId,
+    required String token,
+    required int generation,
+    required int expiresAtMs,
+  });
+}
+
 /// No health reads. The visible Android Activity independently consumes the
 /// one-use server lease over its manifest-pinned origin before an OS prompt.
 abstract interface class StagingHealthPromptPlatform {
@@ -27,7 +80,7 @@ abstract interface class StagingHealthPromptPlatform {
 }
 
 final class AndroidStagingHealthPromptPlatform
-    implements StagingHealthPromptPlatform {
+    implements StagingHealthPromptPlatform, StagingHealthPreviewPlatform {
   const AndroidStagingHealthPromptPlatform();
   static const _channel = MethodChannel(
     'com.notel.notel.staging/health_permission_prompt',
@@ -67,6 +120,38 @@ final class AndroidStagingHealthPromptPlatform
       };
     } catch (_) {
       return StagingHealthPromptResult.unavailable;
+    }
+  }
+
+  @override
+  Future<bool> previewAvailable() async {
+    try {
+      return await _channel.invokeMethod<bool>('previewAvailable') == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<StagingHealthStepsPreview> preview({
+    required StagingHealthPreviewSource source,
+    required String leaseId,
+    required String token,
+    required int generation,
+    required int expiresAtMs,
+  }) async {
+    try {
+      return StagingHealthStepsPreview.fromNative(
+        await _channel.invokeMethod<Object?>('previewSteps', {
+          'source': source.name,
+          'lease_id': leaseId,
+          'token': token,
+          'generation': generation,
+          'expires_at_ms': expiresAtMs,
+        }),
+      );
+    } catch (_) {
+      return const StagingHealthStepsPreview(StagingHealthPreviewStatus.unavailable);
     }
   }
 
