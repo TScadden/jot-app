@@ -16,5 +16,5 @@ jobs:
           cache: true
       - run: flutter pub get --enforce-lockfile
         working-directory: flutter
-      - run: flutter test test/bandit_heads_up_test.dart --reporter expanded
+      - run: flutter test test/bandit_heads_up_test.dart test/spacing_scale_test.dart --reporter expanded
         working-directory: flutter
