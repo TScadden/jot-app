@@ -83,7 +83,10 @@ authorized with separate test infrastructure.
    Only an explicit `publish_closed_alpha=true` plus the existing armed
    variable enables Closed Alpha (hardcoded `alpha`), never Internal or
    public Production. Shorebird remote release is gated by the same explicit
-   approval. A tester release to the original Tabs application is a different,
+   approval. The already-uploaded Play rollout workflow and helper also
+   require explicit Closed Alpha authorization and reject Internal,
+   arbitrary tracks, and non-production-package targets before credentials.
+   A tester release to the original Tabs application is a different,
    explicitly approved production-flavor artifact/server operation.
 6. Do not remove the founder from the original purple app's Internal track
    until the new red app's Internal link is available and the founder can
