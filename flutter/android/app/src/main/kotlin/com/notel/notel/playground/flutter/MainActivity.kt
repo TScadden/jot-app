@@ -835,6 +835,14 @@ class MainActivity : FlutterFragmentActivity() {
         // (native CoachViewModel calendar paths, ported below).
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CALENDAR_CHANNEL)
             .setMethodCallHandler { call, result ->
+                if (packageName == "com.notel.notel.staging") {
+                    if (call.method == "getPermissionStatus") {
+                        result.success(mapOf("read" to false, "write" to false))
+                    } else {
+                        result.error("STAGING_DISABLED", "Calendar access is disabled in Tabs Staging.", null)
+                    }
+                    return@setMethodCallHandler
+                }
                 when (call.method) {
                     "getPermissionStatus" -> result.success(calendarPermissionStatusMap())
                     "requestPermissions" -> requestCalendarPermissions(result)
