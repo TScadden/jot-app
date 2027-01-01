@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="staging_health_prompt_permissions">
+        <item>android.permission.health.READ_STEPS</item>
+    </string-array>
+</resources>
