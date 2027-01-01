@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:tabs_lab/src/data/tabs_environment.dart';
 import 'package:path_provider/path_provider.dart';
 
 /// How the Wrapped viewing flow should play a Wrapped video.
@@ -73,7 +74,7 @@ class WrappedVideoStore {
     DateTime Function()? now,
   })  : _defaultDirectoryProvider =
             directoryProvider ?? getApplicationSupportDirectory,
-        _httpClientFactory = httpClientFactory ?? http.Client.new,
+        _httpClientFactory = httpClientFactory ?? (() => TabsEnvironment.apiClient(null)),
         _now = now ?? DateTime.now;
 
   @visibleForTesting
