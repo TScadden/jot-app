@@ -67,6 +67,7 @@ import 'package:tabs_lab/src/features/settings/streak_sim.dart';
 import 'package:tabs_lab/src/theme/app_background.dart';
 import 'package:tabs_lab/src/features/settings/progress_reports_page.dart';
 import 'package:tabs_lab/src/features/settings/settings_profile.dart';
+import 'package:tabs_lab/src/features/settings/settings_footer.dart';
 import 'package:tabs_lab/src/features/settings/sign_out_loading_screen.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/lab_black_colors.dart';
@@ -2180,9 +2181,8 @@ class _SettingsScreenState extends State<SettingsScreen>
       // Get Help group (Juno, JUNO-HELP-COPY.md §1/§4, signed
       // 2026-11-28): three link rows with Juno's exact labels,
       // subtitles and destinations, in Juno's order. The footer
-      // legal rows below (Terms of Use / Privacy Policy / Open
-      // Source Licenses) are NOT part of this group and are
-      // untouched. No "What's Upcoming" row exists — Juno ruled
+      // legal links below are NOT part of this group.
+      // No "What's Upcoming" row exists — Juno ruled
       // it out explicitly.
       _sectionLabel('Get Help'),
       _card([
@@ -2210,7 +2210,44 @@ class _SettingsScreenState extends State<SettingsScreen>
           url: 'https://jottracker.com/help/whats-new',
         ),
       ], padding: EdgeInsets.zero),
-      const SizedBox(height: 24),
+
+      // Founder ruling (Nov 18, 2026) — the Developer Terminal is
+      // TYSON-ONLY: rendered iff the signed-in account's pulled
+      // dev_access flag is true. NOT the admin gate (Dad, Julee,
+      // and Boston are admins and must NOT see it) and NOT a build
+      // flavor gate.
+      if (_data.devAccess) ...[
+        const SizedBox(height: 8),
+        Center(
+          child: TextButton(
+            key: const ValueKey('developer_terminal_entry'),
+            onPressed: () => setState(() => _page = _Page.debug),
+            child: Text(
+              'Developer Terminal Options',
+              style: TextStyle(color: NotelColors.textSecondary, fontSize: 11),
+            ),
+          ),
+        ),
+      ],
+      const SizedBox(height: 12),
+      Divider(color: NotelColors.divider, height: 1),
+      Center(
+        child: TextButton(
+          key: const ValueKey('reset_account_status'),
+          onPressed: _showResetAccountDialog,
+          child: Text(
+            'Reset Account Status',
+            style: TextStyle(
+              // R49 SE2: full-opacity error = 6.95:1 on the
+              // background (was α0.5 = 2.49:1).
+              color: NotelColors.error,
+              fontSize: 10,
+            ),
+          ),
+        ),
+      ),
+      Divider(color: NotelColors.divider, height: 1),
+      const SizedBox(height: 16),
       // 4. Log out pill (native :1142-1154, color 0xFF801515)
       SizedBox(
         width: double.infinity,
@@ -2231,105 +2268,13 @@ class _SettingsScreenState extends State<SettingsScreen>
           ),
         ),
       ),
-      // Founder ruling (Nov 18, 2026) — the Developer Terminal is
-      // TYSON-ONLY: rendered iff the signed-in account's pulled
-      // dev_access flag is true. NOT the admin gate (Dad, Julee,
-      // and Boston are admins and must NOT see it) and NOT a build
-      // flavor gate.
-      if (_data.devAccess) ...[
-        const SizedBox(height: 8),
-        Center(
-          child: TextButton(
-            key: const ValueKey('developer_terminal_entry'),
-            onPressed: () => setState(() => _page = _Page.debug),
-            child: Text(
-              'Developer Terminal Options',
-              style: TextStyle(color: NotelColors.textSecondary, fontSize: 11),
-            ),
-          ),
-        ),
-      ],
-      const SizedBox(height: 24),
-      // 5. Footer (native :1170-1210)
-      Column(
-        children: [
-          Text(
-            'Tabs v1.0',
-            style: TextStyle(
-              color: NotelColors.textSecondary,
-              fontWeight: FontWeight.w600,
-              fontSize: 13,
-            ),
-          ),
-          const SizedBox(height: 6),
-          // R49 SE1: 48dp hit areas for the footer text links (were
-          // ≈17dp of bare text); the 12sp labels are unchanged.
-          GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: () => _openUrl('https://api.jottracker.com/terms.html'),
-            child: Container(
-              height: 48,
-              alignment: Alignment.center,
-              child: const Text(
-                'Terms of Use',
-                style: TextStyle(
-                  color: NotelColors.primary,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 2),
-          GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: () => _openUrl('https://api.jottracker.com/privacy.html'),
-            child: Container(
-              height: 48,
-              alignment: Alignment.center,
-              child: const Text(
-                'Privacy Policy',
-                style: TextStyle(
-                  color: NotelColors.primary,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 2),
-          GestureDetector(
-            key: const ValueKey('open_source_licenses'),
-            behavior: HitTestBehavior.opaque,
-            onTap: _openLicenses,
-            child: Container(
-              height: 48,
-              alignment: Alignment.center,
-              child: const Text(
-                'Open Source Licenses',
-                style: TextStyle(
-                  color: NotelColors.primary,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 4),
-          TextButton(
-            key: const ValueKey('reset_account_status'),
-            onPressed: _showResetAccountDialog,
-            child: Text(
-              'Reset Account Status',
-              style: TextStyle(
-                // R49 SE2: full-opacity error = 6.95:1 on the
-                // background (was α0.5 = 2.49:1).
-                color: NotelColors.error,
-                fontSize: 10,
-              ),
-            ),
-          ),
-        ],
+      const SizedBox(height: 20),
+      SettingsFooter(
+        onTerms: () => _openUrl('https://api.jottracker.com/terms.html'),
+        onPrivacy: () => _openUrl('https://api.jottracker.com/privacy.html'),
+        onLicenses: _openLicenses,
+        onInstagram: () => _openUrl('https://www.instagram.com/tabs_app'),
+        onReddit: () => _openUrl('https://www.reddit.com/u/TabsApp/s/3PpiZ6c5fN'),
       ),
     ];
   }
