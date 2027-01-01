@@ -106,6 +106,8 @@ void main() {
         TabsEnvironment.isStaging);
     if (TabsEnvironment.isStaging) {
       expect(find.textContaining('separate test account'), findsOneWidget);
+      expect(find.textContaining('optional Steps preview stays on this phone'),
+          TabsEnvironment.stagingHealthLocalPreviewCandidate ? findsOneWidget : findsNothing);
       expect(tester.widget<FilledButton>(google).style!.backgroundColor!
           .resolve({WidgetState.disabled}), const Color(0x55FFFFFF));
     } else {
