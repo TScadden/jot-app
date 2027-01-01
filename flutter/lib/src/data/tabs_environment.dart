@@ -14,6 +14,9 @@ abstract final class TabsEnvironment {
   static const stagingHealthPermissionCandidate = bool.fromEnvironment(
     'TABS_STAGING_HC_PERMISSION_CANDIDATE',
   );
+  static const stagingHealthLocalPreviewCandidate = bool.fromEnvironment(
+    'TABS_STAGING_HC_LOCAL_PREVIEW_CANDIDATE',
+  );
   static const apiBaseUrl = isStaging ? stagingBaseUrl : productionBaseUrl;
 
   /// Strictly canonical dedicated staging HTTPS origin: no user info, path, port,
