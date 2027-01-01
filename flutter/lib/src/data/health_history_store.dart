@@ -1076,6 +1076,7 @@ class HealthHistoryStore {
     _spikeBackfillComplete = false;
     _spikeWalkTimeoutAtMs = null;
     _spikeWalkTimeoutCount = 0;
+    _caloriesWideReadTimedOut = false;
     _warmed = false;
     _warmLoadedUnownedData = false;
     _diskFence = const CacheFence.absent();
@@ -1291,6 +1292,29 @@ class HealthHistoryStore {
   /// re-reads the 180-day window until its first error-free
   /// (clean or partial) spike read lands.
   bool get spikeBackfillComplete => _spikeBackfillComplete;
+
+  bool _caloriesWideReadTimedOut = false;
+
+  /// Whether the calorie WHOLE-WINDOW read has run out of its
+  /// bound (calorie salvage budget fix, Jan 1, 2027).
+  ///
+  /// The salvage walk (Dec 28, 2026) only runs AFTER the
+  /// whole-window read comes back timed out, so on a device whose
+  /// dataset is permanently too big for that read, every pass paid
+  /// the full request bound to learn what the previous pass
+  /// already knew — and the calorie leg's one-minute budget then
+  /// had room for a single chunk. On the founder's device the leg
+  /// reported 119/119 days failed on every pass for days and never
+  /// salvaged a chunk at all.
+  ///
+  /// With this flag set, the capture skips the doomed whole-window
+  /// read and spends the whole leg budget on chunks. It is CLEARED
+  /// the moment the window lands cleanly again (a shrunken window,
+  /// a thinned dataset, a faster device), so a device that recovers
+  /// goes straight back to the single-call healthy path. Persisted
+  /// in the blob; absent / invalid on a pre-flag blob → not timed
+  /// out, which is the healthy default.
+  bool get caloriesWideReadTimedOut => _caloriesWideReadTimedOut;
 
   // ── Spike counts-walk timeout backoff (Heart store-first fix,
   // Nov 24, 2026) ────────────────────────────────────────────────
@@ -1742,6 +1766,7 @@ class HealthHistoryStore {
       _spikeBackfillComplete = false;
       _spikeWalkTimeoutAtMs = null;
       _spikeWalkTimeoutCount = 0;
+      _caloriesWideReadTimedOut = false;
       _warmed = true;
       // The account may have history parked under its own key.
       _slot.disposable = true;
@@ -1762,6 +1787,7 @@ class HealthHistoryStore {
       _spikeBackfillComplete = false;
       _spikeWalkTimeoutAtMs = null;
       _spikeWalkTimeoutCount = 0;
+      _caloriesWideReadTimedOut = false;
       _warmed = true;
       _slot.disposable = true;
       if (expected != null) await _settle(expected, known: known);
@@ -1834,6 +1860,10 @@ class HealthHistoryStore {
       // counts; absent / invalid → NOT complete, the implicit
       // state of every pre-flag blob (see [spikeBackfillComplete]).
       _spikeBackfillComplete = map['spikeBackfillComplete'] == true;
+      // Calorie wide-read timeout (Jan 1, 2027): only a literal
+      // `true` counts; absent / invalid → healthy, the implicit
+      // state of every pre-flag blob.
+      _caloriesWideReadTimedOut = map['caloriesWideReadTimedOut'] == true;
       // Spike-walk timeout backoff (Heart store-first fix):
       // absent / invalid on every pre-fix blob → no backoff.
       final swt = map['spikeWalkTimeoutAtMs'];
@@ -2336,6 +2366,7 @@ class HealthHistoryStore {
           'sleepTotalsRuleVersion': _sleepTotalsRuleVersion,
           'hrvBackfillComplete': _hrvBackfillComplete,
           'spikeBackfillComplete': _spikeBackfillComplete,
+          if (_caloriesWideReadTimedOut) 'caloriesWideReadTimedOut': true,
           if (_spikeWalkTimeoutAtMs != null)
             'spikeWalkTimeoutAtMs': _spikeWalkTimeoutAtMs,
           if (_spikeWalkTimeoutCount > 0)
@@ -2598,6 +2629,20 @@ class HealthHistoryStore {
     if (stamp != null && !stampIsCurrent(stamp)) return;
     if (_spikeBackfillComplete) return;
     _spikeBackfillComplete = true;
+    await persist();
+  }
+
+  /// Records whether the calorie whole-window read ran out of its
+  /// bound (see [caloriesWideReadTimedOut]). Unlike the backfill
+  /// marks this moves BOTH ways: the flag exists to skip a read
+  /// that is currently hopeless, not to record history, so a
+  /// window that lands cleanly clears it immediately.
+  Future<void> setCaloriesWideReadTimedOut(bool timedOut,
+      {HealthHistoryStoreStamp? stamp}) async {
+    await _ensureWarmed();
+    if (stamp != null && !stampIsCurrent(stamp)) return;
+    if (_caloriesWideReadTimedOut == timedOut) return;
+    _caloriesWideReadTimedOut = timedOut;
     await persist();
   }
 

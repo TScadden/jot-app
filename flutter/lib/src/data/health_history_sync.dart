@@ -256,6 +256,14 @@ class HealthHistorySync {
     return code != null && code.contains('TIMEOUT');
   }
 
+  /// The marker the leg substitutes for a whole-window read it
+  /// skipped because [HealthHistoryStore.caloriesWideReadTimedOut]
+  /// says that read is currently hopeless (Jan 1, 2027). It
+  /// contains TIMEOUT so [_calorieReadTimedOut] routes it into the
+  /// salvage walk, which is the entire point of skipping.
+  static const String calorieWideReadSkippedCode =
+      'CALORIES_HISTORY_TIMEOUT_SKIPPED';
+
   static String? _capturePartialCode(HcReadOutcome<dynamic> outcome) {
     final code = outcome.partialCode;
     if (code != null && code.isNotEmpty) return code;
@@ -285,14 +293,31 @@ class HealthHistorySync {
   /// backlog drains across successive captures).
   static const Duration spikeSummaryDayBudget = Duration(seconds: 45);
 
-  /// Chunk width of the calorie salvage walk (Dec 28, 2026): when
-  /// the whole-window calorie read comes back unclean, the window
-  /// is re-read in chunks this wide, each under its own read
-  /// bound. 31 days matches the routine gap-aware window floor, so
-  /// a salvaged device's next routine capture reads exactly one
-  /// chunk's worth in a single call.
+  /// Chunk width of the calorie salvage walk (Dec 28, 2026;
+  /// narrowed Jan 1, 2027): when the whole-window calorie read
+  /// comes back unclean, the window is re-read in chunks this
+  /// wide, each under its own read bound.
+  ///
+  /// It was 31 days, to match the routine gap-aware window floor.
+  /// On the founder's device a 31-day chunk ALSO exceeded the
+  /// bound — the native calorie request cancels at 20 s — so the
+  /// salvage landed nothing and calories never reached the store
+  /// at all. A chunk that is too wide to land is worth no more
+  /// than the wide read it is salvaging, so the width is now 14
+  /// days: three reads for a routine window instead of one, and a
+  /// walk that actually drains on a dense dataset.
   @visibleForTesting
-  static const int caloriesChunkDays = 31;
+  static const int caloriesChunkDays = 14;
+
+  /// How many chunk reads in a row may run out of their bound
+  /// before the calorie salvage walk gives up for this pass
+  /// (Jan 1, 2027). Chunking mends a call that asked for too many
+  /// days, not a bridge that answers nothing — and with a narrow
+  /// chunk there are a lot of chunks to waste a bound on. Two in
+  /// a row is the signal: one can be a slow chunk, two is the
+  /// bridge. The days stay due and the next pass takes them.
+  @visibleForTesting
+  static const int calorieSalvageMaxConsecutiveTimeouts = 2;
 
   /// Native calorie requests cancel at 20s; allow five seconds for
   /// bridge delivery, cap the calorie leg at one minute, and reserve
@@ -975,11 +1000,41 @@ class HealthHistorySync {
 
   /// The caller holds the shared background claim. Keep both futures from
   /// the same flight even after its tail POST or capture has settled.
-  ({Future<bool> capture, Future<bool> post}) captureInBackgroundWithPost() {
+  ({Future<bool> capture, Future<bool> post}) captureInBackgroundWithPost(
+      {bool scoreDoor = false}) {
     final inFlight = _liveInFlight();
-    final capture = inFlight ?? _startCapture(force: false, backgroundDoor: true);
+    final capture = inFlight ??
+        _startCapture(
+            force: false, backgroundDoor: true, scoreDoor: scoreDoor);
     return (capture: capture, post: _inFlightCapturePost!);
   }
+
+  /// Whether a background wake should take the SCORE DOOR rather
+  /// than the full due-days pass (morning score latency, Jan 1,
+  /// 2027 — founder: "why are we waiting for sleep and HRV when
+  /// Google health already has it").
+  ///
+  /// Google Health publishes a night's sleep and HRV to Health
+  /// Connect well after its own screens show them — about an hour,
+  /// on the founder's device on Jan 1 2027. So the morning is
+  /// exactly the window where the wake that matters is the one
+  /// that reads those three values, and exactly the window where
+  /// the full pass is at its most expensive: calories time out,
+  /// the spike walk grinds through tens of thousands of samples,
+  /// the pass takes 5 to 6 minutes, and Android killed the app
+  /// for low memory five times in one morning. A wake that costs
+  /// six minutes and gets killed reads nothing at all.
+  ///
+  /// So while today has no score, the background wake reads the
+  /// three score inputs and writes them down — about a minute —
+  /// and the full pass resumes on the next wake after the score
+  /// lands. Nothing is skipped permanently: every day those legs
+  /// did not read stays due, exactly as [captureForScore]
+  /// documents.
+  static bool backgroundShouldTakeScoreDoor({
+    required bool todayHasScore,
+  }) =>
+      !todayHasScore;
 
   /// S2 — the LIGHTWEIGHT TODAY-ONLY Spikes input send (DESIGN
   /// §4.1 trigger 2), fired on app open/resume and on the
@@ -2170,9 +2225,37 @@ class HealthHistorySync {
       if (!canStartCalorieRequest()) {
         deferLeg('calories');
       } else {
-        var calOutcome = await boundedRead(
-            _hc.readCaloriesHistoryWithOutcome(caloriesWindowDays),
-            limit: calorieRequestBudget);
+        // SKIP THE KNOWN-HOPELESS WIDE READ (Jan 1, 2027): once
+        // the whole-window read has run out of its bound, paying
+        // that bound again every pass buys nothing and leaves the
+        // one-minute leg budget with room for a single chunk. With
+        // the flag set the leg goes straight to the chunk walk and
+        // spends the whole budget on reads that can land. The flag
+        // is cleared below the moment a window lands cleanly, so a
+        // device whose dataset shrinks returns to the single call.
+        // A window no wider than one chunk is never skipped: there
+        // is nothing to salvage it with — and that is also the way
+        // back. As the walk marks days the gap-aware window
+        // shrinks, and at one chunk wide the single call runs
+        // again and clears the flag. A device whose window stays
+        // full-width keeps skipping, which is right: there the
+        // wide read genuinely cannot finish.
+        final skipWideRead = _store.caloriesWideReadTimedOut &&
+            caloriesWindowDays > caloriesChunkDays;
+        var calOutcome = skipWideRead
+            ? const HcReadOutcome<List<({String date, int kcal})>>(
+                value: [], errorCode: calorieWideReadSkippedCode)
+            : await boundedRead(
+                _hc.readCaloriesHistoryWithOutcome(caloriesWindowDays),
+                limit: calorieRequestBudget);
+        // The WIDE read's own verdict, taken before the salvage
+        // rewrites [calOutcome]. The flag describes that read
+        // alone: a salvage walk that covers the whole window
+        // makes the LEG clean while saying nothing about whether
+        // the one wide call would have finished in time.
+        final wideReadTimedOut =
+            !skipWideRead && _calorieReadTimedOut(calOutcome);
+        final wideReadLanded = !skipWideRead && _outcomeClean(calOutcome);
         var calClean = _outcomeClean(calOutcome);
         // CALORIE SALVAGE (Dec 28, 2026) — the whole-window read is
         // one aggregate call over up to 180 days, and on a large
@@ -2203,6 +2286,7 @@ class HealthHistorySync {
           final landedDates = <String>{};
           var attempted = 0;
           var landed = 0;
+          var consecutiveTimeouts = 0;
           String? firstFailure;
           String? firstFailureDetails;
           for (var offset = 0;
@@ -2241,8 +2325,27 @@ class HealthHistorySync {
             if (!_outcomeClean(chunk)) {
               firstFailure ??= chunk.errorCode;
               firstFailureDetails ??= chunk.errorDetails;
+              // A WEDGED BRIDGE, not a too-wide call (Jan 1,
+              // 2027). Chunking mends a read that asked for too
+              // many days; it cannot mend a bridge that answers
+              // nothing. Once [calorieSalvageMaxConsecutiveTimeouts]
+              // chunks in a row have run out of their bound, every
+              // further chunk costs another full bound to learn
+              // the same thing, and the narrower the chunk the
+              // more of them there are. Stop and leave those days
+              // due: the next pass takes them.
+              if (_calorieReadTimedOut(chunk)) {
+                consecutiveTimeouts++;
+                if (consecutiveTimeouts >=
+                    calorieSalvageMaxConsecutiveTimeouts) {
+                  break;
+                }
+              } else {
+                consecutiveTimeouts = 0;
+              }
               continue;
             }
+            consecutiveTimeouts = 0;
             landed++;
             salvaged.addAll(chunk.value);
             landedDates.addAll(chunkDates);
@@ -2263,6 +2366,18 @@ class HealthHistorySync {
             calSalvagePartial = !calClean;
             calSalvagedDates = landedDates;
           }
+        }
+        // Record the WIDE read's verdict for the next pass. Only
+        // that read's own outcome may move the flag: a read that
+        // landed clears it (the dataset or the window shrank, so
+        // the single call is worth making again), a read that ran
+        // out of its bound sets it. A skipped read says nothing
+        // and leaves it alone, and so does any other failure — a
+        // missing grant or a dead bridge is not about width.
+        if (wideReadLanded) {
+          await _store.setCaloriesWideReadTimedOut(false, stamp: stamp);
+        } else if (wideReadTimedOut) {
+          await _store.setCaloriesWideReadTimedOut(true, stamp: stamp);
         }
         noteRead('calories', calOutcome);
         captureRowCounts['calories'] = calOutcome.value.length;
@@ -2652,9 +2767,27 @@ class HealthHistorySync {
             if (!_store.stampIsCurrent(stamp)) return false;
             final full = merged?.hasVerifiedPrefix == true &&
                 merged!.verifiedThroughMs! >= targetMs;
+            // Peak-memory note (Jan 1, 2027): on the founder's
+            // device a day holds 27k-51k samples, and Android
+            // killed the app for low memory five times in one
+            // morning. `where().toList()` builds a SECOND full-day
+            // list that lives alongside the merged one, so it is
+            // built only when it would actually drop a sample —
+            // which, for a past day and for the ordinary today,
+            // it never does, because the store holds nothing read
+            // beyond the target.
+            final mergedSamples = merged?.samples;
+            final needsTrim = mergedSamples != null &&
+                mergedSamples.isNotEmpty &&
+                mergedSamples.last.timeMs >= targetMs;
             dayOutcome = HcReadOutcome<List<HrSample>>(
-              value: merged?.samples.where((sample) => sample.timeMs < targetMs).toList()
-                  ?? const [],
+              value: mergedSamples == null
+                  ? const []
+                  : needsTrim
+                      ? mergedSamples
+                          .where((sample) => sample.timeMs < targetMs)
+                          .toList()
+                      : mergedSamples,
               partialCode: full ? dayOutcome.partialCode : 'HR_SAMPLES_PARTIAL',
               errorDetails: dayOutcome.errorDetails,
               windowsTotal: dayOutcome.windowsTotal,

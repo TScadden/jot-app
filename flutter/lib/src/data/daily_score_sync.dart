@@ -50,8 +50,13 @@
 /// record for a date replaces the queued one ONLY when the new
 /// record is a `manual_refresh` over an `auto`, a
 /// `manual_refresh` newer than a queued `manual_refresh`, or an
-/// `auto` newer than a queued `auto` (the last is defensive —
-/// write-once scoring produces at most one auto per day).
+/// `auto` newer than a queued `auto` (the last is NOT defensive:
+/// the minimum-legs rule scores a day on two legs and upgrades it
+/// to three exactly once when the third component lands, so a day
+/// genuinely produces two auto records — see `allowScoreUpgrade`
+/// in [HealthHistoryStore.persistScore]. The server mirrors this:
+/// an incoming auto replaces a stored AUTO row when it strictly
+/// adds legs and is not older, and never otherwise).
 ///
 /// HYDRATION: GET the server scores and merge them into
 /// [HealthHistoryStore] under this EXACT conflict rule:
