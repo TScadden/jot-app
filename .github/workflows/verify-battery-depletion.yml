@@ -1,0 +1,26 @@
+name: Verify Energy Battery depletion alert
+on:
+  push:
+    branches: [rusty/check-battery-depletion]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+        working-directory: flutter
+      - run: flutter analyze
+        working-directory: flutter
+      - run: flutter test test/energy_battery_capture_test.dart test/battery_depletion_notification_test.dart test/settings_r30_notifications_test.dart test/energy_battery_store_test.dart test/energy_battery_isolation_test.dart test/settings_footer_test.dart test/oss_licenses_test.dart test/settings_r29_test.dart test/train2_get_help_e1_test.dart test/chest_open_modal_test.dart --reporter expanded
+        working-directory: flutter
