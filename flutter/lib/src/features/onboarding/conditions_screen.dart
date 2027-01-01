@@ -85,9 +85,6 @@ class _OnboardingConditionsScreenState
 
   void _updateQuery(String value) {
     if (_query == value) return;
-    // A new query should show its best matches, not a stale scroll offset
-    // inherited from the previous result list.
-    if (_searchResults.hasClients) _searchResults.jumpTo(0);
     setState(() => _query = value);
   }
 
@@ -527,6 +524,10 @@ class _OnboardingConditionsScreenState
             ),
           Expanded(
             child: ListView.separated(
+              // Recreate the scrollable when the result order changes. A
+              // pre-layout jump alone can be overridden by sliver offset
+              // correction on long lists.
+              key: ValueKey(_query),
               controller: _searchResults,
               itemCount: results.length,
               separatorBuilder: (_, _) => Divider(
