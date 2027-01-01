@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import '../settings/optional_analytics_link.dart';
 
 import 'package:tabs_lab/src/data/analytics.dart';
 import 'package:tabs_lab/src/data/billing_service.dart';
@@ -640,6 +641,7 @@ class _TrackingGoalsStepState extends State<_TrackingGoalsStep> {
               ],
             ),
           ),
+          const OptionalAnalyticsLink(preAccount: false),
           FilledButton(
             onPressed: !_loaded || _saving ? null : () => unawaited(_continue()),
             child: const Text('Continue'),

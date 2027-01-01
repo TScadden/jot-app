@@ -3,11 +3,13 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'optional_analytics_link.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'package:tabs_lab/src/data/analytics.dart';
+import 'package:tabs_lab/src/data/analytics_consent.dart';
 import 'package:tabs_lab/src/data/billing_models.dart';
 import 'package:tabs_lab/src/data/billing_service.dart';
 import 'package:tabs_lab/src/data/calendar_service.dart';
@@ -156,6 +158,7 @@ class SettingsScreen extends StatefulWidget {
   final VoidCallback? onLogout;
   final TabsBackend? backend;
   final SettingsStore? settingsStore;
+  final AnalyticsConsentController? analyticsConsentController;
   final AccountActions? accountActions;
   final HealthConnectService? healthConnectService;
 
@@ -257,6 +260,7 @@ class SettingsScreen extends StatefulWidget {
     this.onLogout,
     this.backend,
     this.settingsStore,
+    this.analyticsConsentController,
     this.accountActions,
     this.healthConnectService,
     this.onboardingSyncOutbox,
@@ -294,6 +298,7 @@ enum _Page {
   aiKnowledge,
   eventCounters,
   notifications,
+  privacy,
   syncSettings,
   jotLive,
   debug,
@@ -308,6 +313,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   late final KnowledgeDocumentService _kService;
   late final KnowledgeDocumentPicker _kPicker;
   late final SettingsStore _store;
+  late final AnalyticsConsentController _analyticsConsent;
   late final AccountActions _actions;
   late final ReminderNotificationService _notifs;
   late final GoogleSignInService _google;
@@ -381,10 +387,12 @@ class _SettingsScreenState extends State<SettingsScreen>
   bool _checkInEnabled = true;
   bool _batteryDepletionAlertsEnabled = true;
   // PostHog opt-out (Nov 28, 2026; Juno ruling §5): the Privacy
-  // card's "Usage analytics" toggle, seeded from SettingsStore in
+  // page's optional "Usage analytics" toggle, read from SettingsStore in
   // _load (default ON). The toggle state is never sent as an
   // analytics property.
-  bool _usageAnalytics = true;
+  bool _usageAnalytics = false;
+  bool _privacyConsentLoaded = false;
+  bool _privacyConsentSaving = false;
   // Opening sound (Dec 2, 2026): the Customize toggle for the
   // opening splash's heartbeat, seeded from SettingsStore in
   // _load (default ON). The splash reads the same store at the
@@ -557,6 +565,8 @@ class _SettingsScreenState extends State<SettingsScreen>
     _onboardingOutbox =
         widget.onboardingSyncOutbox ?? OnboardingSyncOutbox.instance;
     _store = widget.settingsStore ?? SettingsStore();
+    _analyticsConsent = widget.analyticsConsentController ??
+        AnalyticsConsentController(settings: _store);
     _actions =
         widget.accountActions ??
         AccountActions(backend: _backend, settingsStore: _store);
@@ -690,7 +700,6 @@ class _SettingsScreenState extends State<SettingsScreen>
       _store.getCheckInReminderEnabled(),
       _store.getLastSyncTimeMs(),
       _store.getNavBarStyle(),
-      _store.getUsageAnalyticsEnabled(),
       _store.getThemeMode(),
       _store.getOpeningSoundEnabled(),
       _store.getBatteryDepletionAlertsEnabled(),
@@ -744,10 +753,9 @@ class _SettingsScreenState extends State<SettingsScreen>
       _checkInEnabled = results[3] as bool;
       _lastSyncMs = results[4] as int;
       _navBarStyle = results[5] as NavBarStyle;
-      _usageAnalytics = results[6] as bool;
-      _themeMode = results[7] as String;
-      _openingSound = results[8] as bool;
-      _batteryDepletionAlertsEnabled = results[9] as bool;
+      _themeMode = results[6] as String;
+      _openingSound = results[7] as bool;
+      _batteryDepletionAlertsEnabled = results[8] as bool;
       _loaded = true;
     });
     // Analytics `premium` global (Nov 28, 2026): the wrapper reads
@@ -1493,6 +1501,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     _Page.aiKnowledge => 'AI & Clinical Advocate',
     _Page.eventCounters => 'Event Counters',
     _Page.notifications => 'Notifications',
+    _Page.privacy => 'Privacy',
     _Page.syncSettings => 'Sync Settings',
     _Page.jotLive => 'Tabs Live Beta',
     _Page.debug => 'Developer Terminal',
@@ -1631,6 +1640,7 @@ class _SettingsScreenState extends State<SettingsScreen>
             if (_page == _Page.aiKnowledge) ..._aiPage(),
             if (_page == _Page.eventCounters) ..._countersPage(),
             if (_page == _Page.notifications) ..._notificationsPage(),
+            if (_page == _Page.privacy) ..._analyticsPrivacyPage(),
             if (_page == _Page.syncSettings) ..._syncPage(),
             if (_page == _Page.jotLive)
               ..._unavailablePage(
@@ -1790,7 +1800,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     String title,
     String subtitle,
     bool value,
-    ValueChanged<bool> onChanged, {
+    ValueChanged<bool>? onChanged, {
     Key? key,
   }) {
     return Row(
@@ -2059,6 +2069,9 @@ class _SettingsScreenState extends State<SettingsScreen>
         // below is likewise unchanged).
         _menuRow(Icons.notifications, 'Notifications', _Page.notifications),
         Divider(color: NotelColors.divider, height: 1),
+        _menuRow(Icons.security, 'Privacy settings', _Page.privacy,
+            key: const ValueKey('menu_usage_analytics_privacy')),
+        Divider(color: NotelColors.divider, height: 1),
         _menuRow(Icons.sync, 'Sync Settings', _Page.syncSettings),
         if (_data.isAdmin) ...[
           Divider(color: NotelColors.divider, height: 1),
@@ -2312,6 +2325,7 @@ class _SettingsScreenState extends State<SettingsScreen>
           unawaited(_loadConnectionState());
         }
         if (page == _Page.membership) _trackPaywallShown();
+        if (page == _Page.privacy) unawaited(_loadAnalyticsConsent());
       },
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
@@ -3526,25 +3540,6 @@ class _SettingsScreenState extends State<SettingsScreen>
         ),
         if (_privacyExpanded) ...[
           const SizedBox(height: 12),
-          // PostHog opt-out (Nov 28, 2026; Juno ruling §5): the
-          // "Usage analytics" toggle lives in this Privacy card —
-          // the app's real Settings → Privacy surface at this head.
-          // Label + explanation are Juno's exact filed text. OFF
-          // persists the preference, closes the Analytics wrapper
-          // gate, and calls the SDK opt-out (Analytics.setEnabled);
-          // the toggle state is never sent as a property.
-          _toggleRow(
-            'Usage analytics',
-            'See which features get used, so we can improve them. Never includes your health data or anything you type.',
-            _usageAnalytics,
-            (v) async {
-              setState(() => _usageAnalytics = v);
-              await _store.setUsageAnalyticsEnabled(v);
-              await Analytics.setEnabled(v);
-            },
-            key: const ValueKey('usage_analytics_toggle'),
-          ),
-          const SizedBox(height: 16),
           Text(
             'You have the right to request deletion of all your sync information, logs, files, and credentials from our cloud servers and database permanently.',
             style: TextStyle(color: NotelColors.textSecondary, fontSize: 11),
@@ -8562,6 +8557,75 @@ class _SettingsScreenState extends State<SettingsScreen>
   // profile push for the rest) and ReminderSync arms/cancels the
   // on-device schedule. Event reminders additionally arm one 9:00 AM
   // alarm per active event counter (see _saveCounters + _load).
+
+  Future<void> _loadAnalyticsConsent() async {
+    if (!mounted || _privacyConsentSaving) return;
+    setState(() => _privacyConsentLoaded = false);
+    final enabled = await _analyticsConsent.enabled();
+    if (!mounted) return;
+    setState(() {
+      _usageAnalytics = enabled;
+      _privacyConsentLoaded = true;
+    });
+  }
+
+  Future<void> _saveAnalyticsConsent(bool enabled) async {
+    if (_privacyConsentSaving || !_privacyConsentLoaded) return;
+    setState(() {
+      _privacyConsentSaving = true;
+      // Show revocation immediately; the controller closes its gate before
+      // awaiting secure storage. A grant is shown only once saved.
+      if (!enabled) _usageAnalytics = false;
+    });
+    try {
+      String? pass;
+      if (enabled && await _analyticsConsent.requiresEnrollmentPass(preAccount:false)) {
+        if (!mounted) return;
+        pass = await requestAnalyticsEnrollmentPass(context);
+        if (pass == null || !mounted) return;
+      }
+      final saved = await _analyticsConsent.setChoice(enabled, enrollmentPass: pass);
+      if (mounted) setState(() => _usageAnalytics = saved);
+      if (enabled && !saved && mounted) {
+        _snack('Could not save usage analytics preference');
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _usageAnalytics = false);
+        _snack('Could not save usage analytics preference');
+      }
+    } finally {
+      if (mounted) setState(() => _privacyConsentSaving = false);
+    }
+  }
+
+  List<Widget> _analyticsPrivacyPage() => [
+    _sectionLabel('PRIVACY'),
+    _card([
+      _toggleRow(
+        'Usage analytics',
+        'Optional. Share basic counts of app features and onboarding steps with Tabs. '
+        'No health records, text you enter, account identifiers or session recordings. '
+        'Combined counts cannot be linked back or removed individually. '
+        'You can change this anytime.',
+        _usageAnalytics,
+        _privacyConsentLoaded && !_privacyConsentSaving
+            ? _saveAnalyticsConsent
+            : null,
+        key: const ValueKey('usage_analytics_toggle'),
+      ),
+      const SizedBox(height: 12),
+      Text(
+        Analytics.buildEnabled
+            ? 'Turning this off does not affect any Tabs features.'
+            : 'Analytics sending is disabled in this build. This saves your '
+              'choice only; no analytics will be sent. Turning this off '
+              'does not affect any Tabs features.',
+        key: const ValueKey('usage_analytics_release_hold'),
+        style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+      ),
+    ]),
+  ];
 
   List<Widget> _notificationsPage() {
     final d = _data;
