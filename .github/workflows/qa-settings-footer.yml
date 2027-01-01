@@ -1,0 +1,24 @@
+name: Focused settings footer check
+on:
+  push:
+    branches: [rusty/qa-settings-footer]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+        working-directory: flutter
+      - run: flutter test test/settings_footer_test.dart --reporter expanded
+        working-directory: flutter
