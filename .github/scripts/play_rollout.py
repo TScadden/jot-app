@@ -11,6 +11,10 @@ import sys
 API = "https://androidpublisher.googleapis.com/androidpublisher/v3/applications"
 
 
+def authorized_release(package, tracks, approval):
+    return package == "com.notel.notel" and tracks == ["alpha"] and approval == "true"
+
+
 def main() -> int:
     package = os.environ["PACKAGE_NAME"]
     version_code = os.environ["VERSION_CODE"].strip()
@@ -18,7 +22,7 @@ def main() -> int:
     if not version_code.isdigit():
         print(f"::error::version_code {version_code!r} is not an integer")
         return 1
-    if package != "com.notel.notel" or tracks != ["alpha"] or os.environ.get("PUBLISH_CLOSED_ALPHA") != "true":
+    if not authorized_release(package, tracks, os.environ.get("PUBLISH_CLOSED_ALPHA")):
         print("::error::refusing rollout: original Tabs, Closed Alpha and explicit authorization required")
         return 1
 
