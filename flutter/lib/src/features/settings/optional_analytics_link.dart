@@ -82,8 +82,10 @@ class OptionalAnalyticsLink extends StatelessWidget {
             choice && !saved ? 'Analytics remains off' :
                 choice ? 'Optional analytics preference saved' : 'Analytics turned off')));
         } catch (_) {
-          if (context.mounted) ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-            const SnackBar(content: Text('Could not save analytics preference')));
+          if (context.mounted) {
+            ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+              const SnackBar(content: Text('Could not save analytics preference')));
+          }
         }
       },
       child: const Text('Usage analytics (optional)'),

@@ -37,7 +37,9 @@ abstract final class FirstPartyAnalyticsConfig {
     final stageValid = TabsEnvironment.validStagingOrigin(stagingHost, stagingOrigin);
     final prodValid = TabsEnvironment.validStagingOrigin(productionHost, productionOrigin);
     if (!stageValid || !prodValid || stagingHost == productionHost ||
-      prohibited.contains(stagingHost) || prohibited.contains(productionHost)) return null;
+      prohibited.contains(stagingHost) || prohibited.contains(productionHost)) {
+      return null;
+    }
     return Uri.parse(environment == 'staging' ? stagingOrigin : productionOrigin);
   }
 }

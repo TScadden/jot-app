@@ -94,7 +94,9 @@ class AnalyticsConsentController {
       if (transport != null && !transport.hasActiveGrantFor('local:$generation')) {
         await Analytics.setEnabled(false);
         if (revision != _revision || enrollmentPass == null ||
-            !await transport.enroll(enrollmentPass,scope:'local:$generation')) return false;
+            !await transport.enroll(enrollmentPass,scope:'local:$generation')) {
+          return false;
+        }
       }
       if (revision != _revision) { await transport?.revoke(); return false; }
       try {
@@ -143,7 +145,9 @@ class AnalyticsConsentController {
       if (transport != null && !transport.hasActiveGrantFor('anonymous')) {
         await Analytics.setEnabled(false);
         if (revision != _revision || enrollmentPass == null ||
-            !await transport.enroll(enrollmentPass,scope:'anonymous')) return false;
+            !await transport.enroll(enrollmentPass,scope:'anonymous')) {
+          return false;
+        }
       }
       if (revision != _revision) { await transport?.revoke(); return false; }
       try { await _settings.setAnonymousAnalyticsEnabled(true); }

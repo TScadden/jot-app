@@ -1043,7 +1043,7 @@ class _AppFlowState extends State<AppFlow>
   /// ruling 4). The post-account decline (_onConsentDecline) is
   /// untouched.
   void _onPreAccountDecline() {
-    unawaited(AnalyticsConsentController().setAnonymousChoice(false).then<void>((_) {}, onError: (Object _, StackTrace __) {}));
+    unawaited(AnalyticsConsentController().setAnonymousChoice(false).then<void>((_) {}, onError: (Object _, StackTrace _) {}));
     if (!mounted) return;
     setState(() {
       _preAccountMode = false;

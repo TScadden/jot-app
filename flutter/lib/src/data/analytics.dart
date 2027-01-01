@@ -640,7 +640,6 @@ class Analytics {
   /// shapes (see the shape bindings above — Vera Finding 2), and
   /// the only non-string value allowed is the `premium` boolean
   /// (plus build_number's integer form, under its digit shape).
-  @visibleForTesting
   static Map<String, Object>? validateProperties(
       String eventName, Map<String, Object> properties) {
     final schema = eventSchema[eventName];

@@ -49,7 +49,9 @@ class FirstPartyAnalyticsTransport {
     required Future<void> Function() delete}) {
     if (origin.scheme != 'http' || origin.host != '127.0.0.1' ||
         origin.userInfo.isNotEmpty || origin.path.isNotEmpty ||
-        origin.hasQuery || origin.hasFragment) throw ArgumentError('Invalid test origin');
+        origin.hasQuery || origin.hasFragment) {
+      throw ArgumentError('Invalid test origin');
+    }
     return FirstPartyAnalyticsTransport._(origin,'fixture',read,write,delete);
   }
 
@@ -99,7 +101,7 @@ class FirstPartyAnalyticsTransport {
 
   Future<T> _serial<T>(Future<T> Function() action) {
     final work = _control.then((_) => action());
-    _control = work.then<void>((_) {},onError:(Object _,StackTrace __){});
+    _control = work.then<void>((_) {},onError:(Object _,StackTrace _){});
     return work;
   }
 
@@ -173,7 +175,9 @@ class FirstPartyAnalyticsTransport {
         final capture = reply['captureToken'];
         final revoke = reply['revokeToken'];
         if (capture is! String || revoke is! String || capture == revoke ||
-          !_token.hasMatch(capture) || !_token.hasMatch(revoke)) return false;
+          !_token.hasMatch(capture) || !_token.hasMatch(revoke)) {
+          return false;
+        }
         _revoke = revoke;
         // A concurrent withdrawal after redemption saves a revoke-only token;
         // it never makes the returned capture credential usable.
