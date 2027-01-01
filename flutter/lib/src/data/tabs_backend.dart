@@ -429,9 +429,19 @@ class TabsBackend {
         (scoped == null || scoped == generation);
   }
 
-  Future<_RequestSession?> _readRequestSession() =>
+  Future<_RequestSession?> _readRequestSession({
+    bool allowPendingVerification = false,
+  }) =>
       _sessionStore.withCredentials((generation) async {
         if (generation == null) return null;
+        // A staging signup token is a mailbox-proof capability, not a
+        // normal product session. Gate before the request/cache/refresh
+        // path: the server intentionally cannot refresh a pending family.
+        // An unreadable or missing flag also fails closed on staging.
+        if (TabsEnvironment.isStaging && !allowPendingVerification &&
+            await _sessionStore.readEmailVerified() != true) {
+          return null;
+        }
         final token = await _sessionStore.readToken();
         return token == null || token.trim().isEmpty
             ? null
@@ -3876,14 +3886,36 @@ class TabsBackend {
   /// every definitive non-200 below 500 maps to the single
   /// [VerifyEmailRejected] outcome (no oracle).
   Future<VerifyEmailOutcome> verifyEmailCode(String code) async {
-    final response = await _sendAuthed((token) => _client.post(
+    Future<http.Response> send(String token) => _client.post(
           Uri.parse('$_baseUrl/api/auth/verify-email'),
           headers: {
             'Authorization': 'Bearer $token',
             'Content-Type': 'application/json',
           },
           body: jsonEncode({'code': code}),
-        ));
+        );
+    final http.Response? response;
+    if (TabsEnvironment.isStaging) {
+      final result = await _sendStagingVerification(send);
+      response = result?.response;
+      if (result != null && response?.statusCode == 200) {
+        // Only the exact generation/token whose mailbox proof succeeded
+        // may unlock product requests. A stale reply or failed disk
+        // commit must not authenticate a different/new session.
+        try {
+          if (!await _sessionStore.saveVerifiedEmailIfCurrent(
+            generation: result.session.generation,
+            token: result.session.token,
+          )) {
+            return const VerifyEmailUnreachable();
+          }
+        } catch (_) {
+          return const VerifyEmailUnreachable();
+        }
+      }
+    } else {
+      response = await _sendAuthed(send);
+    }
     if (response == null) return const VerifyEmailUnreachable();
     if (response.statusCode == 200) return const VerifyEmailSuccess();
     if (response.statusCode >= 500) return const VerifyEmailUnreachable();
@@ -3898,14 +3930,17 @@ class TabsBackend {
   /// adopting the server's `retryAfterSeconds` when present
   /// (defaulting to the 60s cooldown).
   Future<ResendVerificationOutcome> resendVerificationCode() async {
-    final response = await _sendAuthed((token) => _client.post(
+    Future<http.Response> send(String token) => _client.post(
           Uri.parse('$_baseUrl/api/auth/resend-verification'),
           headers: {
             'Authorization': 'Bearer $token',
             'Content-Type': 'application/json',
           },
           body: jsonEncode(const <String, dynamic>{}),
-        ));
+        );
+    final response = TabsEnvironment.isStaging
+        ? (await _sendStagingVerification(send))?.response
+        : await _sendAuthed(send);
     if (response == null) return const ResendVerificationUnreachable();
     if (response.statusCode == 200) return const ResendVerificationSent();
     if (response.statusCode == 429) {
@@ -3930,6 +3965,25 @@ class TabsBackend {
       return const ResendVerificationUnreachable();
     }
     return const ResendVerificationFailed();
+  }
+
+  /// Staging verification/resend must present only the existing signup
+  /// bearer. Pending refresh is forbidden, so even a 401 here must never
+  /// invoke normal refresh or the destructive session-expiration callback.
+  Future<({http.Response response, _RequestSession session})?>
+      _sendStagingVerification(
+    Future<http.Response> Function(String token) send,
+  ) async {
+    try {
+      final session = await _readRequestSession(allowPendingVerification: true);
+      if (session == null || !_matchesExpectedGeneration(session.generation)) {
+        return null;
+      }
+      final response = await send(session.token).timeout(requestTimeout);
+      return (response: response, session: session);
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Round 29 — server logout (revokes the refresh token), mirroring

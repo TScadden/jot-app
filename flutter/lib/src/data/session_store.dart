@@ -105,6 +105,20 @@ class SessionStore {
     });
   }
 
+  /// Commit an accepted mailbox proof only to the session that submitted
+  /// it. The bearer is compared under the existing credentials lock and
+  /// is never stored a second time or logged.
+  Future<bool> saveVerifiedEmailIfCurrent({
+    required int generation,
+    required String token,
+  }) => withCredentials((current) async {
+    if (current != generation || await readToken() != token) return false;
+    return PatternsCacheSession.persistAuthIfCurrent(
+      generation,
+      () => _storage.write(key: _emailVerifiedKey, value: 'true'),
+    );
+  });
+
   /// VC 100134 — the stored verified flag, or null when absent or
   /// malformed. Callers treat null as VERIFIED (see the key doc).
   Future<bool?> readEmailVerified() async {
