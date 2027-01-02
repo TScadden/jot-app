@@ -18,6 +18,11 @@ abstract final class TabsEnvironment {
     'TABS_STAGING_HC_LOCAL_PREVIEW_CANDIDATE',
   );
   static const apiBaseUrl = isStaging ? stagingBaseUrl : productionBaseUrl;
+  // Only the reviewed red Steps candidate uses its distinct policy.
+  // Release is blocked until this exact bundled page is publicly served.
+  static const privacyPolicyUrl = isStaging && stagingHealthPermissionCandidate
+      ? 'https://jottracker.com/tabs-staging-privacy.html'
+      : 'https://api.jottracker.com/privacy.html';
 
   /// Strictly canonical dedicated staging HTTPS origin: no user info, path, port,
   /// query, fragment, fallback, or arbitrary host.

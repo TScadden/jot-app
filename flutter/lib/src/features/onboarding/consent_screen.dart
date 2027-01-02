@@ -1,3 +1,4 @@
+import 'package:tabs_lab/src/data/tabs_environment.dart';
 import 'package:flutter/material.dart';
 import '../settings/optional_analytics_link.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -293,7 +294,7 @@ class OnboardingConsentScreen extends StatelessWidget {
                   ),
                   GestureDetector(
                     onTap: () =>
-                        _openUrl('https://api.jottracker.com/privacy.html'),
+                        _openUrl(TabsEnvironment.privacyPolicyUrl),
                     child: const Text(
                       'Privacy Policy',
                       style: TextStyle(

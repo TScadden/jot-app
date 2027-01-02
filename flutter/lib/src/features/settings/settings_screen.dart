@@ -1,3 +1,4 @@
+import 'package:tabs_lab/src/data/tabs_environment.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -2292,7 +2293,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       const SizedBox(height: 20),
       SettingsFooter(
         onTerms: () => _openUrl('https://api.jottracker.com/terms.html'),
-        onPrivacy: () => _openUrl('https://api.jottracker.com/privacy.html'),
+        onPrivacy: () => _openUrl(TabsEnvironment.privacyPolicyUrl),
         onLicenses: _openLicenses,
         onInstagram: () => _openUrl('https://www.instagram.com/tabs_app'),
         onReddit: () => _openUrl('https://www.reddit.com/u/TabsApp/s/3PpiZ6c5fN'),

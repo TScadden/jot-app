@@ -1,0 +1,174 @@
+# Separate red READ_STEPS-only archive. The ordinary no-health staging
+# archive remains untouched. Manual exact-main dispatch; never publishes.
+name: Tabs Staging Health Connect Steps signed archive (no publish)
+on:
+  workflow_dispatch:
+    inputs:
+      expected_main_sha:
+        description: 'Exact reviewed main commit SHA (40 lowercase hex)'
+        required: true
+        type: string
+      version_code:
+        description: 'Unused version code verified for the separate red Internal listing'
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: tabs-staging-health-archive
+  cancel-in-progress: false
+jobs:
+  verified-main:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify exact manually selected main and test gate logic
+        env:
+          EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
+        run: |
+          set -euo pipefail
+          [ "$EXPECTED_MAIN_SHA" = "$GITHUB_SHA" ]
+          python3 -m unittest discover -s .github/scripts -p test_verified_main.py
+          python3 -m unittest discover -s .github/scripts -p test_verify_staging_health_archive.py
+      - name: Require successful exact-main Flutter run
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/verified_main.py
+  fixture:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/verify-staging-health-archive-fixture.yml
+    permissions:
+      contents: read
+  staging-health:
+    needs: [verified-main, fixture]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: tabs-staging
+    env:
+      EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
+      VERSION_CODE: ${{ inputs.version_code }}
+      STAGING_HOST: ${{ secrets.TABS_STAGING_APPROVED_HOST }}
+      STAGING_URL: ${{ secrets.TABS_STAGING_API_URL }}
+      STAGING_CERT_SHA256: ${{ vars.TABS_STAGING_UPLOAD_CERT_SHA256 }}
+      STAGING_HEALTH_REVIEWED_SHA: ${{ vars.TABS_STAGING_HEALTH_REVIEWED_SHA }}
+      STAGING_HEALTH_PLAY_DECLARATION_CONFIRMED: ${{ vars.TABS_STAGING_HEALTH_PLAY_DECLARATION_CONFIRMED }}
+      STAGING_HEALTH_PROMPT_COPY_CONFIRMED: ${{ vars.TABS_STAGING_HEALTH_PROMPT_COPY_CONFIRMED }}
+      STAGING_HEALTH_LOCAL_PREVIEW_COPY_CONFIRMED: ${{ vars.TABS_STAGING_HEALTH_LOCAL_PREVIEW_COPY_CONFIRMED }}
+      STAGING_HEALTH_PRIVACY_POLICY_CONFIRMED: ${{ vars.TABS_STAGING_HEALTH_PRIVACY_POLICY_CONFIRMED }}
+      STAGING_HEALTH_POLICY_URL: ${{ vars.TABS_STAGING_HEALTH_POLICY_URL }}
+      STAGING_HEALTH_POLICY_SHA256: ${{ vars.TABS_STAGING_HEALTH_POLICY_SHA256 }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify exact real stage origin, owner-reviewed SHA, separate fingerprint and Play attestations
+        run: python3 .github/scripts/verify_staging_health_archive.py config
+      - name: Verify live public red privacy page is exactly the bundled rationale, without redirects
+        run: |
+          set -euo pipefail
+          CODE=$(curl --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 30 --max-redirs 0 --output "$RUNNER_TEMP/red-policy.html" --write-out '%{http_code}' "$STAGING_HEALTH_POLICY_URL")
+          [ "$CODE" = 200 ]
+          python3 .github/scripts/verify_staging_health_archive.py policy-match --download "$RUNNER_TEMP/red-policy.html"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - name: Cache Gradle dependencies only (not signing files or build outputs)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+          key: tabs-android-deps-${{ runner.os }}-${{ hashFiles('flutter/pubspec.lock', 'flutter/android/**/*.gradle*', 'flutter/android/gradle/wrapper/gradle-wrapper.properties') }}
+      - name: Restore separate upload key runner-locally and verify approved fingerprint before build
+        env:
+          STAGING_KEYSTORE: ${{ secrets.TABS_STAGING_UPLOAD_KEYSTORE_BASE64 }}
+          STAGING_PASSWORD: ${{ secrets.TABS_STAGING_UPLOAD_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [ -n "$STAGING_KEYSTORE" ] && [ -n "$STAGING_PASSWORD" ]
+          umask 077
+          printf '%s' "$STAGING_KEYSTORE" | base64 -d > "$RUNNER_TEMP/tabs-staging-health-upload.keystore"
+          ACTUAL=$(keytool -list -v -keystore "$RUNNER_TEMP/tabs-staging-health-upload.keystore" -alias tabs-staging-upload -storepass:env STAGING_PASSWORD | grep -i 'SHA256:' | awk '{print $2}')
+          [ "$ACTUAL" = "$STAGING_CERT_SHA256" ]
+          cp flutter/android/gradle.properties "$RUNNER_TEMP/staging-gradle.properties.original"
+          {
+            printf '\ntabsStagingUpload.storeFile=%s/tabs-staging-health-upload.keystore\n' "$RUNNER_TEMP"
+            printf 'tabsStagingUpload.storePassword=%s\n' "$STAGING_PASSWORD"
+            printf 'tabsStagingUpload.keyPassword=%s\n' "$STAGING_PASSWORD"
+            printf 'tabsStagingUpload.keyAlias=tabs-staging-upload\n'
+          } >> flutter/android/gradle.properties
+          chmod 600 flutter/android/gradle.properties
+      - working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+      - name: Build approved separate red Steps-only AAB and verification APK
+        working-directory: flutter
+        env:
+          ORG_GRADLE_PROJECT_tabsStagingHealthPromptCandidate: approved
+          ORG_GRADLE_PROJECT_tabsStagingHealthLocalPreviewCandidate: "true"
+          ORG_GRADLE_PROJECT_tabsStagingHealthPlayDeclarationConfirmed: ${{ vars.TABS_STAGING_HEALTH_PLAY_DECLARATION_CONFIRMED }}
+          ORG_GRADLE_PROJECT_tabsStagingHealthPromptCopyConfirmed: ${{ vars.TABS_STAGING_HEALTH_PROMPT_COPY_CONFIRMED }}
+          ORG_GRADLE_PROJECT_tabsStagingHealthLocalPreviewCopyConfirmed: ${{ vars.TABS_STAGING_HEALTH_LOCAL_PREVIEW_COPY_CONFIRMED }}
+        run: |
+          set -euo pipefail
+          args=(--release --flavor staging --build-number "$VERSION_CODE" --build-name "$VERSION_CODE" --dart-define=TABS_ENVIRONMENT=staging --dart-define="TABS_STAGING_APPROVED_HOST=$STAGING_HOST" --dart-define="TABS_STAGING_API_URL=$STAGING_URL" --dart-define=TABS_STAGING_HC_PERMISSION_CANDIDATE=true --dart-define=TABS_STAGING_HC_LOCAL_PREVIEW_CANDIDATE=true)
+          flutter build appbundle "${args[@]}"
+          flutter build apk "${args[@]}"
+      - name: Verify actual signed APK and AAB, exact permissions, red launcher, rationale and origin
+        run: |
+          set -euo pipefail
+          AAB=flutter/build/app/outputs/bundle/stagingRelease/app-staging-release.aab
+          APK=flutter/build/app/outputs/flutter-apk/app-staging-release.apk
+          AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -1)
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          APKANALYZER=$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/apkanalyzer' | sort -V | tail -1)
+          test -s "$APK" && test -s "$AAB" && test -x "$APKANALYZER"
+          "$APKANALYZER" manifest print "$APK" > "$RUNNER_TEMP/health-apk-manifest.xml"
+          "$AAPT2" dump resources "$APK" > "$RUNNER_TEMP/health-apk-resources.txt"
+          python3 .github/scripts/verify_staging_health_archive.py manifest --xml "$RUNNER_TEMP/health-apk-manifest.xml" --resources "$RUNNER_TEMP/health-apk-resources.txt" --origin "$STAGING_URL" --version "$VERSION_CODE"
+          "$APKSIGNER" verify --print-certs "$APK" > "$RUNNER_TEMP/health-apk-signature.txt"
+          APK_CERT=$(sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' "$RUNNER_TEMP/health-apk-signature.txt" | tr '[:lower:]' '[:upper:]')
+          [ "$APK_CERT" = "$(tr -d ':' <<< "$STAGING_CERT_SHA256")" ]
+          BT="$RUNNER_TEMP/staging-health-bundletool.jar"
+          curl -fsSL --proto '=https' -o "$BT" https://github.com/google/bundletool/releases/download/1.18.2/bundletool-all-1.18.2.jar
+          echo "378b5434cd1378bef6b2bc527b8c7f0ff2584b273830335bce54d6d0813c8584  $BT" | sha256sum -c -
+          java -jar "$BT" dump manifest --bundle="$AAB" > "$RUNNER_TEMP/health-aab-manifest.xml"
+          python3 .github/scripts/verify_staging_health_archive.py manifest --xml "$RUNNER_TEMP/health-aab-manifest.xml" --resources "$RUNNER_TEMP/health-apk-resources.txt" --origin "$STAGING_URL" --version "$VERSION_CODE"
+          jarsigner -verify "$AAB" > "$RUNNER_TEMP/health-aab-signature.txt"
+          grep -qi 'jar verified' "$RUNNER_TEMP/health-aab-signature.txt"
+          if grep -qi 'unsigned entries' "$RUNNER_TEMP/health-aab-signature.txt"; then exit 1; fi
+          AAB_CERT=$(keytool -printcert -jarfile "$AAB" | grep -i 'SHA256:' | awk '{print $2}')
+          [ "$AAB_CERT" = "$STAGING_CERT_SHA256" ]
+      - name: Verify packaged public rationale and reject bundled signing material
+        env:
+          STAGING_KEYSTORE: ${{ secrets.TABS_STAGING_UPLOAD_KEYSTORE_BASE64 }}
+          STAGING_PASSWORD: ${{ secrets.TABS_STAGING_UPLOAD_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/verify_staging_health_archive.py bundle --scan-secrets --file flutter/build/app/outputs/flutter-apk/app-staging-release.apk
+          python3 .github/scripts/verify_staging_health_archive.py bundle --scan-secrets --file flutter/build/app/outputs/bundle/stagingRelease/app-staging-release.aab
+      - name: Clean signing files before any artifact archive
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/tabs-staging-health-upload.keystore"
+          if [ -f "$RUNNER_TEMP/staging-gradle.properties.original" ]; then
+            mv "$RUNNER_TEMP/staging-gradle.properties.original" flutter/android/gradle.properties
+          fi
+      - name: Archive verified red Health Connect AAB only (never publish)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Tabs-Staging-HEALTH-STEPS-INTERNAL-ONLY-${{ env.VERSION_CODE }}
+          path: flutter/build/app/outputs/bundle/stagingRelease/app-staging-release.aab
+          if-no-files-found: error

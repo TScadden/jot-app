@@ -31,6 +31,13 @@ const fixtureHost = 'tabs-staging.example.test';
 const fixtureUrl = 'https://$fixtureHost';
 
 void main() {
+  test('candidate red policy URL is separate while ordinary builds keep current policy', () {
+    expect(TabsEnvironment.privacyPolicyUrl,
+      TabsEnvironment.isStaging && TabsEnvironment.stagingHealthPermissionCandidate
+        ? 'https://jottracker.com/tabs-staging-privacy.html'
+        : 'https://api.jottracker.com/privacy.html');
+  });
+
 
   testWidgets('staging Settings and onboarding health entry points',
       (tester) async {

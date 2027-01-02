@@ -421,7 +421,7 @@ class _LoginScreenState extends State<LoginScreen> {
               openTerms: () => _openLegalPage(
                 'https://api.jottracker.com/terms.html'),
               openPrivacy: () => _openLegalPage(
-                'https://api.jottracker.com/privacy.html'),
+                TabsEnvironment.privacyPolicyUrl),
             ),
           ),
         ),
@@ -1460,7 +1460,7 @@ class _LoginScreenState extends State<LoginScreen> {
         Text(' and ', style: base),
         GestureDetector(
           onTap: () =>
-              _openLegalPage('https://api.jottracker.com/privacy.html'),
+              _openLegalPage(TabsEnvironment.privacyPolicyUrl),
           child: Text('Privacy Policy', style: link),
         ),
         Text('.', style: base),

@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
-    <!-- Separate opt-in Steps prompt artifact. Normal staging manifest stays unchanged.
-         This candidate has no record reads, imports, background/history or AI. -->
+    <!-- Separate opt-in Steps artifact. The prompt is permission-only; the
+         independently approved preview is one local aggregate, never import/sync/AI. -->
     <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND" tools:node="remove" />
     <uses-permission android:name="android.permission.health.READ_HEART_RATE" tools:node="remove" />
     <uses-permission android:name="android.permission.health.READ_SLEEP" tools:node="remove" />
@@ -37,8 +37,31 @@
         <service android:name=".WatchNoteListener" tools:node="remove" />
         <service android:name=".WatchRefreshListener" tools:node="remove" />
         <activity android:name=".MainActivity">
+            <!-- Remove inherited rationale filters (but keep the launcher). -->
+            <intent-filter tools:node="removeAll" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
             <meta-data android:name="health_permissions" android:resource="@array/staging_health_prompt_permissions" tools:replace="android:resource" />
         </activity>
+        <activity android:name=".StagingHealthRationaleActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar">
+            <intent-filter>
+                <action android:name="androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <activity-alias android:name=".StagingHealthPermissionUsageActivity"
+            android:exported="true"
+            android:targetActivity=".StagingHealthRationaleActivity"
+            android:permission="android.permission.START_VIEW_PERMISSION_USAGE">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW_PERMISSION_USAGE" />
+                <category android:name="android.intent.category.HEALTH_PERMISSIONS" />
+            </intent-filter>
+        </activity-alias>
         <meta-data android:name="tabs_staging_health_prompt_candidate" android:value="true" />
         <meta-data android:name="tabs_staging_health_local_preview_candidate" android:value="${tabsStagingHealthLocalPreviewCandidate}" />
         <meta-data android:name="tabs_staging_health_prompt_origin" android:value="${tabsStagingHealthPromptOrigin}" />
