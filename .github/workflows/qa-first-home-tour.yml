@@ -22,5 +22,5 @@ jobs:
         working-directory: flutter
       - run: flutter analyze
         working-directory: flutter
-      - run: flutter test test/walkthrough_test.dart test/home_checkin_drop_test.dart test/feeling_checkin_r21_test.dart test/universal_onboarding_actual_capture_test.dart --reporter expanded
+      - run: flutter test test/walkthrough_test.dart test/home_checkin_drop_test.dart test/feeling_checkin_r21_test.dart test/universal_onboarding_actual_capture_test.dart test/launch_perf_r60_test.dart --reporter expanded
         working-directory: flutter
