@@ -32,6 +32,14 @@ import 'test_helpers.dart';
 class _DemoAuth extends AuthApiClient {
   _DemoAuth() : super(client: MockClient((_) async => http.Response('{}', 404)));
   int calls = 0;
+  int loginCalls = 0;
+
+  @override
+  Future<LoginResult> login({required String email, required String password}) async {
+    loginCalls++;
+    return LoginSuccess(email: email, token: 'returning-preview-fixture',
+        refreshToken: 'returning-preview-refresh', emailVerified: true);
+  }
 
   @override
   Future<LoginResult> register({
@@ -64,11 +72,25 @@ class _DemoBackend extends TabsBackend {
       );
   int verifies = 0;
   bool holdHomePull = false;
+  bool existingLogin = false;
   final homePull = Completer<Map<String, dynamic>?>();
 
   @override
-  Future<Map<String, dynamic>?> fetchSyncPull() => holdHomePull
-      ? homePull.future : super.fetchSyncPull();
+  Future<Map<String, dynamic>?> fetchSyncPull() async {
+    if (holdHomePull) return homePull.future;
+    if (existingLogin) {
+      return {
+        'entries': [
+          {'id': 41, 'categoryId': 6, 'body': 'Feeling: 3/5 Today',
+           'chips': '["Daily Ranking"]', 'manualText': '',
+           'timestamp': DateTime.now().millisecondsSinceEpoch},
+        ],
+        'categories': [{'id': 6, 'name': 'Mood & Energy', 'isDefault': true}],
+        'profile': {'onboardingComplete': true},
+      };
+    }
+    return super.fetchSyncPull();
+  }
 
   @override
   Future<VerifyEmailOutcome> verifyEmailCode(String code) async {
@@ -302,6 +324,7 @@ void main() {
     expect(outbox.staged?.containsKey('conditions'), false);
     expect(outbox.staged?['userContext'],
       'Tracking goals: Sleep, Symptoms.\n\n$sample');
+    expect(await store.getFlow3Completed(), isTrue);
     await pumpUntil(find.byKey(const ValueKey('walkthrough_start')));
     expect(backend.homePull.isCompleted, false);
     expect(find.byType(HomeCheckInStrip), findsOneWidget);
@@ -328,6 +351,41 @@ void main() {
     expect(find.byType(AnimatedSpotlight), findsNothing);
     expect(find.byType(HomeCheckInStrip), findsOneWidget);
     await capture('11-real-home');
+    expect(await store.getWalkthroughShown(), isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+
+    // A returning account uses the actual login entrypoint, not
+    // _onOnboardingComplete. Even if first-run flags are present,
+    // finishing real onboarding was the only automatic tour trigger.
+    final returningSession = FakeSessionStore();
+    final returningBackend = _DemoBackend(returningSession)..existingLogin = true;
+    await tester.pumpWidget(MaterialApp(
+      theme: notelDarkTheme(),
+      home: AppFlow(
+        universalOnboarding: true, banditWelcome: true,
+        bootstrapSession: (email: null), authApi: auth,
+        sessionStore: returningSession, onboardingStore: store,
+        onboardingSyncOutbox: outbox, tabsBackend: returningBackend,
+        healthConnectService: _DemoHealth(), notificationService: notifications,
+      ),
+    ));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 5));
+    await pumpUntil(find.text('Welcome\n' 'to Tabs'));
+    await tap(find.byKey(const ValueKey('welcome_email')));
+    await pumpUntil(find.byKey(const ValueKey('welcome_choose_login')));
+    await tap(find.byKey(const ValueKey('welcome_choose_login')));
+    await pumpUntil(find.text('Welcome Back'));
+    await tester.enterText(find.byType(TextField).at(0), 'demo@example.test');
+    await tester.enterText(find.byType(TextField).at(1), 'preview-test-only-password');
+    await tap(find.widgetWithText(ElevatedButton, 'Log In'));
+    await pumpUntil(find.byType(HomeScreen));
+    expect(auth.loginCalls, 1);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.byKey(const ValueKey('walkthrough_start')), findsNothing);
+    expect(WalkthroughAnchors.rectOf(WalkthroughSpot.feeling), isNull);
+    expect(find.byType(HomeCheckInStrip), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   });

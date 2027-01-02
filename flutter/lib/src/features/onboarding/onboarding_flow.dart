@@ -335,6 +335,10 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
       if (!staged) throw StateError('Onboarding sync could not be queued');
       if (!mounted) return;
       await _store.setFlow3NotifPromptShown(true);
+      // The universal signup path has its own notification screen,
+      // but still needs the one-time first-Home walkthrough. The old
+      // setup-loading completion already stamps this same flag.
+      await _store.setFlow3Completed(true);
       await _store.setOnboardingComplete(true);
       await _store.clearStepMarker();
       if (!mounted) return;
