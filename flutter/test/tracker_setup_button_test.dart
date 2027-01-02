@@ -16,6 +16,8 @@ void main() {
     bool unavailable = false,
     bool connected = false,
     bool stagingHealthDisabled = false,
+    bool stagingPreAccount = false,
+    Future<void> Function(HealthPickerSource)? stagingPermissionTest,
     Future<void> Function()? request,
     VoidCallback? skip,
     HealthPickerVerifier? verifier,
@@ -27,6 +29,8 @@ void main() {
           canRequest: !unavailable && !connected,
           unavailable: unavailable,
           stagingHealthDisabled: stagingHealthDisabled,
+          stagingPreAccount: stagingPreAccount,
+          stagingPermissionTest: stagingPermissionTest,
           isConnected: connected,
           onContinue: request ?? () async {},
           onSkip: skip ?? () {},
@@ -253,6 +257,51 @@ void main() {
     expect(find.byKey(const ValueKey('health_picker_permission')), findsNothing);
     await tester.tap(find.text('Done'));
     expect(requests, 0);
+  });
+
+  testWidgets('all Android staging provider guides use guarded Steps entry, never normal source read',
+      (tester) async {
+    final prompts = <HealthPickerSource>[];
+    var normal = 0;
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(420, 1000);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(app(
+      stagingHealthDisabled: true,
+      unavailable: true,
+      stagingPermissionTest: (source) async { prompts.add(source); },
+      request: () async { normal++; },
+    ));
+    for (final item in HealthPickerSource.values) {
+      await tester.scrollUntilVisible(source(item), 150);
+      await tester.tap(source(item));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('does not connect a tracker account'), findsOneWidget);
+      expect(find.byKey(const ValueKey('health_picker_permission')), findsNothing);
+      expect(find.text('Check for data'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('staging_health_permission_test')));
+      await tester.pumpAndSettle();
+    }
+    expect(prompts, HealthPickerSource.values);
+    expect(normal, 0);
+  });
+
+  testWidgets('pre-account staging guide explains sign in and does not expose permission',
+      (tester) async {
+    var prompts = 0;
+    await tester.pumpWidget(app(
+      stagingHealthDisabled: true,
+      stagingPreAccount: true,
+      unavailable: true,
+      stagingPermissionTest: (_) async { prompts++; },
+    ));
+    await tester.tap(source(HealthPickerSource.oura));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Sign in to your verified staging founder account'), findsOneWidget);
+    expect(find.byKey(const ValueKey('staging_health_permission_test')), findsNothing);
+    expect(find.byKey(const ValueKey('health_picker_permission')), findsNothing);
+    expect(prompts, 0);
   });
 
   testWidgets('an unavailable phone hub never starts a permission prompt',

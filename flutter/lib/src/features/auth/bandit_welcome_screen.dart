@@ -112,7 +112,9 @@ class BanditWelcomeScreen extends StatelessWidget {
                                   ),
                                   const SizedBox(height: 10),
                                   if (TabsEnvironment.isStaging)
-                                    const Text('Tabs Staging: use a separate test account and synthetic data only.',
+                                    const Text(TabsEnvironment.stagingHealthLocalPreviewCandidate
+                                          ? 'Tabs Staging: use your separate test account and synthetic records. The optional Steps preview stays on this phone.'
+                                          : 'Tabs Staging: use a separate test account and synthetic data only.',
                                       style: TextStyle(color: _white, fontSize: 16, height: 1.35)),
                                   if (!TabsEnvironment.isStaging)
                                   const Text(
