@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
+import 'package:tabs_lab/src/data/tabs_environment.dart';
+import 'package:tabs_lab/src/features/connections/staging_health_permission_test_dialog.dart';
 import 'package:tabs_lab/src/features/connections/tracker_setup_button.dart';
 import 'package:tabs_lab/src/features/connections/health_connect_disclosure.dart';
 import 'package:tabs_lab/src/features/onboarding/onboarding_header.dart';
@@ -412,6 +414,14 @@ class _OnboardingConnectionsScreenState
                     unavailable: _iosUnavailable ||
                         _status == HealthConnectStatus.unavailable,
                     onContinue: _onConnectTap,
+                    stagingPreAccount: widget.preAccount,
+                    stagingPermissionTest: TabsEnvironment.isStaging &&
+                            TabsEnvironment.stagingHealthPermissionCandidate &&
+                            !widget.preAccount
+                        ? (source) => showStagingHealthPermissionTest(context,
+                            sessionStore: widget.sessionStore,
+                            trackerSource: source)
+                        : null,
                     // Preserve the existing legacy skip warning and the
                     // Android settings handoff; this is a visual picker only.
                     onSkip: themedLegacy && !_connected && !_iosUnavailable
@@ -420,7 +430,8 @@ class _OnboardingConnectionsScreenState
                     skipLabel: themedLegacy && (_connected || _iosUnavailable)
                         ? 'Next'
                         : null,
-                    onManageAccess: themedLegacy && !_service.isIOS && !_connected
+                    onManageAccess: !TabsEnvironment.isStaging &&
+                            themedLegacy && !_service.isIOS && !_connected
                         ? _onManageInSettings
                         : null,
                     verifySource: widget.preAccount ? null : _verifyTracker,
