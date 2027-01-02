@@ -3660,6 +3660,7 @@ class _AppFlowState extends State<AppFlow>
           )
         else
           MainShell(email: _loggedInEmail,
+              homeBackend: widget.tabsBackend,
               weatherApi: widget.weatherApi,
               locationService: widget.locationService,
               healthConnectService: widget.healthConnectService,

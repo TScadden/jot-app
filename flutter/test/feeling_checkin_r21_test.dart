@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -12,6 +13,7 @@ import 'package:tabs_lab/src/data/weather_api.dart';
 import 'package:tabs_lab/src/features/home/feeling_checkin_card.dart';
 import 'package:tabs_lab/src/features/home/home_checkin_strip.dart';
 import 'package:tabs_lab/src/features/home/home_screen.dart';
+import 'package:tabs_lab/src/features/onboarding/walkthrough/walkthrough_anchors.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 import 'test_helpers.dart';
@@ -373,10 +375,11 @@ void main() {
       }),
     );
 
-    Future<void> pumpHome(WidgetTester tester, TabsBackend backend) async {
+    Future<void> pumpHome(WidgetTester tester, TabsBackend backend, {String? email}) async {
       await tester.pumpWidget(
         MaterialApp(
           home: HomeScreen(
+            email: email,
             weatherApi: weather(),
             tabsBackend: backend,
             logEntryOutbox: LogEntryOutbox.instance,
@@ -501,5 +504,117 @@ void main() {
       expect(find.text('How are you feeling?'), findsNothing);
       expect(find.byType(HomeScreen), findsOneWidget);
     });
+
+    testWidgets('signed-in unresolved category keeps real 1–5 retryable; only durable save reveals Bandit',
+        (tester) async {
+      const email = 'new-owner@example.test';
+      final session = FakeSessionStore()..email = email..token = 'new-fixture';
+      var categoryReady = false;
+      var failDisk = true;
+      var writes = 0;
+      final disk = <String, String>{};
+      LogEntryOutbox.instance.debugSetStore(
+        read: (k) async => disk[k],
+        write: (k, v) async {
+          if (failDisk) throw StateError('synthetic disk unavailable');
+          disk[k] = v;
+        },
+        delete: (k) async { disk.remove(k); },
+      );
+      final backend = TabsBackend(
+        sessionStore: session,
+        client: MockClient((request) async {
+          if (request.url.path == '/api/sync/pull') {
+            return http.Response(jsonEncode({
+              'entries': [],
+              'categories': [
+                if (categoryReady) {'id': 6, 'name': 'Mood & Energy', 'isDefault': true},
+              ],
+              'profile': <String, dynamic>{},
+            }), 200);
+          }
+          if (request.url.path == '/api/sync/entries' && request.method == 'POST') {
+            writes++;
+            final row = (jsonDecode(request.body)['entries'] as List).single;
+            expect(row['categoryId'], 6);
+            expect(row['body'], 'Feeling: 3/5 Today');
+            return http.Response('{}', 200);
+          }
+          return http.Response('{}', 404);
+        }),
+      );
+      await pumpHome(tester, backend, email: email);
+      final chip = find.byKey(const ValueKey('home_checkin_number_3'));
+      expect(chip, findsOneWidget);
+      expect(WalkthroughAnchors.rectOf(WalkthroughSpot.feeling), isNotNull);
+      await tester.tap(chip);
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(chip, findsOneWidget);
+      expect(writes, 0);
+      expect(find.text("Couldn't save your check-in. Please try again."), findsOneWidget);
+
+      categoryReady = true;
+      backend.invalidateSyncPull();
+      await tester.tap(chip);
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(chip, findsOneWidget, reason: 'local disk failure is not a ranking');
+      expect(writes, 0);
+
+      failDisk = false;
+      await tester.tap(chip);
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(writes, 1);
+      expect(chip, findsNothing);
+      expect(WalkthroughAnchors.rectOf(WalkthroughSpot.feeling), isNull);
+      expect(find.text('Morning Score: 3 · Average'), findsOneWidget);
+    });
+
+    testWidgets('owner change clears old ranking and rejects delayed old-owner read',
+        (tester) async {
+      const first = 'first-owner@example.test';
+      const next = 'next-owner@example.test';
+      final session = FakeSessionStore()..email = first..token = 'first-fixture';
+      final delayed = Completer<http.Response>();
+      var posts = 0;
+      Map<String, dynamic> body({required bool checked}) => {
+        'entries': [
+          if (checked) {
+            'id': 41, 'categoryId': 6, 'body': 'Feeling: 5/5 Today',
+            'chips': '["Daily Ranking"]', 'manualText': '',
+            'timestamp': DateTime.now().millisecondsSinceEpoch,
+          },
+        ],
+        'categories': [{'id': 6, 'name': 'Mood & Energy', 'isDefault': true}],
+        'profile': <String, dynamic>{},
+      };
+      final backend = TabsBackend(
+        sessionStore: session,
+        client: MockClient((request) async {
+          if (request.url.path == '/api/sync/pull') {
+            if (request.headers['Authorization'] == 'Bearer first-fixture') return delayed.future;
+            return http.Response(jsonEncode(body(checked: false)), 200);
+          }
+          if (request.url.path == '/api/sync/entries') posts++;
+          return http.Response('{}', 404);
+        }),
+      );
+      await pumpHome(tester, backend, email: first);
+      expect(find.byType(HomeCheckInStrip), findsOneWidget);
+      await session.saveSession(token: 'next-fixture', refreshToken: 'next-refresh', email: next);
+      await pumpHome(tester, backend, email: next);
+      delayed.complete(http.Response(jsonEncode(body(checked: true)), 200));
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(find.byType(HomeCheckInStrip), findsOneWidget);
+      expect(find.text('Morning Score: 5 · Really good'), findsNothing);
+      expect(WalkthroughAnchors.rectOf(WalkthroughSpot.feeling), isNotNull);
+      expect(posts, 0);
+    });
+
   });
 }

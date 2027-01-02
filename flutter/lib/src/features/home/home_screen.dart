@@ -439,6 +439,29 @@ class _HomeScreenState extends State<HomeScreen>
   /// keeps the card hidden — the honest state, never a guess.
   bool _feelingVisible = false;
 
+  // Day of the last owner-scoped, confirmed entry base. A new day
+  // or a new account must resolve independently before accepting a tap.
+  String? _checkInEvidenceDay;
+
+  String? get _checkInOwner => widget.email?.trim().toLowerCase();
+  DateTime get _operativeCheckInStart =>
+      _grace?.activeWindow?.closingDayStart ?? feelingDayStart(DateTime.now());
+  String get _operativeCheckInDay => dateStrOf(_operativeCheckInStart);
+
+  bool get _headerShowsCheckIn {
+    final owner = _checkInOwner;
+    if (owner == null || owner.isEmpty) return _feelingVisible;
+    final record = _checkInToday;
+    if (record == null || _todayRanking == null ||
+        _headsUpCheckInSession?.owner != owner) {
+      return true;
+    }
+    final start = _operativeCheckInStart.millisecondsSinceEpoch;
+    final end = (_grace?.activeWindow?.deadline ??
+        feelingDayEnd(_operativeCheckInStart)).millisecondsSinceEpoch;
+    return record.timestamp < start || record.timestamp >= end;
+  }
+
   /// Home mock redesign (Dec 18, 2026): the three vitals rings'
   /// metrics, left to right; swapped by tapping a ring and kept in
   /// [SettingsStore.homeRingMetricsKey].
@@ -746,6 +769,8 @@ class _HomeScreenState extends State<HomeScreen>
     // points is the recorded D14 contract).
     if (state == AppLifecycleState.resumed && mounted) {
       _queueSummaryCompletionEvaluation();
+      _deriveFromMerged();
+      unawaited(_loadCheckInState());
       _batteryRetryPermissionBlocked = false;
       unawaited(_refreshEnergyBattery());
     } else {
@@ -761,6 +786,28 @@ class _HomeScreenState extends State<HomeScreen>
   /// `setState` for the part-file extensions, which may not call the
   /// protected member directly.
   void _update(VoidCallback fn) => setState(fn);
+
+  @override
+  void didUpdateWidget(covariant HomeScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.email?.trim().toLowerCase() != _checkInOwner) {
+      // A kept-alive Home can be rebuilt for another account. Discard
+      // all prior check-in evidence before rendering or staging a tap.
+      _checkInLoadGeneration++;
+      _feelingVisible = false;
+      _feelingCategoryId = null;
+      _flareCategoryId = null;
+      _checkInToday = null;
+      _flareToday = null;
+      _goodToday = null;
+      _checkInAnnouncement = null;
+      _mergedEntries = const [];
+      _knownEntryBase = false;
+      _checkInEvidenceDay = null;
+      _headsUpCheckInSession = null;
+      unawaited(_loadCheckInState());
+    }
+  }
 
   @override
   void initState() {
@@ -957,6 +1004,8 @@ class _HomeScreenState extends State<HomeScreen>
   /// The outbox changed: re-derive from the local merged view.
   void _onCheckInOutboxChanged() {
     if (!mounted) return;
+    final owner = _checkInOwner;
+    if (owner != null && _outbox.ownerEmail != owner) return;
     _deriveCheckInState(_mergedEntries);
     // Any log-entry commit is a D11 completion trigger (the
     // check-in commit rides this same listener).
@@ -970,24 +1019,71 @@ class _HomeScreenState extends State<HomeScreen>
   Future<void> _onFeelingSelect(int level) async {
     if (level < 1 || level > 5 || _feelingTapInFlight) return;
     _feelingTapInFlight = true;
+    final owner = _checkInOwner;
+    ({String owner, int generation})? session;
+    bool stillThisOwner() => mounted && _checkInOwner == owner;
+    void retryMessage() {
+      if (stillThisOwner()) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(content: Text("Couldn't save your check-in. Please try again.")),
+        );
+      }
+    }
     try {
-      final result = await _commitRanking(level);
-      if (result == null || !mounted) return;
+      if (owner != null && owner.isNotEmpty) {
+        session = await _backend.captureCoachActionSession();
+        if (!stillThisOwner() || session?.owner != owner) return;
+        if (_feelingCategoryId == null || !_knownEntryBase ||
+            _checkInEvidenceDay != _operativeCheckInDay ||
+            !_outbox.isLoaded || _outbox.ownerEmail != owner ||
+            _headsUpCheckInSession != session) {
+          _backend.invalidateSyncPull();
+          await _loadCheckInState();
+        }
+        if (!stillThisOwner() ||
+            await _backend.captureCoachActionSession() != session) {
+          return;
+        }
+        if (!_headerShowsCheckIn) return; // already answered elsewhere
+        if (_feelingCategoryId == null || !_knownEntryBase ||
+            _checkInEvidenceDay != _operativeCheckInDay ||
+            !_outbox.isLoaded || _outbox.ownerEmail != owner ||
+            _headsUpCheckInSession != session) {
+          retryMessage();
+          return;
+        }
+      }
+      final activeSession = session;
+      final result = activeSession == null
+          ? await _commitRanking(level)
+          : await TabsBackend.forSession(activeSession.generation,
+              () => _commitRanking(level, session: activeSession));
+      if (!stillThisOwner()) return;
+      if (activeSession != null &&
+          await _backend.captureCoachActionSession() != activeSession) {
+        return;
+      }
+      if (result == null || !mounted) {
+        retryMessage();
+        return;
+      }
       // A pre-existing check-in (double-tap / logged elsewhere)
       // opens no follow-ups — its own flow already ran.
       if (!result.created) return;
       if (level <= 2) {
-        await _runLowFollowUp(level);
+        await _runLowFollowUp(level, session: activeSession);
       } else if (level >= 4) {
         await showCheckInGoodSheet(
           context: context,
-          onCommit: _commitGood,
+          onCommit: (options) => _commitGood(options, session: activeSession),
         );
-        if (mounted) _deriveCheckInState(_mergedEntries);
+        if (await _checkInSessionStillCurrent(activeSession)) {
+          _deriveCheckInState(_mergedEntries);
+        }
       }
     } catch (_) {
-      // The card/summary keep their derived state; a failed stage
-      // changed no logged state.
+      // A failed stage changes no logged state; leave the input retryable.
+      retryMessage();
     } finally {
       if (mounted) {
         setState(() => _feelingTapInFlight = false);
@@ -1000,14 +1096,19 @@ class _HomeScreenState extends State<HomeScreen>
   /// One good-day record per energy day, amended in place, in the
   /// check-in's Mood & Energy category. Returns true only when the
   /// LOCAL stage succeeded (Juno Item 11).
-  Future<bool> _commitGood(List<String> options) async {
-    if (_goodCommitInFlight) return false;
+  Future<bool> _commitGood(List<String> options, {
+    ({String owner, int generation})? session,
+  }) async {
+    if (_goodCommitInFlight || !await _checkInSessionStillCurrent(session)) {
+      return false;
+    }
     if (options.isEmpty) return false;
     final categoryId = _feelingCategoryId;
     if (categoryId == null) return false;
     _goodCommitInFlight = true;
     try {
-      final ctx = await _freshCommitContext();
+      final ctx = await _freshCommitContext(session: session);
+      if (!await _checkInSessionStillCurrent(session)) return false;
       final resolvedId = _feelingCategoryId ?? categoryId;
       final existing =
           findGoodRecord(ctx.merged, moodCategoryId: resolvedId);
@@ -1018,7 +1119,7 @@ class _HomeScreenState extends State<HomeScreen>
         entry = amendGoodEntry(existing, options: ordered);
         serverKnown = _serverKnownFor(existing, ctx);
       } else {
-        final id = await _allocateId();
+        final id = await _allocateCheckInId(session);
         entry = buildGoodEntry(
           id: id,
           categoryId: resolvedId,
@@ -1027,8 +1128,8 @@ class _HomeScreenState extends State<HomeScreen>
         serverKnown = false;
       }
       final ok = await _stageAndApply(entry,
-          serverKnown: serverKnown, fresh: ctx.fresh);
-      if (ok && mounted) {
+          serverKnown: serverKnown, fresh: ctx.fresh, session: session);
+      if (ok && await _checkInSessionStillCurrent(session)) {
         setState(() => _checkInAnnouncement = goodBody(ordered));
       }
       return ok;

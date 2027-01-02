@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:tabs_lab/src/features/onboarding/walkthrough/walkthrough_anchors.dart';
 import 'package:tabs_lab/src/features/home/checkin_summary_card.dart'
     show SummaryFlareOrigin, checkInSummaryLabel;
 import 'package:tabs_lab/src/features/home/feeling_checkin_card.dart'
@@ -295,12 +296,14 @@ class _Falling extends StatelessWidget {
 /// back in. With system animations off it swaps at once.
 class HomeHeaderCenter extends StatefulWidget {
   final bool showCheckIn;
+  final bool anchorCheckIn;
   final ValueChanged<int> onSelect;
   final Widget bandit;
 
   const HomeHeaderCenter({
     super.key,
     required this.showCheckIn,
+    this.anchorCheckIn = false,
     required this.onSelect,
     required this.bandit,
   });
@@ -341,7 +344,7 @@ class _HomeHeaderCenterState extends State<HomeHeaderCenter>
   }
 
   Future<void> _leave() async {
-    if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) {
+    if (_selected == null || (MediaQuery.maybeDisableAnimationsOf(context) ?? false)) {
       _fade.value = 1;
       return;
     }
@@ -371,16 +374,19 @@ class _HomeHeaderCenterState extends State<HomeHeaderCenter>
   Widget build(BuildContext context) {
     final Widget child;
     if (widget.showCheckIn || _dropping) {
-      final strip = FittedBox(
-        fit: BoxFit.scaleDown,
-        child: HomeCheckInStrip(
+      final checks = HomeCheckInStrip(
           onSelect: (level) {
             _selected = level;
             widget.onSelect(level);
           },
           drop: _dropping ? _drop : null,
           selectedLevel: _dropping ? _selected : null,
-        ),
+      );
+      final strip = FittedBox(
+        fit: BoxFit.scaleDown,
+        child: widget.anchorCheckIn && !_dropping
+            ? WalkthroughAnchor(spot: WalkthroughSpot.feeling, child: checks)
+            : checks,
       );
       child = _dropping
           ? IgnorePointer(child: ExcludeSemantics(child: strip))

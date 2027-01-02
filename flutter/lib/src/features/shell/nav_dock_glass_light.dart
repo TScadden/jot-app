@@ -40,6 +40,9 @@ class NavDockLightGlass extends StatelessWidget {
   final DockTab selected;
   final ValueChanged<DockTab> onSelect;
 
+  /// Layout-neutral key for the visible pill, excluding outer padding.
+  final Key? pillKey;
+
   /// The Settings "Show Navigation Bar Labels" preference,
   /// forwarded to [NavDock] exactly as MainShell feeds the
   /// dark-glass path.
@@ -53,6 +56,7 @@ class NavDockLightGlass extends StatelessWidget {
     super.key,
     required this.selected,
     required this.onSelect,
+    this.pillKey,
     this.showLabels = false,
     this.heartSleepMode = HeartSleepMode.heart,
   });
@@ -68,6 +72,7 @@ class NavDockLightGlass extends StatelessWidget {
       showLabels: showLabels,
       heartSleepMode: heartSleepMode,
       liquidGlass: false,
+      pillKey: pillKey,
     );
   }
 }

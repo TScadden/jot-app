@@ -573,7 +573,13 @@ void main() {
       // the streak are no longer on Home.
       expect(find.text('300'), findsOneWidget);
       expect(find.text('7h 00'), findsOneWidget);
-      expect(find.text('3'), findsOneWidget);
+      // The real first-day check-in now paints immediately too;
+      // distinguish its numeral from the independently cached log count.
+      expect(find.descendant(
+        of: find.byKey(const ValueKey('home_logs_tile')),
+        matching: find.text('3'),
+      ), findsOneWidget);
+      expect(find.byKey(const ValueKey('home_checkin_number_3')), findsOneWidget);
       // Trace: seeded-from-cache fired; fresh data has NOT.
       expect(LaunchTrace.instance.has(LaunchTrace.homeSeededFromCache),
           isTrue);

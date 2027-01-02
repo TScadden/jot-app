@@ -107,6 +107,8 @@ class MainShell extends StatefulWidget {
   final String? email;
   final WeatherApiClient? weatherApi;
   final TabsBackend? quickLogBackend;
+  /// Optional injected backend for the actual Home entrypoint tests.
+  final TabsBackend? homeBackend;
 
   /// Injectable for tests; defaults to the real geolocator wrapper.
   final LocationService? locationService;
@@ -152,6 +154,7 @@ class MainShell extends StatefulWidget {
       this.email,
       this.weatherApi,
       this.quickLogBackend,
+      this.homeBackend,
       this.locationService,
       this.healthConnectService,
       this.onLogout,
@@ -597,6 +600,7 @@ class _MainShellState extends State<MainShell>
           weatherApi: widget.weatherApi,
           locationService: widget.locationService,
           healthConnectService: widget.healthConnectService,
+          tabsBackend: widget.homeBackend,
           // Drawer nav fade (founder, Nov 20, 2026): Home reports
           // its drawer's open/close so the dock can fade.
           onDrawerOpenChanged: _onHomeDrawerOpenChanged,
@@ -815,10 +819,9 @@ class _MainShellState extends State<MainShell>
               // (liquidGlass: false) path — the pre-#170 milky
               // glass by construction. The onSelect reseed is
               // shared by all three docks.
-              child: WalkthroughAnchor(
-                spot: WalkthroughSpot.dock,
-                child: switch (_navBarStyle) {
+              child: switch (_navBarStyle) {
                 NavBarStyle.liquidGlass => NavDock(
+                    pillKey: WalkthroughAnchors.keyFor(WalkthroughSpot.dock),
                     selected: _tab,
                     showLabels: _showNavLabels,
                     liquidGlass: true,
@@ -830,6 +833,7 @@ class _MainShellState extends State<MainShell>
                     },
                   ),
                 NavBarStyle.liquidGlassLight => NavDockLightGlass(
+                    pillKey: WalkthroughAnchors.keyFor(WalkthroughSpot.dock),
                     selected: _tab,
                     showLabels: _showNavLabels,
                     heartSleepMode: _heartSleepMode,
@@ -840,6 +844,7 @@ class _MainShellState extends State<MainShell>
                     },
                   ),
                 NavBarStyle.solid => NavDockSolid(
+                    pillKey: WalkthroughAnchors.keyFor(WalkthroughSpot.dock),
                     selected: _tab,
                     showLabels: _showNavLabels,
                     heartSleepMode: _heartSleepMode,
@@ -849,8 +854,7 @@ class _MainShellState extends State<MainShell>
                       _refreshNavBarStyle();
                     },
                   ),
-                },
-              ),
+              },
             ),
           ),
         ),

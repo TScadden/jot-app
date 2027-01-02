@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -19,6 +20,10 @@ import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/auth/email_verification_screen.dart';
 import 'package:tabs_lab/src/features/onboarding/bandit_onboarding_style.dart';
 import 'package:tabs_lab/src/features/home/home_screen.dart';
+import 'package:tabs_lab/src/features/home/home_checkin_strip.dart';
+import 'package:tabs_lab/src/features/onboarding/walkthrough/walkthrough_anchors.dart';
+import 'package:tabs_lab/src/features/onboarding/walkthrough/walkthrough_overlay.dart';
+import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/features/shell/main_shell.dart';
 import 'package:tabs_lab/src/theme/notel_theme.dart';
 
@@ -27,6 +32,14 @@ import 'test_helpers.dart';
 class _DemoAuth extends AuthApiClient {
   _DemoAuth() : super(client: MockClient((_) async => http.Response('{}', 404)));
   int calls = 0;
+  int loginCalls = 0;
+
+  @override
+  Future<LoginResult> login({required String email, required String password}) async {
+    loginCalls++;
+    return LoginSuccess(email: email, token: 'returning-preview-fixture',
+        refreshToken: 'returning-preview-refresh', emailVerified: true);
+  }
 
   @override
   Future<LoginResult> register({
@@ -58,6 +71,27 @@ class _DemoBackend extends TabsBackend {
         client: MockClient((_) async => http.Response('{}', 200)),
       );
   int verifies = 0;
+  bool holdHomePull = false;
+  bool existingLogin = false;
+  final homePull = Completer<Map<String, dynamic>?>();
+
+  @override
+  Future<Map<String, dynamic>?> fetchSyncPull() async {
+    if (holdHomePull) return homePull.future;
+    if (existingLogin) {
+      return {
+        'entries': [
+          {'id': 41, 'categoryId': 6, 'body': 'Feeling: 3/5 Today',
+           'chips': '["Daily Ranking"]', 'manualText': '',
+           'timestamp': DateTime.now().millisecondsSinceEpoch},
+        ],
+        'categories': [{'id': 6, 'name': 'Mood & Energy', 'isDefault': true}],
+        'profile': {'onboardingComplete': true},
+      };
+    }
+    return super.fetchSyncPull();
+  }
+
   @override
   Future<VerifyEmailOutcome> verifyEmailCode(String code) async {
     expect(code, '123456');
@@ -106,6 +140,13 @@ void main() {
     final captureDir = Platform.environment['ONBOARDING_CAPTURE_OUT'];
     final boundaryKey = GlobalKey();
     final storage = <String, String>{};
+    final queueDisk = <String, String>{};
+    LogEntryOutbox.instance
+      ..debugReset()
+      ..debugSetStore(read: (k) async => queueDisk[k],
+          write: (k, v) async { queueDisk[k] = v; },
+          delete: (k) async { queueDisk.remove(k); });
+    addTearDown(LogEntryOutbox.instance.debugReset);
     final store = OnboardingStore.withStorage(
       read: (key) async => storage[key],
       write: (key, value) async { storage[key] = value; },
@@ -272,6 +313,9 @@ void main() {
     await pumpUntil(find.text('Want reminders?'));
     noHomeYet();
     await capture('10-optional-notifications');
+    // Hold the first Home category/entries pull beyond the actual
+    // onboarding transition, not a manually opened tour on settled Home.
+    backend.holdHomePull = true;
     await tap(find.text('Skip for now'));
     await pumpUntil(find.byType(HomeScreen));
     expect(find.byType(MainShell), findsOneWidget);
@@ -280,8 +324,68 @@ void main() {
     expect(outbox.staged?.containsKey('conditions'), false);
     expect(outbox.staged?['userContext'],
       'Tracking goals: Sleep, Symptoms.\n\n$sample');
+    expect(await store.getFlow3Completed(), isTrue);
+    await pumpUntil(find.byKey(const ValueKey('walkthrough_start')));
+    expect(backend.homePull.isCompleted, false);
+    expect(find.byType(HomeCheckInStrip), findsOneWidget);
+    expect(find.byKey(const ValueKey('home_checkin_number_1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('home_checkin_number_5')), findsOneWidget);
+    await capture('11-tour-intro');
+    await tap(find.byKey(const ValueKey('walkthrough_start')));
+    await pumpUntil(find.text('How are you feeling?'));
+    final hole = tester.widget<AnimatedSpotlight>(find.byType(AnimatedSpotlight)).hole;
+    final anchor = WalkthroughAnchors.rectOf(WalkthroughSpot.feeling)!;
+    expect(hole.contains(anchor.center), isTrue);
+    for (var level = 1; level <= 5; level++) {
+      expect(hole.contains(tester.getCenter(find.byKey(ValueKey('home_checkin_number_$level')))), isTrue);
+    }
+    backend.homePull.complete({
+      'entries': <dynamic>[],
+      'categories': [
+        {'id': 6, 'name': 'Mood & Energy', 'isDefault': true},
+      ],
+      'profile': <String, dynamic>{},
+    });
     await tester.pump(const Duration(milliseconds: 600));
+    await tap(find.byKey(const ValueKey('walkthrough_skip')));
+    expect(find.byType(AnimatedSpotlight), findsNothing);
+    expect(find.byType(HomeCheckInStrip), findsOneWidget);
     await capture('11-real-home');
+    expect(await store.getWalkthroughShown(), isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+
+    // A returning account uses the actual login entrypoint, not
+    // _onOnboardingComplete. Even if first-run flags are present,
+    // finishing real onboarding was the only automatic tour trigger.
+    final returningSession = FakeSessionStore();
+    final returningBackend = _DemoBackend(returningSession)..existingLogin = true;
+    await tester.pumpWidget(MaterialApp(
+      theme: notelDarkTheme(),
+      home: AppFlow(
+        universalOnboarding: true, banditWelcome: true,
+        bootstrapSession: (email: null), authApi: auth,
+        sessionStore: returningSession, onboardingStore: store,
+        onboardingSyncOutbox: outbox, tabsBackend: returningBackend,
+        healthConnectService: _DemoHealth(), notificationService: notifications,
+      ),
+    ));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 5));
+    await pumpUntil(find.text('Welcome\n' 'to Tabs'));
+    await tap(find.byKey(const ValueKey('welcome_email')));
+    await pumpUntil(find.byKey(const ValueKey('welcome_choose_login')));
+    await tap(find.byKey(const ValueKey('welcome_choose_login')));
+    await pumpUntil(find.text('Welcome Back'));
+    await tester.enterText(find.byType(TextField).at(0), 'demo@example.test');
+    await tester.enterText(find.byType(TextField).at(1), 'preview-test-only-password');
+    await tap(find.widgetWithText(ElevatedButton, 'Log In'));
+    await pumpUntil(find.byType(HomeScreen));
+    expect(auth.loginCalls, 1);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.byKey(const ValueKey('walkthrough_start')), findsNothing);
+    expect(WalkthroughAnchors.rectOf(WalkthroughSpot.feeling), isNull);
+    expect(find.byType(HomeCheckInStrip), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   });

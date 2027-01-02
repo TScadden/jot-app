@@ -158,6 +158,9 @@ class NavDockSolid extends StatefulWidget {
   final DockTab selected;
   final ValueChanged<DockTab> onSelect;
 
+  /// Layout-neutral key for the visible pill, excluding outer padding.
+  final Key? pillKey;
+
   /// Whether the cells show their text labels under the icons.
   /// True (the default) is the labeled layout; false renders
   /// icon-only cells with the icon centered in the bar. The
@@ -177,6 +180,7 @@ class NavDockSolid extends StatefulWidget {
     super.key,
     required this.selected,
     required this.onSelect,
+    this.pillKey,
     this.showLabels = true,
     this.heartSleepMode = HeartSleepMode.heart,
   });
@@ -246,6 +250,7 @@ class _NavDockSolidState extends State<NavDockSolid>
       // without this the ink responses have no Material to print
       // on — the same arrangement as NavDock.
       child: DecoratedBox(
+        key: widget.pillKey,
         decoration: const BoxDecoration(
           borderRadius: BorderRadius.all(Radius.circular(kNavDockSolidRadius)),
           boxShadow: [kNavDockSolidShadow],
