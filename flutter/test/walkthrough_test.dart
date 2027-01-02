@@ -4,6 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/features/onboarding/walkthrough/walkthrough_anchors.dart';
 import 'package:tabs_lab/src/features/onboarding/walkthrough/walkthrough_overlay.dart';
+import 'package:tabs_lab/src/features/onboarding/bandit_onboarding_style.dart';
+import 'package:tabs_lab/src/features/shell/nav_dock.dart';
+import 'package:tabs_lab/src/features/shell/nav_dock_solid.dart';
+import 'package:tabs_lab/src/features/shell/nav_dock_glass_light.dart';
+import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 /// A stand-in page carrying the spots the tour looks for. [absent]
 /// names spots this page deliberately does NOT render, which is
@@ -55,6 +60,9 @@ void main() {
     await tester.pumpWidget(_page());
     await _open(tester);
     expect(find.text("You're all set up"), findsOneWidget);
+    expect(find.byType(BanditOnboardingAccent), findsOneWidget);
+    final button = tester.widget<FilledButton>(find.byKey(const ValueKey('walkthrough_start')));
+    expect(button.style!.foregroundColor!.resolve({}), NotelColors.onPrimary);
     expect(find.byKey(const ValueKey('walkthrough_coach_card')), findsNothing);
   });
 
@@ -131,4 +139,74 @@ void main() {
     await tester.pumpAndSettle();
     expect(tapsUnderneath, 0);
   });
+  test('Today Summary explains medication/habit plan and score breakdown', () {
+    final step = kWalkthroughSteps.singleWhere((s) => s.spot == WalkthroughSpot.dailyScore);
+    expect(step.title, 'Today Summary');
+    expect(step.body, contains('medications and habits'));
+    expect(step.body, contains('Daily Score'));
+    expect(step.body, contains('when available'));
+  });
+
+  for (final style in ['solid', 'glass', 'light']) {
+    testWidgets('dock spotlight follows actual $style pill at narrow large text',
+        (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 700);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final pillKey = WalkthroughAnchors.keyFor(WalkthroughSpot.dock);
+      final Widget dock = switch (style) {
+        'solid' => NavDockSolid(selected: DockTab.home, onSelect: (_) {},
+            pillKey: pillKey, showLabels: true),
+        'glass' => NavDock(selected: DockTab.home, onSelect: (_) {}, pillKey: pillKey),
+        _ => NavDockLightGlass(selected: DockTab.home, onSelect: (_) {}, pillKey: pillKey),
+      };
+      await tester.pumpWidget(MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            textScaler: const TextScaler.linear(1.7),
+            viewPadding: const EdgeInsets.only(top: 24, bottom: 24),
+            padding: const EdgeInsets.only(top: 24, bottom: 24),
+          ),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: Stack(children: [
+            Positioned(left: 0, right: 0, bottom: 0, child: dock),
+          ]),
+        ),
+      ));
+      final pill = tester.getRect(find.byKey(pillKey));
+      expect(pill.width, 288);
+      expect(pill.height, style == 'solid' ? 58 : 62);
+      expect(WalkthroughAnchors.rectOf(WalkthroughSpot.dock), pill);
+      await _open(tester);
+      await tester.tap(find.byKey(const ValueKey('walkthrough_start')));
+      await tester.pumpAndSettle();
+      expect(find.text('Getting around'), findsOneWidget);
+      final spotlight = tester.widget<AnimatedSpotlight>(find.byType(AnimatedSpotlight));
+      expect(spotlight.pill, isTrue);
+      expect(spotlight.hole.left, greaterThan(0));
+      expect(spotlight.hole.right, lessThan(320));
+      expect(spotlight.hole.bottom, lessThanOrEqualTo(674));
+      expect(spotlight.hole.contains(pill.center), isTrue);
+      expect(spotlight.hole.width, lessThanOrEqualTo(pill.width + 6));
+      final tip = tester.getRect(find.byKey(const ValueKey('walkthrough_tip_surface')));
+      expect(tip.overlaps(spotlight.hole), isFalse);
+      for (final glyph in [Icons.home, Icons.assignment, Icons.edit, Icons.favorite]) {
+        final finder = find.byIcon(glyph);
+        expect(finder, findsOneWidget);
+        expect(spotlight.hole.contains(tester.getCenter(finder)), isTrue);
+      }
+      if (style == 'solid') {
+        for (final label in ['Home', 'Tools', 'Quick log', 'Heart']) {
+          expect(spotlight.hole.contains(tester.getCenter(find.text(label))), isTrue);
+        }
+      }
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.byKey(const ValueKey('walkthrough_skip')));
+      await tester.pumpAndSettle();
+    });
+  }
+
 }

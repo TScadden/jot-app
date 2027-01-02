@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -19,6 +20,10 @@ import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/auth/email_verification_screen.dart';
 import 'package:tabs_lab/src/features/onboarding/bandit_onboarding_style.dart';
 import 'package:tabs_lab/src/features/home/home_screen.dart';
+import 'package:tabs_lab/src/features/home/home_checkin_strip.dart';
+import 'package:tabs_lab/src/features/onboarding/walkthrough/walkthrough_anchors.dart';
+import 'package:tabs_lab/src/features/onboarding/walkthrough/walkthrough_overlay.dart';
+import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/features/shell/main_shell.dart';
 import 'package:tabs_lab/src/theme/notel_theme.dart';
 
@@ -58,6 +63,13 @@ class _DemoBackend extends TabsBackend {
         client: MockClient((_) async => http.Response('{}', 200)),
       );
   int verifies = 0;
+  bool holdHomePull = false;
+  final homePull = Completer<Map<String, dynamic>?>();
+
+  @override
+  Future<Map<String, dynamic>?> fetchSyncPull() => holdHomePull
+      ? homePull.future : super.fetchSyncPull();
+
   @override
   Future<VerifyEmailOutcome> verifyEmailCode(String code) async {
     expect(code, '123456');
@@ -106,6 +118,13 @@ void main() {
     final captureDir = Platform.environment['ONBOARDING_CAPTURE_OUT'];
     final boundaryKey = GlobalKey();
     final storage = <String, String>{};
+    final queueDisk = <String, String>{};
+    LogEntryOutbox.instance
+      ..debugReset()
+      ..debugSetStore(read: (k) async => queueDisk[k],
+          write: (k, v) async { queueDisk[k] = v; },
+          delete: (k) async { queueDisk.remove(k); });
+    addTearDown(LogEntryOutbox.instance.debugReset);
     final store = OnboardingStore.withStorage(
       read: (key) async => storage[key],
       write: (key, value) async { storage[key] = value; },
@@ -272,6 +291,9 @@ void main() {
     await pumpUntil(find.text('Want reminders?'));
     noHomeYet();
     await capture('10-optional-notifications');
+    // Hold the first Home category/entries pull beyond the actual
+    // onboarding transition, not a manually opened tour on settled Home.
+    backend.holdHomePull = true;
     await tap(find.text('Skip for now'));
     await pumpUntil(find.byType(HomeScreen));
     expect(find.byType(MainShell), findsOneWidget);
@@ -280,7 +302,31 @@ void main() {
     expect(outbox.staged?.containsKey('conditions'), false);
     expect(outbox.staged?['userContext'],
       'Tracking goals: Sleep, Symptoms.\n\n$sample');
+    await pumpUntil(find.byKey(const ValueKey('walkthrough_start')));
+    expect(backend.homePull.isCompleted, false);
+    expect(find.byType(HomeCheckInStrip), findsOneWidget);
+    expect(find.byKey(const ValueKey('home_checkin_number_1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('home_checkin_number_5')), findsOneWidget);
+    await capture('11-tour-intro');
+    await tap(find.byKey(const ValueKey('walkthrough_start')));
+    await pumpUntil(find.text('How are you feeling?'));
+    final hole = tester.widget<AnimatedSpotlight>(find.byType(AnimatedSpotlight)).hole;
+    final anchor = WalkthroughAnchors.rectOf(WalkthroughSpot.feeling)!;
+    expect(hole.contains(anchor.center), isTrue);
+    for (var level = 1; level <= 5; level++) {
+      expect(hole.contains(tester.getCenter(find.byKey(ValueKey('home_checkin_number_$level')))), isTrue);
+    }
+    backend.homePull.complete({
+      'entries': <dynamic>[],
+      'categories': [
+        {'id': 6, 'name': 'Mood & Energy', 'isDefault': true},
+      ],
+      'profile': <String, dynamic>{},
+    });
     await tester.pump(const Duration(milliseconds: 600));
+    await tap(find.byKey(const ValueKey('walkthrough_skip')));
+    expect(find.byType(AnimatedSpotlight), findsNothing);
+    expect(find.byType(HomeCheckInStrip), findsOneWidget);
     await capture('11-real-home');
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();

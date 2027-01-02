@@ -168,6 +168,9 @@ class NavDock extends StatefulWidget {
   final DockTab selected;
   final ValueChanged<DockTab> onSelect;
 
+  /// Layout-neutral key for the visible pill, excluding outer padding.
+  final Key? pillKey;
+
   /// The Settings "Show Navigation Bar Labels" preference, kept in
   /// the API for stability (MainShell feeds it from SettingsStore
   /// exactly as before). The replica presentation is icon-only in
@@ -198,6 +201,7 @@ class NavDock extends StatefulWidget {
     super.key,
     required this.selected,
     required this.onSelect,
+    this.pillKey,
     this.showLabels = false,
     this.heartSleepMode = HeartSleepMode.heart,
     this.liquidGlass = true,
@@ -272,6 +276,7 @@ class _NavDockState extends State<NavDock>
       // wrapper sizing exactly to the dock), with the tint
       // neutralized to the reference's milky white glass.
       child: DecoratedBox(
+        key: widget.pillKey,
         decoration: const BoxDecoration(
           borderRadius: BorderRadius.all(Radius.circular(kNavDockRadius)),
           boxShadow: [LabBlackColors.glassShadow],

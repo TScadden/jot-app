@@ -47,20 +47,17 @@ extension _HomeLayout on _HomeScreenState {
               // is due, the 1–5 strip takes the bar's place until
               // it is answered (founder ruling). The vitals moved
               // to the rings in the body.
-              WalkthroughAnchor(
-                spot: WalkthroughSpot.feeling,
-                child: Padding(
+              Padding(
                 key: const ValueKey('home_header_center'),
                 padding: const EdgeInsets.symmetric(horizontal: 64),
-                // Answering drops the chips out of the header,
-                // then the bar fades back in (HomeHeaderCenter).
                 child: HomeHeaderCenter(
-                  showCheckIn: _feelingVisible,
+                  key: ValueKey(_checkInOwner),
+                  showCheckIn: _headerShowsCheckIn,
+                  anchorCheckIn: true,
                   onSelect: _onFeelingSelect,
                   bandit: HomeBanditBar(
                     onTap: () => unawaited(_openCoach()),
                   ),
-                ),
                 ),
               ),
               Row(
@@ -219,7 +216,7 @@ extension _HomeLayout on _HomeScreenState {
     final date = historyDateStr(DateTime.now());
     final store = widget.healthHistoryStore ?? HealthHistoryStore.instance;
     final checkedIn = _checkInToday != null &&
-        _todayRanking != null && !_feelingVisible &&
+        _todayRanking != null && !_headerShowsCheckIn &&
         energyDayLabel(_checkInToday!.timestamp) == date &&
         _grace?.activeWindow == null &&
         session != null && session.owner == owner;
