@@ -435,7 +435,7 @@ class _SetupLoadingScreenState extends State<SetupLoadingScreen> {
                       onPressed: widget.onNavigateMain,
                       style: FilledButton.styleFrom(
                         minimumSize: const Size(0, 54),
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
                         backgroundColor: NotelColors.primary,
                         foregroundColor: Colors.white,
                         shape: BanditOnboardingStyle.buttonShape(context, 24),
