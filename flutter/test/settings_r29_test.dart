@@ -15,6 +15,7 @@ import 'package:tabs_lab/src/data/run_store.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/features/profile/profile_screen.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
+import 'package:tabs_lab/src/data/tabs_environment.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/data/workout_sync_store.dart';
@@ -269,6 +270,7 @@ SettingsScreen screen({
   AccountActions? actions,
   VoidCallback? onLogout,
   List<Uri>? launched,
+  bool launchResult = true,
   FakeReminderNotificationService? notifs,
   bool openAiKnowledge = false,
   bool openEventCounters = false,
@@ -292,7 +294,7 @@ SettingsScreen screen({
       notificationService: notifs ?? FakeReminderNotificationService(),
       urlLauncher: (uri) async {
         launched?.add(uri);
-        return true;
+        return launchResult;
       },
     );
 
@@ -304,6 +306,57 @@ Finder _tierName(String name) => find.byWidgetPredicate(
     );
 
 void main() {
+
+  testWidgets('staging deletion request from Get Help opens red-only email draft',
+      (tester) async {
+    final session = FakeSessionStore()..email = 'fictional@example.test'..token = 'fake-token';
+    final backend = FakeSettingsBackend(sessionStore: session)..pullBody = pull();
+    final launched = <Uri>[];
+    await pumpSettings(tester, host(screen(
+      backend: backend, store: fakeStore(<String, String>{}), launched: launched,
+    )));
+    final row = find.byKey(const ValueKey('staging_delete_request_row'));
+    await tester.ensureVisible(row);
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    expect(launched, [Uri.parse(TabsEnvironment.stagingDeletionSupportUri)]);
+    expect(launched.single.scheme, 'mailto');
+    expect(launched.single.path, 'support@jottracker.com');
+    expect(launched.single.queryParameters['subject'], 'Tabs Staging account deletion');
+    expect(launched.single.toString(), isNot(contains('fictional@example.test')));
+    expect(launched.single.toString(), isNot(contains('fake-token')));
+    expect(backend.deleteCalls, 0);
+    expect(session.token, 'fake-token');
+  }, skip: !TabsEnvironment.isStaging);
+
+  testWidgets('staging deletion request profile mail failure shows manual support address',
+      (tester) async {
+    final session = FakeSessionStore()..email = 'fictional@example.test'..token = 'fake-token';
+    final backend = FakeSettingsBackend(sessionStore: session)..pullBody = pull();
+    final launched = <Uri>[];
+    await pumpSettings(tester, host(screen(
+      openUserProfile: true, backend: backend, store: fakeStore(<String, String>{}),
+      launched: launched, launchResult: false,
+    )));
+    await tester.ensureVisible(find.text('Privacy & Deletion'));
+    await tester.tap(find.text('Privacy & Deletion'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('delete_account_button')), findsNothing);
+    final button = find.byKey(const ValueKey('request_staging_delete_account_button'));
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(launched, [Uri.parse(TabsEnvironment.stagingDeletionSupportUri)]);
+    expect(tester.widgetList<SelectableText>(find.byType(SelectableText)).any(
+      (text) => text.data?.contains('Email support@jottracker.com') == true), isTrue);
+    expect(find.byKey(const ValueKey('confirm_delete_account')), findsNothing);
+    expect(backend.deleteCalls, 0);
+    expect(session.token, 'fake-token');
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+  }, skip: !TabsEnvironment.isStaging);
+
+
   group('SettingsProfileData.fromPull', () {
     test(
         'membership tier matrix (founder correction, Dec 7, 2026: '

@@ -12,6 +12,9 @@ import 'package:tabs_lab/src/data/weather_api.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/tabs_environment.dart';
 import 'package:tabs_lab/src/features/auth/bandit_welcome_screen.dart';
+import 'package:tabs_lab/src/features/connections/connections_screen.dart';
+import 'package:tabs_lab/src/features/connections/staging_health_permission_test_dialog.dart';
+import 'package:tabs_lab/src/features/onboarding/onboarding_connections_screen.dart';
 import 'package:tabs_lab/src/features/auth/login_screen.dart';
 import 'package:tabs_lab/src/features/auth/email_verification_screen.dart';
 import 'package:tabs_lab/src/features/onboarding/onboarding_flow.dart';
@@ -28,6 +31,65 @@ const fixtureHost = 'tabs-staging.example.test';
 const fixtureUrl = 'https://$fixtureHost';
 
 void main() {
+  test('candidate red policy URL is separate while ordinary builds keep current policy', () {
+    expect(TabsEnvironment.privacyPolicyUrl,
+      TabsEnvironment.isStaging && TabsEnvironment.stagingHealthPermissionCandidate
+        ? 'https://jottracker.com/tabs-staging-privacy.html'
+        : 'https://api.jottracker.com/privacy.html');
+  });
+
+
+  testWidgets('staging Settings and onboarding health entry points',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(420, 1000);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final service = FakeOnboardingHC();
+    final session = FakeSessionStore();
+    final candidate = TabsEnvironment.stagingHealthPermissionCandidate;
+    await tester.pumpWidget(MaterialApp(home: ConnectionsScreen(
+      healthConnectService: service, sessionStore: session,
+    )));
+    await tester.pumpAndSettle();
+    expect(find.text('Health records are not synced in Tabs Staging.'), findsOneWidget);
+    expect(find.text('Connected'), findsNothing);
+    expect(find.text('Not available on this device'), findsNothing);
+    expect(find.text(candidate ? 'Test Steps permission and local preview'
+      : 'Health access is disabled in this staging build'), findsOneWidget);
+    await tester.tap(find.text('Health Connect'));
+    await tester.pumpAndSettle();
+    expect(find.byType(StagingHealthPermissionTestDialog),
+      candidate ? findsOneWidget : findsNothing);
+    expect(service.requestCalls, 0);
+    if (candidate) {
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+    }
+
+    await tester.pumpWidget(MaterialApp(home: OnboardingConnectionsScreen(
+      onBack: () {}, onNavigateNext: () {}, healthConnectService: service,
+      universalPicker: true, sessionStore: session,
+    )));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('health_source_oura')));
+    await tester.pumpAndSettle();
+    expect(find.text('Health Connect is unavailable on this phone.'), findsNothing);
+    final testButton = find.byKey(const ValueKey('staging_health_permission_test'));
+    expect(testButton, candidate ? findsOneWidget : findsNothing);
+    expect(find.byKey(const ValueKey('health_picker_permission')), findsNothing);
+    if (candidate) {
+      await tester.tap(testButton);
+      await tester.pumpAndSettle();
+      expect(find.byType(StagingHealthPermissionTestDialog), findsOneWidget);
+    } else {
+      expect(find.textContaining('disabled in Tabs Staging'), findsOneWidget);
+    }
+    expect(service.requestCalls, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  }, skip: !TabsEnvironment.isStaging);
+
   test('approved canonical dedicated HTTPS origin only', () {
     expect(TabsEnvironment.validStagingOrigin(fixtureHost, fixtureUrl), isTrue);
     for (final url in [
@@ -118,6 +180,8 @@ void main() {
         TabsEnvironment.isStaging);
     if (TabsEnvironment.isStaging) {
       expect(find.textContaining('separate test account'), findsOneWidget);
+      expect(find.textContaining('optional Steps preview stays on this phone'),
+          TabsEnvironment.stagingHealthLocalPreviewCandidate ? findsOneWidget : findsNothing);
       expect(tester.widget<FilledButton>(google).style!.backgroundColor!
           .resolve({WidgetState.disabled}), const Color(0x55FFFFFF));
     } else {

@@ -421,7 +421,7 @@ class _LoginScreenState extends State<LoginScreen> {
               openTerms: () => _openLegalPage(
                 'https://api.jottracker.com/terms.html'),
               openPrivacy: () => _openLegalPage(
-                'https://api.jottracker.com/privacy.html'),
+                TabsEnvironment.privacyPolicyUrl),
             ),
           ),
         ),
@@ -1257,7 +1257,9 @@ class _LoginScreenState extends State<LoginScreen> {
           const SizedBox(height: 16),
           // The staging package must not bind a production Google account.
           if (TabsEnvironment.isStaging)
-            const Text('Use only your separate Tabs Staging test account and synthetic data.',
+            const Text(TabsEnvironment.stagingHealthLocalPreviewCandidate
+                    ? 'Use your separate Tabs Staging test account and synthetic records. The optional Steps preview stays on this phone.'
+                    : 'Use only your separate Tabs Staging test account and synthetic data.',
                 textAlign: TextAlign.center),
           // Google button (Round 24: real sign-in; disabled while
           // any auth attempt is in flight so it cannot double-fire).
@@ -1458,7 +1460,7 @@ class _LoginScreenState extends State<LoginScreen> {
         Text(' and ', style: base),
         GestureDetector(
           onTap: () =>
-              _openLegalPage('https://api.jottracker.com/privacy.html'),
+              _openLegalPage(TabsEnvironment.privacyPolicyUrl),
           child: Text('Privacy Policy', style: link),
         ),
         Text('.', style: base),

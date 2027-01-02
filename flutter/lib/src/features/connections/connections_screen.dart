@@ -4,6 +4,8 @@ import 'package:tabs_lab/src/data/hc_coverage_store.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_sync.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
+import 'package:tabs_lab/src/data/tabs_environment.dart';
+import 'package:tabs_lab/src/features/connections/staging_health_permission_test_dialog.dart';
 import 'package:tabs_lab/src/features/connections/health_connect_disclosure.dart';
 import 'package:tabs_lab/src/features/connections/tracker_setup_button.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
@@ -204,6 +206,8 @@ class _ConnectionsScreenState extends State<ConnectionsScreen>
     _service = widget.healthConnectService ?? HealthConnectService();
     _coverage = widget.coverageStore ?? HcCoverageStore.instance;
     _sessions = widget.sessionStore ?? SessionStore();
+    // Red staging never probes ordinary health records or stored grant state.
+    if (TabsEnvironment.isStaging) return;
     _refreshImportReceipts();
     // Sync-settings package: re-probe on resume — a grant made
     // in the system Health Connect UI while this screen sat
@@ -690,8 +694,63 @@ class _ConnectionsScreenState extends State<ConnectionsScreen>
     );
   }
 
+  Widget _buildStagingScaffold() {
+    final candidate = TabsEnvironment.stagingHealthPermissionCandidate;
+    return Scaffold(
+      backgroundColor: NotelColors.palette.background,
+      appBar: AppBar(
+        title: const Text('Data connections'),
+        leading: IconButton(
+          onPressed: widget.onBack ?? () => Navigator.of(context).pop(),
+          icon: const Icon(Icons.arrow_back),
+          tooltip: 'Back',
+        ),
+      ),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _SectionLabel('Your connections'),
+            const SizedBox(height: 8),
+            const Text('Health records are not synced in Tabs Staging.'),
+            const SizedBox(height: 24),
+            _SectionLabel('Add connections'),
+            const SizedBox(height: 8),
+            _ConnectionItem(
+              logo: const _HealthConnectLogo(),
+              name: 'Health Connect',
+              statusText: candidate
+                  ? 'Test Steps permission and local preview'
+                  : 'Health access is disabled in this staging build',
+              statusColor: NotelColors.textSecondary,
+              onTap: candidate ? () => showStagingHealthPermissionTest(
+                context, sessionStore: _sessions,
+              ) : null,
+            ),
+            const SizedBox(height: 16),
+            TrackerSetupButton(
+              isIOS: false,
+              canRequest: false,
+              onContinue: () async {},
+              stagingPermissionTest: candidate ? (source) =>
+                  showStagingHealthPermissionTest(context,
+                    sessionStore: _sessions, trackerSource: source) : null,
+            ),
+            const SizedBox(height: 24),
+            Text(candidate
+                ? 'Use your verified founder account to test Steps permission and an optional one-time local total. If your tracker is already sharing Steps with Android Health Connect, keep that connection. Nothing is saved or synced; other health types and direct vendor accounts are unavailable in this test.'
+                : 'Provider setup guides are available, but this red build does not have health permissions. Your phone and tracker may still support Health Connect.',
+                style: TextStyle(color: NotelColors.textSecondary)),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (TabsEnvironment.isStaging) return _buildStagingScaffold();
     if (_service.isIOS) return _buildIosScaffold();
     final status = _status;
     final effectiveStatus = _effectiveStatus;
@@ -873,12 +932,19 @@ class _ConnectionsScreenState extends State<ConnectionsScreen>
                 ),
               ),
             ],
-            if (!showLoading && status != HealthConnectStatus.unavailable)
+            if (!showLoading && (status != HealthConnectStatus.unavailable ||
+                (TabsEnvironment.isStaging && TabsEnvironment.stagingHealthPermissionCandidate)))
               TrackerSetupButton(
                 isIOS: false,
                 canRequest: !_requesting && !_staleGrant &&
                     effectiveStatus != HealthConnectStatus.connected,
                 onContinue: _onConnectTap,
+                stagingPermissionTest: TabsEnvironment.isStaging &&
+                        TabsEnvironment.stagingHealthPermissionCandidate
+                    ? (source) => showStagingHealthPermissionTest(context,
+                        sessionStore: _sessions,
+                        trackerSource: source)
+                    : null,
               ),
             const SizedBox(height: 24),
             _SectionLabel('Unavailable'),
