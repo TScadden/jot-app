@@ -124,7 +124,8 @@ List<QuickLogCategory> _defaults() => [
 ];
 
 class _FakeBackend extends TabsBackend {
-  _FakeBackend({this.email});
+  _FakeBackend({this.email, FakeSessionStore? sessionStore})
+      : super(sessionStore: sessionStore ?? FakeSessionStore());
 
   String? email;
   bool failPosts = false;
@@ -993,6 +994,108 @@ void main() {
       expect(backend.serverProfile['onboardingComplete'], true);
 
       await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('failed category pull queues only additions, never replaces '
+        'categories until a healthy read', (tester) async {
+      final disk = _FakeDisk();
+      final outbox = _outbox(disk);
+      final session = FakeSessionStore()
+        ..token = 'synthetic-token'
+        ..email = _ownerA
+        ..emailVerified = true;
+      final backend = _FakeBackend(email: _ownerA, sessionStore: session)
+        ..failPull = true;
+      final existing = [
+        ..._defaults(),
+        _cat('11111111-1111-4111-8111-111111111111', 'Existing custom'),
+        _cat('22222222-2222-4222-8222-222222222222', 'Focus'),
+      ];
+      backend.serverCategories = List.of(existing);
+      await tester.pumpWidget(MaterialApp(
+        home: SetupLoadingScreen(
+          onNavigateMain: () {},
+          onboardingStore: storeFor({'user_context': 'Fictional context'}),
+          backend: backend,
+          onboardingSyncOutbox: outbox,
+        ),
+      ));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
+      expect(backend.categoryPosts, 0);
+      expect(backend.serverCategories.map((c) => c.id),
+          existing.map((c) => c.id));
+      expect(find.text('Your profile is all set up!'), findsOneWidget);
+      expect(find.textContaining('Tabs built these trackers:'), findsNothing);
+      final pending = await outbox.pendingCategories(backend);
+      expect(pending?.addedCategories.map((c) => c.name), ['Focus', 'Calm']);
+      expect(outbox.boundOwner, _ownerA);
+      final relaunched = _outbox(disk);
+      expect(await relaunched.flush(backend), isFalse);
+      expect(backend.categoryPosts, 0);
+      backend.failPull = false;
+      expect(await relaunched.flush(backend), isTrue);
+      expect(backend.categoryPosts, 1);
+      expect(backend.serverCategories.map((c) => c.id),
+          containsAll(existing.map((c) => c.id)));
+      expect(backend.serverCategories.where((c) => c.name == 'Focus').single.id,
+          '22222222-2222-4222-8222-222222222222');
+      expect(backend.serverCategories.any((c) => c.name == 'Calm'), isTrue);
+      expect(await relaunched.pendingCategories(backend), isNull);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('a genuinely empty successful category pull still creates trackers',
+        (tester) async {
+      final outbox = _outbox(_FakeDisk());
+      final backend = _FakeBackend(email: _ownerA)
+        ..serverCategories = [];
+      await tester.pumpWidget(MaterialApp(
+        home: SetupLoadingScreen(
+          onNavigateMain: () {},
+          onboardingStore: storeFor({'user_context': 'Fictional context'}),
+          backend: backend,
+          onboardingSyncOutbox: outbox,
+        ),
+      ));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
+      expect(backend.categoryPosts, 1);
+      expect(backend.serverCategories.map((c) => c.name), ['Focus', 'Calm']);
+      expect(await outbox.pendingCategories(backend), isNull);
+      expect(find.text('Your profile is all set up!'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    test('failed-read staging rejects replaced credentials and pending '
+        'generation after logout', () async {
+      final session = FakeSessionStore()
+        ..token = 'fixture-a'
+        ..email = _ownerA
+        ..emailVerified = true;
+      final backend = _FakeBackend(email: _ownerA, sessionStore: session);
+      final disk = _FakeDisk();
+      final outbox = _outbox(disk);
+      final captured = (await backend.captureCoachActionSession())!;
+      await session.saveSession(token: 'fixture-b', refreshToken: 'fixture',
+          email: _ownerB, emailVerified: true);
+      backend.email = _ownerB;
+      var attempted = false;
+      expect(await backend.persistOnboardingCategoryStageIfCurrent(captured, () {
+        attempted = true;
+        return outbox.stageCategories(backend, [_cat('8', 'Focus')],
+            stillCurrent: () => true);
+      }), isFalse);
+      expect(attempted, isFalse);
+      expect(disk.values, isEmpty);
+      // Same account but an abandoned screen/reset cannot enqueue either.
+      final current = (await backend.captureCoachActionSession())!;
+      expect(await backend.persistOnboardingCategoryStageIfCurrent(current,
+          () => outbox.stageCategories(backend, [_cat('8', 'Focus')],
+              stillCurrent: () => false)), isFalse);
+      expect(disk.values, isEmpty);
     });
 
     testWidgets('successful finalize stages nothing', (tester) async {

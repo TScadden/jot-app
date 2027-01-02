@@ -494,6 +494,24 @@ class TabsBackend {
         return (owner: owner, generation: generation);
       });
 
+  /// Bind a deferred onboarding category stage to the account that created
+  /// its inputs. The callback only persists the local, owner-bound outbox;
+  /// never perform network or nested credential-lock operations in it.
+  Future<bool> persistOnboardingCategoryStageIfCurrent(
+    ({String owner, int generation}) expected,
+    Future<bool> Function() persist,
+  ) => _sessionStore.withCredentials((current) async {
+    if (current != expected.generation ||
+        !_matchesExpectedGeneration(expected.generation) ||
+        (await _sessionStore.readEmail())?.trim().toLowerCase() != expected.owner ||
+        (await _sessionStore.readToken())?.trim().isNotEmpty != true ||
+        (TabsEnvironment.isStaging &&
+            await _sessionStore.readEmailVerified() != true)) {
+      return false;
+    }
+    return persist();
+  });
+
   /// Read only last confirmed note data under the signed-in owner lock.
   /// Never treat this snapshot as a profile write receipt.
   Future<List<dynamic>?> readNotesSnapshot({
