@@ -1,0 +1,27 @@
+name: Verify fresh red signup check-in
+on:
+  push:
+    branches:
+      - rusty/verify-fresh-checkin-stage
+permissions:
+  contents: read
+jobs:
+  red:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 15939efc9db7c21c36e6a069e59c33a76f9e86ad
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - run: git rev-parse HEAD
+      - run: flutter pub get
+      - name: Actual signup to Home with synthetic missing and seeded categories
+        run: flutter test test/universal_onboarding_actual_capture_test.dart test/feeling_checkin_r21_test.dart --dart-define=TABS_ENVIRONMENT=staging --dart-define=TABS_STAGING_APPROVED_HOST=tabs-staging.example.test --dart-define=TABS_STAGING_API_URL=https://tabs-staging.example.test
