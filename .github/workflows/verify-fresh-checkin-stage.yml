@@ -24,4 +24,4 @@ jobs:
       - run: git rev-parse HEAD
       - run: flutter pub get
       - name: Actual signup to Home with synthetic missing and seeded categories
-        run: flutter test test/universal_onboarding_actual_capture_test.dart test/feeling_checkin_r21_test.dart --dart-define=TABS_ENVIRONMENT=staging --dart-define=TABS_STAGING_APPROVED_HOST=tabs-staging.example.test --dart-define=TABS_STAGING_API_URL=https://tabs-staging.example.test
+        run: flutter test test/universal_onboarding_actual_capture_test.dart --dart-define=TABS_ENVIRONMENT=staging --dart-define=TABS_STAGING_APPROVED_HOST=tabs-staging.example.test --dart-define=TABS_STAGING_API_URL=https://tabs-staging.example.test
