@@ -439,6 +439,8 @@ class _WalkthroughCurtain extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scale = MediaQuery.textScalerOf(context).scale(15) / 15;
+    final artHeight = scale >= 1.4 ? 104.0 : 176.0;
     return Material(
       key: const ValueKey('walkthrough_curtain'),
       color: const Color(0xED120B24),
@@ -452,7 +454,7 @@ class _WalkthroughCurtain extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Center(child: BanditOnboardingAccent(height: 176)),
+                  Center(child: BanditOnboardingAccent(height: artHeight)),
                   const SizedBox(height: 16),
                   Text(
                     finished ? "That's the tour" : "You're all set up",

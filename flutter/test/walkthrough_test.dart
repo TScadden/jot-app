@@ -181,7 +181,10 @@ void main() {
       expect(pill.height, style == 'solid' ? 58 : 62);
       expect(WalkthroughAnchors.rectOf(WalkthroughSpot.dock), pill);
       await _open(tester);
-      await tester.tap(find.byKey(const ValueKey('walkthrough_start')));
+      final start = find.byKey(const ValueKey('walkthrough_start'));
+      await tester.ensureVisible(start);
+      await tester.pumpAndSettle();
+      await tester.tap(start);
       await tester.pumpAndSettle();
       expect(find.text('Getting around'), findsOneWidget);
       final spotlight = tester.widget<AnimatedSpotlight>(find.byType(AnimatedSpotlight));
@@ -204,9 +207,43 @@ void main() {
         }
       }
       expect(tester.takeException(), isNull);
-      await tester.tap(find.byKey(const ValueKey('walkthrough_skip')));
+      final skip = find.byKey(const ValueKey('walkthrough_skip'));
+      await tester.ensureVisible(skip);
+      await tester.pumpAndSettle();
+      await tester.tap(skip);
       await tester.pumpAndSettle();
     });
   }
+
+  testWidgets('an asynchronously answered check-in never leaves spotlight on replacement AI',
+      (tester) async {
+    late StateSetter update;
+    var pending = true;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: StatefulBuilder(builder: (context, setState) {
+          update = setState;
+          return Column(children: [
+            if (pending)
+              const WalkthroughAnchor(spot: WalkthroughSpot.feeling,
+                child: SizedBox(height: 60, width: 200, child: Text('1   2   3   4   5')))
+            else
+              const SizedBox(height: 60, width: 200, child: Text('Talk with Bandit')),
+            const WalkthroughAnchor(spot: WalkthroughSpot.rings,
+              child: SizedBox(height: 60, width: 200)),
+          ]);
+        }),
+      ),
+    ));
+    await _open(tester);
+    await tester.tap(find.byKey(const ValueKey('walkthrough_start')));
+    await tester.pumpAndSettle();
+    expect(find.text('How are you feeling?'), findsOneWidget);
+    update(() => pending = false);
+    await tester.pumpAndSettle();
+    expect(find.text('How are you feeling?'), findsNothing);
+    expect(find.text('Your day at a glance'), findsOneWidget);
+    expect(WalkthroughAnchors.rectOf(WalkthroughSpot.feeling), isNull);
+  });
 
 }
