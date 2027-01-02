@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -17,6 +18,7 @@ import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/onboarding_store.dart';
 import 'package:tabs_lab/src/data/onboarding_sync_outbox.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
+import 'package:tabs_lab/src/data/uuid_v4.dart';
 import 'package:tabs_lab/src/features/auth/email_verification_screen.dart';
 import 'package:tabs_lab/src/features/onboarding/bandit_onboarding_style.dart';
 import 'package:tabs_lab/src/features/home/home_screen.dart';
@@ -66,10 +68,28 @@ class _DemoHealth extends HealthConnectService {
 
 class _DemoBackend extends TabsBackend {
   _DemoBackend(FakeSessionStore session)
-    : super(
+    : this._(session, <Map<String, dynamic>>[], <String>[]);
+  _DemoBackend._(FakeSessionStore session,
+      List<Map<String, dynamic>> posts, List<String> writes)
+    : postedEntries = posts,
+      writePaths = writes,
+      super(
         sessionStore: session,
-        client: MockClient((_) async => http.Response('{}', 200)),
+        client: MockClient((request) async {
+          if (request.method == 'POST' &&
+              request.url.path.startsWith('/api/sync/')) {
+            writes.add(request.url.path);
+            if (request.url.path == '/api/sync/entries') {
+              final payload = jsonDecode(request.body) as Map<String, dynamic>;
+              posts.addAll((payload['entries'] as List).cast<Map<String, dynamic>>());
+            }
+          }
+          return http.Response('{}', 200);
+        }),
       );
+  final List<Map<String, dynamic>> postedEntries;
+  final List<String> writePaths;
+  List<Map<String, dynamic>>? freshOwnerCategories;
   int verifies = 0;
   bool holdHomePull = false;
   bool existingLogin = false;
@@ -78,6 +98,14 @@ class _DemoBackend extends TabsBackend {
   @override
   Future<Map<String, dynamic>?> fetchSyncPull() async {
     if (holdHomePull) return homePull.future;
+    final categories = freshOwnerCategories;
+    if (categories != null) {
+      return {
+        'entries': postedEntries.map((row) => Map<String, dynamic>.of(row)).toList(),
+        'categories': categories,
+        'profile': {'onboardingComplete': true},
+      };
+    }
     if (existingLogin) {
       return {
         'entries': [
@@ -96,7 +124,7 @@ class _DemoBackend extends TabsBackend {
   Future<VerifyEmailOutcome> verifyEmailCode(String code) async {
     expect(code, '123456');
     verifies++;
-    return const VerifyEmailSuccess();
+    return super.verifyEmailCode(code);
   }
 }
 
@@ -339,19 +367,61 @@ void main() {
     for (var level = 1; level <= 5; level++) {
       expect(hole.contains(tester.getCenter(find.byKey(ValueKey('home_checkin_number_$level')))), isTrue);
     }
+    // Reproduce the old server's actual first-signup bug: the
+    // successful authoritative pull has no category rows at all.
     backend.homePull.complete({
       'entries': <dynamic>[],
-      'categories': [
-        {'id': 6, 'name': 'Mood & Energy', 'isDefault': true},
-      ],
+      'categories': <dynamic>[],
       'profile': <String, dynamic>{},
     });
+    backend.holdHomePull = false;
+    backend.freshOwnerCategories = [];
     await tester.pump(const Duration(milliseconds: 600));
     await tap(find.byKey(const ValueKey('walkthrough_skip')));
     expect(find.byType(AnimatedSpotlight), findsNothing);
     expect(find.byType(HomeCheckInStrip), findsOneWidget);
     await capture('11-real-home');
     expect(await store.getWalkthroughShown(), isTrue);
+
+    // The same real Home chip is retryable, but cannot guess id 6
+    // or write a ranking into an absent category on this account.
+    final chip = find.byKey(const ValueKey('home_checkin_number_3'));
+    expect(chip, findsOneWidget);
+    await tap(chip);
+    await pumpUntil(find.text("Couldn't save your check-in. Please try again."));
+    expect(backend.postedEntries, isEmpty);
+    expect(backend.writePaths.where((p) => p.endsWith('/categories')), isEmpty);
+
+    // Simulate the server's additive repair/new-owner seed result,
+    // not a client-written category. No restart, login or re-onboarding.
+    backend.freshOwnerCategories = [
+      for (final (id, name) in <(int, String)>[
+        (1, 'Symptoms'), (2, 'Food & Eating'), (3, 'Weight & Vitals'),
+        (8, 'Medication'), (4, 'Goals & Habits'), (5, 'Sleep'),
+        (6, 'Mood & Energy'), (7, 'General'),
+      ])
+        {'id': id, 'name': name, 'isDefault': true},
+    ];
+    await tester.pump(const Duration(seconds: 4));
+    await tap(chip);
+    await pumpUntil(find.text('Morning Score: 3 · Average'));
+    for (var i = 0; i < 20 && backend.postedEntries.isEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(backend.postedEntries, hasLength(1));
+    final ranking = backend.postedEntries.single;
+    expect(isUuidV4(ranking['id'] as String), isTrue);
+    expect(ranking['categoryId'], 6);
+    expect(ranking['body'], 'Feeling: 3/5 Today');
+    expect(ranking['chips'], '["Daily Ranking"]');
+    expect(backend.writePaths.where((p) => p.endsWith('/categories')), isEmpty);
+    expect(auth.calls, 1);
+    // The ranking is already durable; let the existing header drop
+    // animation finish before asserting it is no longer rendered.
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(HomeHeaderCenter.dropDuration);
+    await tester.pump();
+    expect(chip, findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
 

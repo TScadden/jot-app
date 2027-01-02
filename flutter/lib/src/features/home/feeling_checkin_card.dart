@@ -185,7 +185,9 @@ int? feelingRankingOf(QuickLogEntry entry) {
 
 /// Resolves the Mood & Energy category id from the pulled category
 /// set, mirroring native's slug lookup + fallback: by exact name
-/// first, then the native fallback id when a category carries it.
+/// first, then the native fallback id only for a confirmed built-in row.
+/// A custom category occupying the legacy id is not the daily-ranking
+/// category. A server-provisioned canonical name (including UUID) wins.
 /// Null when neither resolves — the caller hides the card rather than
 /// writing into an unknown category.
 String? resolveFeelingCategoryId(List<QuickLogCategory> categories) {
@@ -195,7 +197,7 @@ String? resolveFeelingCategoryId(List<QuickLogCategory> categories) {
     }
   }
   for (final c in categories) {
-    if (c.id == '$feelingCategoryFallbackId') return c.id;
+    if (c.id == '$feelingCategoryFallbackId' && c.isDefault) return c.id;
   }
   return null;
 }
