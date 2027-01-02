@@ -1,0 +1,28 @@
+name: Verify red staging account deletion request UI
+on:
+  push:
+    branches: [rusty/staging-account-delete-request]
+permissions:
+  contents: read
+jobs:
+  request-fixture:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - working-directory: flutter
+        run: flutter pub get
+      - working-directory: flutter
+        run: flutter analyze
+      - name: Ordinary production deletion UI regression
+        working-directory: flutter
+        run: flutter test test/settings_r29_test.dart
+      - name: Red staging profile and Get Help deletion request (no account deletion)
+        working-directory: flutter
+        run: flutter test --dart-define=TABS_ENVIRONMENT=staging --dart-define=TABS_STAGING_APPROVED_HOST=tabs-staging.example.test --dart-define=TABS_STAGING_API_URL=https://tabs-staging.example.test test/settings_r29_test.dart --name 'staging deletion request'

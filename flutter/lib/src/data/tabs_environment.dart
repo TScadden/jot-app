@@ -23,6 +23,11 @@ abstract final class TabsEnvironment {
   static const privacyPolicyUrl = isStaging && stagingHealthPermissionCandidate
       ? 'https://jottracker.com/tabs-staging-privacy.html'
       : 'https://api.jottracker.com/privacy.html';
+  // Opens a user-controlled draft, never calls production account deletion.
+  static const stagingDeletionSupportUri =
+      'mailto:support@jottracker.com?subject=Tabs%20Staging%20account%20deletion&body=I%20request%20deletion%20of%20my%20separate%20red%20Tabs%20Staging%20account.%20Please%20verify%20my%20staging%20mailbox%20before%20deleting.%20I%20am%20not%20requesting%20deletion%20of%20my%20purple%20production%20account.';
+  static const stagingDeletionRequestUrl =
+      'https://jottracker.com/tabs-staging-delete-account.html';
 
   /// Strictly canonical dedicated staging HTTPS origin: no user info, path, port,
   /// query, fragment, fallback, or arbitrary host.

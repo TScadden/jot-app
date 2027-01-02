@@ -2223,6 +2223,17 @@ class _SettingsScreenState extends State<SettingsScreen>
           subtitle: 'support@jottracker.com — we aim to reply within 2 business days.',
           url: 'mailto:support@jottracker.com',
         ),
+        if (TabsEnvironment.isStaging) ...[
+          Divider(color: NotelColors.divider, height: 1),
+          _helpRow(
+            key: const ValueKey('staging_delete_request_row'),
+            icon: Icons.person_remove_outlined,
+            title: 'Request staging account deletion',
+            subtitle: 'Red test account only. Email support@jottracker.com; support verifies your staging mailbox. Never send your password or health records.',
+            url: TabsEnvironment.stagingDeletionSupportUri,
+            onTap: _requestStagingDeletion,
+          ),
+        ],
         Divider(color: NotelColors.divider, height: 1),
         _helpRow(
           key: const ValueKey('whats_new_row'),
@@ -2368,10 +2379,11 @@ class _SettingsScreenState extends State<SettingsScreen>
     required String title,
     required String subtitle,
     required String url,
+    VoidCallback? onTap,
   }) {
     return InkWell(
       key: key,
-      onTap: () => _openUrl(url),
+      onTap: onTap ?? () => _openUrl(url),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
         child: Row(
@@ -3526,7 +3538,9 @@ class _SettingsScreenState extends State<SettingsScreen>
                       ),
                     ),
                     Text(
-                      'GDPR / CCPA compliance data deletion options',
+                      TabsEnvironment.isStaging
+                          ? 'Red staging account deletion request'
+                          : 'GDPR / CCPA compliance data deletion options',
                       style: TextStyle(
                         color: NotelColors.textSecondary,
                         fontSize: 12,
@@ -3542,26 +3556,34 @@ class _SettingsScreenState extends State<SettingsScreen>
         if (_privacyExpanded) ...[
           const SizedBox(height: 12),
           Text(
-            'You have the right to request deletion of all your sync information, logs, files, and credentials from our cloud servers and database permanently.',
+            TabsEnvironment.isStaging
+                ? 'Request deletion of this separate red Tabs Staging account only. This opens an email draft to support@jottracker.com for a verified support request; it does not delete automatically or affect your purple account. Do not send your password or health information.'
+                : 'You have the right to request deletion of all your sync information, logs, files, and credentials from our cloud servers and database permanently.',
             style: TextStyle(color: NotelColors.textSecondary, fontSize: 11),
           ),
           const SizedBox(height: 16),
           SizedBox(
             width: double.infinity,
             child: ElevatedButton(
-              key: const ValueKey('delete_account_button'),
+              key: ValueKey(TabsEnvironment.isStaging
+                  ? 'request_staging_delete_account_button'
+                  : 'delete_account_button'),
               style: ElevatedButton.styleFrom(
                 backgroundColor: NotelColors.error.withValues(alpha: 0.15),
                 foregroundColor: NotelColors.error,
               ),
-              onPressed: _showDeleteAccountDialog,
-              child: const Text(
-                'Permanently Delete Account & Data',
-                style: TextStyle(fontWeight: FontWeight.bold),
+              onPressed: TabsEnvironment.isStaging
+                  ? _requestStagingDeletion
+                  : _showDeleteAccountDialog,
+              child: Text(
+                TabsEnvironment.isStaging
+                    ? 'Request staging account deletion'
+                    : 'Permanently Delete Account & Data',
+                style: const TextStyle(fontWeight: FontWeight.bold),
               ),
             ),
           ),
-          if (_deleteError != null) ...[
+          if (!TabsEnvironment.isStaging && _deleteError != null) ...[
             const SizedBox(height: 8),
             Text(
               _deleteError!,
@@ -9379,8 +9401,38 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
   }
 
+  Future<void> _requestStagingDeletion() async {
+    if (!TabsEnvironment.isStaging) return;
+    final uri = Uri.parse(TabsEnvironment.stagingDeletionSupportUri);
+    final launch = widget.urlLauncher ??
+        (Uri u) => launchUrl(u, mode: LaunchMode.externalApplication);
+    try {
+      if (await launch(uri)) return;
+    } catch (_) {}
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Request staging account deletion'),
+        content: const SelectableText(
+          'Email support@jottracker.com\nSubject: Tabs Staging account deletion\n\n'
+          'Ask to delete only your separate red Tabs Staging account. '
+          'Do not send your password or health records. Support will verify your staging mailbox.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Close')),
+        ],
+      ),
+    );
+  }
+
   /// Native User Profile delete dialog (SettingsScreen.kt:3414-3456).
   Future<void> _showDeleteAccountDialog() async {
+    if (TabsEnvironment.isStaging) {
+      await _requestStagingDeletion();
+      return;
+    }
     var deleting = false;
     await showDialog<void>(
       context: context,
