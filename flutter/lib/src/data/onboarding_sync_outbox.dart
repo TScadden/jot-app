@@ -496,14 +496,25 @@ class OnboardingSyncOutbox {
   /// throws.
   Future<bool> stageCategories(
     TabsBackend backend,
-    List<QuickLogCategory> addedCategories,
-  ) async {
+    List<QuickLogCategory> addedCategories, {
+    bool Function()? stillCurrent,
+  }) async {
     if (addedCategories.isEmpty) return true;
+    // A deferred failed-read stage can be abandoned during a screen
+    // transition, reset or sign-out. Existing callers retain their
+    // ordinary staging semantics; the new guarded path never restages
+    // after a queue generation change.
+    final generationAtEntry = _generation;
+    bool canStage() => stillCurrent == null ||
+        (stillCurrent() && _generation == generationAtEntry);
     try {
+      if (!canStage()) return false;
       final owner = await _resolveOwner(backend);
+      if (!canStage() || (stillCurrent != null && owner == null)) return false;
       await _ensureLoaded(owner);
+      if (!canStage()) return false;
       await _enforceLoadedOwner(owner);
-      if (!_loaded) return false;
+      if (!_loaded || !canStage()) return false;
       _categories = OnboardingCategoriesSync(
         addedCategories: List.unmodifiable(addedCategories),
         stagedAtMs: DateTime.now().millisecondsSinceEpoch,

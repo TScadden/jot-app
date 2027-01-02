@@ -146,6 +146,12 @@ class _SetupLoadingScreenState extends State<SetupLoadingScreen> {
 
   Future<void> _finalize() async {
     final started = DateTime.now();
+    // A failed-pull retry must belong to the exact session that produced
+    // these onboarding inputs, not whatever account is current later.
+    ({String owner, int generation})? categorySession;
+    try {
+      categorySession = await _backend.captureCoachActionSession();
+    } catch (_) {}
     var userContext = '';
     String? typedStory;
     var selectedGoals = <String>[];
@@ -188,8 +194,14 @@ class _SetupLoadingScreenState extends State<SetupLoadingScreen> {
     // endpoint — existing rows must ride along or they'd be deleted
     // server-side).
     try {
-      final existing = await _backend.fetchLogCategories();
-      final kept = existing
+      List<QuickLogCategory>? existing;
+      try {
+        existing = await _backend.fetchLogCategoriesOrNull();
+      } catch (_) {}
+      // A failed pull must never be treated as an empty category list.
+      // With no snapshot, build only proposed additions for the outbox;
+      // do not send a full-list replacement or claim a tracker exists.
+      final kept = (existing ?? const <QuickLogCategory>[])
           .where((c) =>
               c.isDefault ||
               (isNumericSyncId(c.id) && int.parse(c.id) < 8))
@@ -216,26 +228,38 @@ class _SetupLoadingScreenState extends State<SetupLoadingScreen> {
         addedCategories.add(category);
         takenNames.add(name.toLowerCase());
       }
-      if (generatedFromText) {
-        builtTrackers = [for (final c in addedCategories) c.name];
-      }
-      if (merged.length != existing.length || addedCategories.isNotEmpty) {
-        var posted = false;
-        try {
-          posted = await _backend.postLogCategories(merged);
-        } catch (_) {
-          posted = false;
+      if (existing == null) {
+        final session = categorySession;
+        if (session != null && mounted && addedCategories.isNotEmpty) {
+          await _backend.persistOnboardingCategoryStageIfCurrent(
+            session,
+            () => _outbox.stageCategories(
+              _backend, addedCategories, stillCurrent: () => mounted,
+            ),
+          );
         }
-        if (!posted) {
-          // C-08 — the post FAILED (the backend returns false,
-          // it does not throw, on transport failure / non-200):
-          // stage ONLY the additions in the durable outbox. The
-          // kept rows already exist server-side; the additions
-          // exist nowhere else, and discarding this result —
-          // the pre-C-08 behavior — lost them outright. A later
-          // flush re-merges them against the server's CURRENT
-          // list (additive union; see OnboardingSyncOutbox).
-          await _outbox.stageCategories(_backend, addedCategories);
+      } else {
+        if (generatedFromText) {
+          builtTrackers = [for (final c in addedCategories) c.name];
+        }
+        if (merged.length != existing.length || addedCategories.isNotEmpty) {
+          var posted = false;
+          try {
+            posted = await _backend.postLogCategories(merged);
+          } catch (_) {
+            posted = false;
+          }
+          if (!posted) {
+            // C-08 — the post FAILED (the backend returns false,
+            // it does not throw, on transport failure / non-200):
+            // stage ONLY the additions in the durable outbox. The
+            // kept rows already exist server-side; the additions
+            // exist nowhere else, and discarding this result —
+            // the pre-C-08 behavior — lost them outright. A later
+            // flush re-merges them against the server's CURRENT
+            // list (additive union; see OnboardingSyncOutbox).
+            await _outbox.stageCategories(_backend, addedCategories);
+          }
         }
       }
     } catch (_) {}
