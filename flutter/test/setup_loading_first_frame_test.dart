@@ -35,6 +35,8 @@ class _Backend extends TabsBackend {
   @override
   Future<List<QuickLogCategory>> fetchLogCategories() async => const [];
   @override
+  Future<({String owner, int generation})?> captureCoachActionSession() async => null;
+  @override
   Future<List<QuickLogCategory>?> fetchLogCategoriesOrNull() async => const [];
   @override
   Future<bool> postLogCategories(List<QuickLogCategory> cats) async => true;

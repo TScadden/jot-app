@@ -125,7 +125,7 @@ List<QuickLogCategory> _defaults() => [
 
 class _FakeBackend extends TabsBackend {
   _FakeBackend({this.email, FakeSessionStore? sessionStore})
-      : super(sessionStore: sessionStore);
+      : super(sessionStore: sessionStore ?? FakeSessionStore());
 
   String? email;
   bool failPosts = false;
@@ -1008,8 +1008,8 @@ void main() {
         ..failPull = true;
       final existing = [
         ..._defaults(),
-        _cat('existing-custom', 'Existing custom'),
-        _cat('existing-focus', 'Focus'),
+        _cat('11111111-1111-4111-8111-111111111111', 'Existing custom'),
+        _cat('22222222-2222-4222-8222-222222222222', 'Focus'),
       ];
       backend.serverCategories = List.of(existing);
       await tester.pumpWidget(MaterialApp(
@@ -1040,7 +1040,7 @@ void main() {
       expect(backend.serverCategories.map((c) => c.id),
           containsAll(existing.map((c) => c.id)));
       expect(backend.serverCategories.where((c) => c.name == 'Focus').single.id,
-          'existing-focus');
+          '22222222-2222-4222-8222-222222222222');
       expect(backend.serverCategories.any((c) => c.name == 'Calm'), isTrue);
       expect(await relaunched.pendingCategories(backend), isNull);
       await tester.pumpWidget(const SizedBox());
