@@ -23,6 +23,10 @@ enum WalkthroughSpot {
   menu,
 }
 
+class _AnchorChanges extends ChangeNotifier {
+  void signal() => notifyListeners();
+}
+
 /// A registry of the on-screen rectangles the tour spotlights.
 ///
 /// Widgets opt in by wrapping themselves in a [WalkthroughAnchor];
@@ -36,7 +40,7 @@ class WalkthroughAnchors {
   WalkthroughAnchors._();
 
   static final Map<WalkthroughSpot, GlobalKey> _keys = {};
-  static final ChangeNotifier _changes = ChangeNotifier();
+  static final _AnchorChanges _changes = _AnchorChanges();
   static bool _scheduled = false;
 
   static void addListener(VoidCallback listener) => _changes.addListener(listener);
@@ -47,7 +51,7 @@ class WalkthroughAnchors {
     _scheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _scheduled = false;
-      _changes.notifyListeners();
+      _changes.signal();
     });
   }
 
