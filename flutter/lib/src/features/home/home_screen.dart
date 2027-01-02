@@ -453,7 +453,9 @@ class _HomeScreenState extends State<HomeScreen>
     if (owner == null || owner.isEmpty) return _feelingVisible;
     final record = _checkInToday;
     if (record == null || _todayRanking == null ||
-        _headsUpCheckInSession?.owner != owner) return true;
+        _headsUpCheckInSession?.owner != owner) {
+      return true;
+    }
     final start = _operativeCheckInStart.millisecondsSinceEpoch;
     final end = (_grace?.activeWindow?.deadline ??
         feelingDayEnd(_operativeCheckInStart)).millisecondsSinceEpoch;
@@ -1039,7 +1041,9 @@ class _HomeScreenState extends State<HomeScreen>
           await _loadCheckInState();
         }
         if (!stillThisOwner() ||
-            await _backend.captureCoachActionSession() != session) return;
+            await _backend.captureCoachActionSession() != session) {
+          return;
+        }
         if (!_headerShowsCheckIn) return; // already answered elsewhere
         if (_feelingCategoryId == null || !_knownEntryBase ||
             _checkInEvidenceDay != _operativeCheckInDay ||
@@ -1056,7 +1060,9 @@ class _HomeScreenState extends State<HomeScreen>
               () => _commitRanking(level, session: activeSession));
       if (!stillThisOwner()) return;
       if (activeSession != null &&
-          await _backend.captureCoachActionSession() != activeSession) return;
+          await _backend.captureCoachActionSession() != activeSession) {
+        return;
+      }
       if (result == null || !mounted) {
         retryMessage();
         return;
@@ -1065,13 +1071,15 @@ class _HomeScreenState extends State<HomeScreen>
       // opens no follow-ups — its own flow already ran.
       if (!result.created) return;
       if (level <= 2) {
-        await _runLowFollowUp(level);
+        await _runLowFollowUp(level, session: activeSession);
       } else if (level >= 4) {
         await showCheckInGoodSheet(
           context: context,
-          onCommit: _commitGood,
+          onCommit: (options) => _commitGood(options, session: activeSession),
         );
-        if (mounted) _deriveCheckInState(_mergedEntries);
+        if (await _checkInSessionStillCurrent(activeSession)) {
+          _deriveCheckInState(_mergedEntries);
+        }
       }
     } catch (_) {
       // A failed stage changes no logged state; leave the input retryable.
@@ -1088,14 +1096,19 @@ class _HomeScreenState extends State<HomeScreen>
   /// One good-day record per energy day, amended in place, in the
   /// check-in's Mood & Energy category. Returns true only when the
   /// LOCAL stage succeeded (Juno Item 11).
-  Future<bool> _commitGood(List<String> options) async {
-    if (_goodCommitInFlight) return false;
+  Future<bool> _commitGood(List<String> options, {
+    ({String owner, int generation})? session,
+  }) async {
+    if (_goodCommitInFlight || !await _checkInSessionStillCurrent(session)) {
+      return false;
+    }
     if (options.isEmpty) return false;
     final categoryId = _feelingCategoryId;
     if (categoryId == null) return false;
     _goodCommitInFlight = true;
     try {
-      final ctx = await _freshCommitContext();
+      final ctx = await _freshCommitContext(session: session);
+      if (!await _checkInSessionStillCurrent(session)) return false;
       final resolvedId = _feelingCategoryId ?? categoryId;
       final existing =
           findGoodRecord(ctx.merged, moodCategoryId: resolvedId);
@@ -1106,7 +1119,7 @@ class _HomeScreenState extends State<HomeScreen>
         entry = amendGoodEntry(existing, options: ordered);
         serverKnown = _serverKnownFor(existing, ctx);
       } else {
-        final id = await _allocateId();
+        final id = await _allocateCheckInId(session);
         entry = buildGoodEntry(
           id: id,
           categoryId: resolvedId,
@@ -1115,8 +1128,8 @@ class _HomeScreenState extends State<HomeScreen>
         serverKnown = false;
       }
       final ok = await _stageAndApply(entry,
-          serverKnown: serverKnown, fresh: ctx.fresh);
-      if (ok && mounted) {
+          serverKnown: serverKnown, fresh: ctx.fresh, session: session);
+      if (ok && await _checkInSessionStillCurrent(session)) {
         setState(() => _checkInAnnouncement = goodBody(ordered));
       }
       return ok;

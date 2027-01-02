@@ -46,7 +46,9 @@ extension _HomeCheckIn on _HomeScreenState {
       final session = await _backend.captureCoachActionSession();
       final email = await _backend.readEmail();
       if (!current() || (owner != null && owner.isNotEmpty &&
-          (session?.owner != owner || email?.trim().toLowerCase() != owner))) return;
+          (session?.owner != owner || email?.trim().toLowerCase() != owner))) {
+        return;
+      }
       await _outbox.load(ownerEmail: email);
       if (!current() || await _backend.captureCoachActionSession() != session) return;
       final livePull = _backend.fetchSyncPull();
@@ -188,14 +190,20 @@ extension _HomeCheckIn on _HomeScreenState {
   /// outbox allocation + stage still guard the write, exactly as
   /// the shipped flare commit behaved on a null pull.
   Future<({List<QuickLogEntry> fresh, List<QuickLogEntry> merged, bool pullOk})>
-      _freshCommitContext() async {
+      _freshCommitContext({({String owner, int generation})? session}) async {
     _backend.invalidateSyncPull();
-    final pull = await _backend.fetchSyncPull();
-    if (pull == null) {
+    final pull = session == null ? await _backend.fetchSyncPull()
+        : await TabsBackend.forSession(session.generation, _backend.fetchSyncPull);
+    if (pull == null || !await _checkInSessionStillCurrent(session)) {
       return (fresh: _mergedEntries, merged: _mergedEntries, pullOk: false);
     }
-    final entries = await _backend.fetchLogEntryDtos();
-    final categories = await _backend.fetchLogCategories();
+    final entries = session == null ? await _backend.fetchLogEntryDtos()
+        : await TabsBackend.forSession(session.generation, _backend.fetchLogEntryDtos);
+    final categories = session == null ? await _backend.fetchLogCategories()
+        : await TabsBackend.forSession(session.generation, _backend.fetchLogCategories);
+    if (!await _checkInSessionStillCurrent(session)) {
+      return (fresh: const <QuickLogEntry>[], merged: const <QuickLogEntry>[], pullOk: false);
+    }
     final feelingId = resolveFeelingCategoryId(categories);
     if (feelingId != null) _feelingCategoryId = feelingId;
     final flareId = resolveFlareCategoryId(categories);
@@ -224,7 +232,9 @@ extension _HomeCheckIn on _HomeScreenState {
     ({String owner, int generation})? session,
   }) async {
     if (session != null && (!mounted || _checkInOwner != session.owner ||
-        await _backend.captureCoachActionSession() != session)) return false;
+        await _backend.captureCoachActionSession() != session)) {
+      return false;
+    }
     final staged = session == null
         ? await _outbox.stageForBackend(
             entry, backend: _backend, serverKnown: serverKnown)
@@ -233,13 +243,25 @@ extension _HomeCheckIn on _HomeScreenState {
     if (!staged) return false;
     if (!mounted) return true;
     if (session != null && (_checkInOwner != session.owner ||
-        await _backend.captureCoachActionSession() != session)) return false;
+        await _backend.captureCoachActionSession() != session)) {
+      return false;
+    }
     _mergedEntries = _outbox.merge([...fresh, entry]);
     _deriveFromMerged();
     unawaited(_outbox.flush(_backend));
     unawaited(_loadHealthData());
     return true;
   }
+
+  Future<bool> _checkInSessionStillCurrent(
+      ({String owner, int generation})? session) async =>
+      mounted && (session == null || (_checkInOwner == session.owner &&
+          await _backend.captureCoachActionSession() == session));
+
+  Future<String> _allocateCheckInId(
+      ({String owner, int generation})? session) => session == null
+      ? _allocateId()
+      : _outbox.allocateEntryId(ownerEmail: session.owner, requireOwnerMatch: true);
 
   // GAP-18: ids for new entries are client-generated random
   // v4 UUIDs from the outbox allocator — the merged entry list
@@ -361,7 +383,9 @@ extension _HomeCheckIn on _HomeScreenState {
         // The existing durable offline path may use today's known
         // owner-bound base. A failed first lookup never becomes one.
         if (!_knownEntryBase || _checkInEvidenceDay != day ||
-            _headsUpCheckInSession != session) return null;
+            _headsUpCheckInSession != session) {
+          return null;
+        }
         ctx = (fresh: _mergedEntries, merged: _mergedEntries, pullOk: false);
       }
     }
@@ -420,7 +444,10 @@ extension _HomeCheckIn on _HomeScreenState {
   /// once here. If the retry also fails, the summary stays
   /// ranking-alone (the honest Item 11 state) and no announcement
   /// fires — `_commitFlare` only announces on a successful stage.
-  Future<void> _runLowFollowUp(int level) async {
+  Future<void> _runLowFollowUp(int level, {
+    ({String owner, int generation})? session,
+  }) async {
+    if (!await _checkInSessionStillCurrent(session)) return;
     final severity = severityForRanking(level);
     if (severity == null) return;
     final preExisting = _flareToday;
@@ -430,8 +457,10 @@ extension _HomeCheckIn on _HomeScreenState {
         severity: severity,
         type: null,
         localStage: true,
+        session: session,
       );
     }
+    if (!await _checkInSessionStillCurrent(session)) return;
     if (!mounted) return;
     final effectiveSeverity =
         preExisting != null ? (flareSeverityOf(preExisting) ?? severity) : severity;
@@ -443,11 +472,13 @@ extension _HomeCheckIn on _HomeScreenState {
         final ok = await _commitFlare(
           severity: effectiveSeverity,
           type: kind,
+          session: session,
         );
         if (ok) committedViaSheet = true;
         return ok;
       },
       onJustLog: () async {
+        if (!await _checkInSessionStillCurrent(session)) return false;
         // The severity-only record is the commit: already staged
         // (nothing to do), a pre-existing record stays untouched,
         // and a failed immediate stage retries here.
@@ -459,6 +490,7 @@ extension _HomeCheckIn on _HomeScreenState {
           severity: severity,
           type: null,
           localStage: true,
+          session: session,
         );
         if (ok) committedViaSheet = true;
         return ok;
@@ -468,10 +500,11 @@ extension _HomeCheckIn on _HomeScreenState {
     // commit and the pre-stage had failed — dismissal is a commit
     // path (Item 4), so the declared severity-only flare gets one
     // more stage attempt now.
+    if (!await _checkInSessionStillCurrent(session)) return;
     if (!committedViaSheet && preExisting == null && !stagedOk) {
-      await _commitFlare(severity: severity, type: null, localStage: true);
+      await _commitFlare(severity: severity, type: null, localStage: true, session: session);
     }
-    if (mounted) _deriveCheckInState(_mergedEntries);
+    if (await _checkInSessionStillCurrent(session)) _deriveCheckInState(_mergedEntries);
   }
 
   // ── Flare commit (outbox upsert) ────────────────────────────────
@@ -495,8 +528,11 @@ extension _HomeCheckIn on _HomeScreenState {
     required String severity,
     String? type,
     bool localStage = false,
+    ({String owner, int generation})? session,
   }) async {
-    if (_flareCommitInFlight) return false;
+    if (_flareCommitInFlight || !await _checkInSessionStillCurrent(session)) {
+      return false;
+    }
     final categoryId = _flareCategoryId;
     if (categoryId == null) return false;
     _flareCommitInFlight = true;
@@ -510,7 +546,7 @@ extension _HomeCheckIn on _HomeScreenState {
           // and the existing record is left untouched.
           return true;
         }
-        final id = await _allocateId();
+        final id = await _allocateCheckInId(session);
         final entry = buildFlareEntry(
           id: id,
           categoryId: categoryId,
@@ -518,14 +554,15 @@ extension _HomeCheckIn on _HomeScreenState {
           type: type,
         );
         final ok = await _stageAndApply(entry,
-            serverKnown: false, fresh: _mergedEntries);
-        if (ok && mounted) {
+            serverKnown: false, fresh: _mergedEntries, session: session);
+        if (ok && await _checkInSessionStillCurrent(session)) {
           _update(() => _checkInAnnouncement =
               flareLoggedAnnouncement(severity, type: type));
         }
         return ok;
       }
-      final ctx = await _freshCommitContext();
+      final ctx = await _freshCommitContext(session: session);
+      if (!await _checkInSessionStillCurrent(session)) return false;
       final resolvedId = _flareCategoryId ?? categoryId;
       final existing =
           findFlareRecord(ctx.merged, symptomsCategoryId: resolvedId);
@@ -535,7 +572,7 @@ extension _HomeCheckIn on _HomeScreenState {
         entry = amendFlareEntry(existing, severity: severity, type: type);
         serverKnown = _serverKnownFor(existing, ctx);
       } else {
-        final id = await _allocateId();
+        final id = await _allocateCheckInId(session);
         entry = buildFlareEntry(
           id: id,
           categoryId: resolvedId,
@@ -545,8 +582,8 @@ extension _HomeCheckIn on _HomeScreenState {
         serverKnown = false;
       }
       final ok = await _stageAndApply(entry,
-          serverKnown: serverKnown, fresh: ctx.fresh);
-      if (ok && mounted) {
+          serverKnown: serverKnown, fresh: ctx.fresh, session: session);
+      if (ok && await _checkInSessionStillCurrent(session)) {
         _update(() => _checkInAnnouncement =
             flareLoggedAnnouncement(severity, type: type));
       }
