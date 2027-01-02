@@ -160,6 +160,14 @@ void main() {
       expect(resolveFeelingCategoryId([_cat('6', 'Renamed')]), '6');
     });
 
+    test('legacy id collision cannot misfile; canonical UUID wins', () {
+      final custom = _cat('6', 'User custom').copyWith(isDefault: false);
+      const moodUuid = '11111111-1111-4111-8111-111111111111';
+      expect(resolveFeelingCategoryId([custom]), isNull);
+      expect(resolveFeelingCategoryId([custom, _cat(moodUuid, 'Mood & Energy')]),
+          moodUuid);
+    });
+
     test('null when neither resolves — caller hides the card', () {
       expect(resolveFeelingCategoryId([_cat('3', 'Sleep')]), isNull);
       expect(resolveFeelingCategoryId(const []), isNull);
