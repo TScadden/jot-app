@@ -1,0 +1,26 @@
+name: First Home tour focused checks
+on:
+  push:
+    branches: [rusty/qa-first-home-tour]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+        working-directory: flutter
+      - run: flutter analyze
+        working-directory: flutter
+      - run: flutter test test/walkthrough_test.dart test/home_checkin_drop_test.dart test/feeling_checkin_r21_test.dart test/universal_onboarding_actual_capture_test.dart --reporter expanded
+        working-directory: flutter
