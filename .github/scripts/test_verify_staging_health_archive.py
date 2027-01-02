@@ -54,6 +54,9 @@ def config():
 class ArchiveGateTests(unittest.TestCase):
     def test_config_fail_closed(self):
         verify_config(config(), POLICY)
+        pending = POLICY + b'STAGING_RETENTION_DELETION_REVIEW_REQUIRED'
+        with self.assertRaises(ValueError):
+            verify_config({**config(), 'STAGING_HEALTH_POLICY_SHA256': policy_digest(pending)}, pending)
         cases = [
             {"GITHUB_REF": "refs/heads/feature"},
             {"GITHUB_EVENT_NAME": "push"},

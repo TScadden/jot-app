@@ -20,9 +20,20 @@ Review its complete text with the real staging configuration: account
 auth, isolated test records, request/security logs and retention,
 operator-assisted staging account deletion and backup handling, optional
 AI/voice test processing, weather/verification providers, and disabled
-analytics/crash/external integrations. Verify the described account
-deletion process and retention against actual staging operations before
-attesting; the source does not establish those operations. Confirm
+analytics/crash/external integrations. The draft deliberately contains the blocking marker
+`STAGING_RETENTION_DELETION_REVIEW_REQUIRED`. Verify and implement the actual
+stage-specific account deletion workflow and retention/backup cleanup,
+including identity verification, timing and operator responsibility; then
+replace the draft notice with the accurate published procedure and remove
+that marker. The protected archive refuses an unresolved marker even if
+all variables were set. The account schema deletion cascade is not proof
+of an operational deletion request process. Verify retention/deletion
+against actual staging operations before attesting; source does not establish
+them. Support contact and general product 13+ wording are verified by the
+[current public privacy policy](https://jottracker.com/privacy.html#main)
+and repository policy; the red Steps pilot is adult founder-only. The new
+separate test account is not linked to purple; no claim is made about
+historic staging snapshots. Confirm
 actual red Play Data Safety answers and restricted account access.
 Do **not** publish this policy, submit a declaration or accept Play terms
 without the owner's authorization.
@@ -99,7 +110,10 @@ deletion request into the production account deletion route.
    - `TABS_STAGING_HEALTH_PROMPT_COPY_CONFIRMED=true` and
      `TABS_STAGING_HEALTH_LOCAL_PREVIEW_COPY_CONFIRMED=true` only after
      exact versioned in-app/server consent copy is reviewed.
-   - `TABS_STAGING_HEALTH_PRIVACY_POLICY_CONFIRMED=true`.
+   - `TABS_STAGING_HEALTH_PRIVACY_POLICY_CONFIRMED=true` and
+     `TABS_STAGING_HEALTH_DELETION_RETENTION_CONFIRMED=true` only after
+     verifying the actual enforceable staging deletion and retention
+     workflow and replacing the draft review marker in a newly reviewed SHA.
    - `TABS_STAGING_HEALTH_POLICY_URL=https://jottracker.com/tabs-staging-privacy.html`.
    - `TABS_STAGING_HEALTH_POLICY_SHA256`: exact lowercase SHA-256 of
      reviewed HTML file served at that URL. Compute from reviewed source:

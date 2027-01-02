@@ -30,12 +30,15 @@ jobs:
         run: flutter pub get
       - name: Verify protected archive gates with synthetic inputs only
         run: python3 -m unittest discover -s .github/scripts -p test_verify_staging_health_archive.py
-      - name: Focused entrypoint and consent tests
+      - name: Analyze Flutter source
         working-directory: flutter
-        run: flutter test test/staging_health_permission_review_test.dart test/staging_health_server_review_test.dart test/tracker_setup_button_test.dart test/tabs_environment_test.dart
+        run: flutter analyze
+      - name: Focused entrypoint, legal link and consent tests
+        working-directory: flutter
+        run: flutter test test/staging_health_permission_review_test.dart test/staging_health_server_review_test.dart test/tracker_setup_button_test.dart test/tabs_environment_test.dart test/compliance_r13b_test.dart test/settings_r29_test.dart test/settings_footer_test.dart
       - name: Actual default red locked entrypoint
         working-directory: flutter
-        run: flutter test --dart-define=TABS_ENVIRONMENT=staging --dart-define=TABS_STAGING_APPROVED_HOST=tabs-staging.example.test --dart-define=TABS_STAGING_API_URL=https://tabs-staging.example.test test/tabs_environment_test.dart --plain-name 'staging Settings and onboarding health entry points'
+        run: flutter test --dart-define=TABS_ENVIRONMENT=staging --dart-define=TABS_STAGING_APPROVED_HOST=tabs-staging.example.test --dart-define=TABS_STAGING_API_URL=https://tabs-staging.example.test test/tabs_environment_test.dart --name 'staging Settings and onboarding health entry points|candidate red policy URL'
       - name: Actual red candidate welcome and auth routing fixture
         working-directory: flutter
         run: flutter test --dart-define=TABS_ENVIRONMENT=staging --dart-define=TABS_STAGING_APPROVED_HOST=tabs-staging.example.test --dart-define=TABS_STAGING_API_URL=https://tabs-staging.example.test --dart-define=TABS_STAGING_HC_PERMISSION_CANDIDATE=true --dart-define=TABS_STAGING_HC_LOCAL_PREVIEW_CANDIDATE=true test/tabs_environment_test.dart

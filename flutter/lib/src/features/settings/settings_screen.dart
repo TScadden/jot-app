@@ -1,4 +1,3 @@
-import 'package:tabs_lab/src/data/tabs_environment.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -9,6 +8,7 @@ import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'package:tabs_lab/src/data/tabs_environment.dart';
 import 'package:tabs_lab/src/data/analytics.dart';
 import 'package:tabs_lab/src/data/analytics_consent.dart';
 import 'package:tabs_lab/src/data/billing_models.dart';

@@ -29,6 +29,7 @@ FLAGS = (
     "PROMPT_COPY_CONFIRMED",
     "LOCAL_PREVIEW_COPY_CONFIRMED",
     "PRIVACY_POLICY_CONFIRMED",
+    "DELETION_RETENTION_CONFIRMED",
 )
 HOST = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 CERT = re.compile(r"^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$")
@@ -80,6 +81,8 @@ def verify_config(env, policy):
             "Separate approved staging fingerprint required")
     require(all(env.get("STAGING_HEALTH_" + flag) == "true" for flag in FLAGS),
             "Independent protected Play declaration, prompt, preview and policy review required")
+    require(b"STAGING_RETENTION_DELETION_REVIEW_REQUIRED" not in policy,
+            "Unresolved deletion/retention policy review blocks real archive")
     require(env.get("STAGING_HEALTH_POLICY_URL") == POLICY_URL
             and env.get("STAGING_HEALTH_POLICY_SHA256") == policy_digest(policy),
             "Protected policy URL and exact approved policy digest required")
