@@ -416,6 +416,11 @@ void main() {
     expect(ranking['chips'], '["Daily Ranking"]');
     expect(backend.writePaths.where((p) => p.endsWith('/categories')), isEmpty);
     expect(auth.calls, 1);
+    // The ranking is already durable; let the existing header drop
+    // animation finish before asserting it is no longer rendered.
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(HomeHeaderCenter.dropDuration);
+    await tester.pump();
     expect(chip, findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
