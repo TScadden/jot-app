@@ -312,9 +312,9 @@ class _CoachCard extends StatelessWidget {
       right: safePadding.right + 14,
       top: top,
       height: math.max(0.0, end - top),
-      child: Align(
-        alignment: below ? Alignment.topCenter : Alignment.bottomCenter,
-        child: SingleChildScrollView(
+      child: ClipRect(
+        child: Align(
+          alignment: below ? Alignment.topCenter : Alignment.bottomCenter,
           child: Container(
             key: const ValueKey('walkthrough_tip_surface'),
         decoration: BoxDecoration(
@@ -330,7 +330,8 @@ class _CoachCard extends StatelessWidget {
           ],
         ),
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-        child: Column(
+        child: SingleChildScrollView(
+          child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -417,6 +418,7 @@ class _CoachCard extends StatelessWidget {
               ],
             ),
           ],
+          ),
         ),
           ),
         ),
