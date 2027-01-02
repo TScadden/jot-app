@@ -8,7 +8,6 @@ import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/uuid_v4.dart';
 import 'package:tabs_lab/src/features/onboarding/onboarding_header.dart';
-import 'package:tabs_lab/src/features/tools/coach_mascot.dart';
 import 'package:tabs_lab/src/features/onboarding/bandit_onboarding_style.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
@@ -72,14 +71,6 @@ class SetupLoadingScreen extends StatefulWidget {
 }
 
 class _SetupLoadingScreenState extends State<SetupLoadingScreen> {
-  /// Bandit's box on this screen: 84 tall, and the width the
-  /// 438×512 master art (bandit_full.png / bandit_full_blink.png,
-  /// same aspect) occupies at that height. The slot is reserved so
-  /// the figure cannot pop in at zero width while its asset
-  /// decodes — see the first-frame note in [build].
-  static const double _banditHeight = 84;
-  static const double _banditWidth = _banditHeight * 438 / 512;
-
   static const _fallbackCategories = <String>[
     'Sleep',
     'Energy',
@@ -146,6 +137,12 @@ class _SetupLoadingScreenState extends State<SetupLoadingScreen> {
 
   Future<void> _finalize() async {
     final started = DateTime.now();
+    // A failed-pull retry must belong to the exact session that produced
+    // these onboarding inputs, not whatever account is current later.
+    ({String owner, int generation})? categorySession;
+    try {
+      categorySession = await _backend.captureCoachActionSession();
+    } catch (_) {}
     var userContext = '';
     String? typedStory;
     var selectedGoals = <String>[];
@@ -188,8 +185,14 @@ class _SetupLoadingScreenState extends State<SetupLoadingScreen> {
     // endpoint — existing rows must ride along or they'd be deleted
     // server-side).
     try {
-      final existing = await _backend.fetchLogCategories();
-      final kept = existing
+      List<QuickLogCategory>? existing;
+      try {
+        existing = await _backend.fetchLogCategoriesOrNull();
+      } catch (_) {}
+      // A failed pull must never be treated as an empty category list.
+      // With no snapshot, build only proposed additions for the outbox;
+      // do not send a full-list replacement or claim a tracker exists.
+      final kept = (existing ?? const <QuickLogCategory>[])
           .where((c) =>
               c.isDefault ||
               (isNumericSyncId(c.id) && int.parse(c.id) < 8))
@@ -216,26 +219,38 @@ class _SetupLoadingScreenState extends State<SetupLoadingScreen> {
         addedCategories.add(category);
         takenNames.add(name.toLowerCase());
       }
-      if (generatedFromText) {
-        builtTrackers = [for (final c in addedCategories) c.name];
-      }
-      if (merged.length != existing.length || addedCategories.isNotEmpty) {
-        var posted = false;
-        try {
-          posted = await _backend.postLogCategories(merged);
-        } catch (_) {
-          posted = false;
+      if (existing == null) {
+        final session = categorySession;
+        if (session != null && mounted && addedCategories.isNotEmpty) {
+          await _backend.persistOnboardingCategoryStageIfCurrent(
+            session,
+            () => _outbox.stageCategories(
+              _backend, addedCategories, stillCurrent: () => mounted,
+            ),
+          );
         }
-        if (!posted) {
-          // C-08 — the post FAILED (the backend returns false,
-          // it does not throw, on transport failure / non-200):
-          // stage ONLY the additions in the durable outbox. The
-          // kept rows already exist server-side; the additions
-          // exist nowhere else, and discarding this result —
-          // the pre-C-08 behavior — lost them outright. A later
-          // flush re-merges them against the server's CURRENT
-          // list (additive union; see OnboardingSyncOutbox).
-          await _outbox.stageCategories(_backend, addedCategories);
+      } else {
+        if (generatedFromText) {
+          builtTrackers = [for (final c in addedCategories) c.name];
+        }
+        if (merged.length != existing.length || addedCategories.isNotEmpty) {
+          var posted = false;
+          try {
+            posted = await _backend.postLogCategories(merged);
+          } catch (_) {
+            posted = false;
+          }
+          if (!posted) {
+            // C-08 — the post FAILED (the backend returns false,
+            // it does not throw, on transport failure / non-200):
+            // stage ONLY the additions in the durable outbox. The
+            // kept rows already exist server-side; the additions
+            // exist nowhere else, and discarding this result —
+            // the pre-C-08 behavior — lost them outright. A later
+            // flush re-merges them against the server's CURRENT
+            // list (additive union; see OnboardingSyncOutbox).
+            await _outbox.stageCategories(_backend, addedCategories);
+          }
         }
       }
     } catch (_) {}
@@ -293,77 +308,75 @@ class _SetupLoadingScreenState extends State<SetupLoadingScreen> {
       _summarySelectedGoals.isNotEmpty ||
       _summaryTrackers.isNotEmpty;
 
-  /// Wave D (D4, JUNO-WAVE-D-COPY — Juno's signed heading,
-  /// templates and closing line, byte-exact): "Here's what you
-  /// told us" — a pure reflection of the user's own onboarding
-  /// inputs, below the unchanged Welcome confirmation. No chart,
-  /// no projection, no outcome language. Empty elements are
-  /// omitted entirely. The goal line's display may truncate for
-  /// layout (Juno: a build detail); the full text stays editable
-  /// in the profile.
-  Widget _reflectiveSummary() {
+  /// Reflect the user's own onboarding inputs, with the existing copy and
+  /// omission rules. All text stays readable in a single scrolling surface;
+  /// no line limits, ellipses, or separate nested scrolling region.
+  Widget _reflectiveSummary(BuildContext context) {
     final lineStyle = TextStyle(
-      fontSize: 14,
+      fontSize: 15,
       color: NotelColors.textSecondary,
-      height: 20 / 14,
+      height: 1.45,
     );
-    return Column(
+    return Container(
       key: const ValueKey('setup_reflective_summary'),
-      children: [
-        Text(
-          "Here's what you told us",
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            fontSize: 16,
-            fontWeight: FontWeight.bold,
-            color: NotelColors.textPrimary,
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: BanditOnboardingStyle.surface(context),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: BanditOnboardingStyle.border(context)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Semantics(
+            header: true,
+            child: Text(
+              "Here's what you told us",
+              style: TextStyle(
+                fontSize: 17,
+                fontWeight: FontWeight.w800,
+                color: NotelColors.textPrimary,
+              ),
+            ),
           ),
-        ),
-        const SizedBox(height: 10),
-        if (_summaryConditions.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          if (_summaryConditions.isNotEmpty) ...[
+            Text(
+              "You told us you're tracking: "
+              '${_summaryConditions.join(', ')}',
+              style: lineStyle,
+            ),
+            const SizedBox(height: 12),
+          ],
+          if (_summarySelectedGoals.isNotEmpty) ...[
+            Text(
+              'Your selected goals: ${_summarySelectedGoals.join(' ')}',
+              style: lineStyle,
+            ),
+            const SizedBox(height: 12),
+          ],
+          if (_summaryGoalText.trim().isNotEmpty) ...[
+            Text(
+              'In your words: "$_summaryGoalText"',
+              style: lineStyle,
+            ),
+            const SizedBox(height: 12),
+          ],
+          if (_summaryTrackers.isNotEmpty) ...[
+            Text(
+              'From what you wrote, Tabs built these trackers: '
+              '${_summaryTrackers.join(', ')}',
+              style: lineStyle,
+            ),
+            const SizedBox(height: 12),
+          ],
           Text(
-            "You told us you're tracking: "
-            '${_summaryConditions.join(', ')}',
-            textAlign: TextAlign.center,
+            'You can change any of this anytime in Settings.',
             style: lineStyle,
           ),
-          const SizedBox(height: 6),
         ],
-        if (_summarySelectedGoals.isNotEmpty) ...[
-          Text(
-            'Your selected goals: ${_summarySelectedGoals.join(' ')}',
-            textAlign: TextAlign.center,
-            style: lineStyle,
-            maxLines: 4,
-            overflow: TextOverflow.ellipsis,
-          ),
-          const SizedBox(height: 6),
-        ],
-        if (_summaryGoalText.trim().isNotEmpty) ...[
-          Text(
-            'In your words: "$_summaryGoalText"',
-            textAlign: TextAlign.center,
-            style: lineStyle,
-            maxLines: 4,
-            overflow: TextOverflow.ellipsis,
-          ),
-          const SizedBox(height: 6),
-        ],
-        if (_summaryTrackers.isNotEmpty) ...[
-          Text(
-            'From what you wrote, Tabs built these trackers: '
-            '${_summaryTrackers.join(', ')}',
-            textAlign: TextAlign.center,
-            style: lineStyle,
-          ),
-          const SizedBox(height: 6),
-        ],
-        Text(
-          'You can change any of this anytime in Settings.',
-          textAlign: TextAlign.center,
-          style: lineStyle,
-        ),
-      ],
+      ),
     );
   }
 
@@ -373,106 +386,97 @@ class _SetupLoadingScreenState extends State<SetupLoadingScreen> {
     return BanditOnboardingScaffold(
       backgroundColor: NotelColors.palette.background,
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          // First-frame layout (founder finding, Oct 28, 2026):
-          // Scaffold hands its body LOOSE constraints, so a bare
-          // Column sizes its width to its widest child — here the
-          // title/status texts during loading (the status text even
-          // wobbles as its ellipsis dots cycle) and the full-width
-          // button once finalize completes. The under-wide column
-          // hugged the left padding, drifted with the dots, and
-          // snapped to true center when the button arrived. Pinning
-          // the width makes the first painted frame the settled,
-          // centered layout.
-          child: SizedBox(
-            width: double.infinity,
-            child: Column(
-              children: [
-                const Spacer(),
-                Container(
-                  width: 180,
-                  height: 180,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    gradient: const RadialGradient(
-                      colors: [
-                        Color(0xFFE8D5FF),
-                        Color(0xB37C6EFF),
-                        NotelColors.primary,
-                      ],
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: NotelColors.primary.withValues(alpha: 0.5),
-                        blurRadius: 24,
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 640),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(24, 24, 24, kOnboardingBottomPadding),
+              child: Column(
+                key: const ValueKey('setup_completion_layout'),
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const OnboardingHeader(),
+                  const SizedBox(height: 12),
+                  const OnboardingProgressBar(currentSegment: 6),
+                  Expanded(
+                    child: LayoutBuilder(
+                      builder: (context, constraints) => SingleChildScrollView(
+                        key: const ValueKey('setup_completion_scroll'),
+                        padding: const EdgeInsets.symmetric(vertical: 20),
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            minHeight: (constraints.maxHeight - 40).clamp(0.0, double.infinity).toDouble(),
+                          ),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              const Center(
+                                child: BanditOnboardingAccent(height: 152),
+                              ),
+                              const SizedBox(height: 12),
+                              Semantics(
+                                header: true,
+                                child: Text(
+                                  'Welcome to Tabs',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: 28,
+                                    fontWeight: FontWeight.w800,
+                                    color: NotelColors.textPrimary,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                _finished
+                                    ? 'Your profile is all set up!'
+                                    : 'Getting your profile ready$dots',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w500,
+                                  height: 1.4,
+                                  color: NotelColors.textSecondary,
+                                ),
+                              ),
+                              if (_finished && _hasSummary) ...[
+                                const SizedBox(height: 24),
+                                _reflectiveSummary(context),
+                              ],
+                            ],
+                          ),
+                        ),
                       ),
-                    ],
-                  ),
-                  child: Center(
-                    child: Image.asset(
-                      'assets/images/ic_tabs_note.png',
-                      width: 110,
-                      height: 110,
                     ),
                   ),
-                ),
-                const SizedBox(height: 48),
-                const Text(
-                  'Welcome to Tabs',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 28,
-                    fontWeight: FontWeight.bold,
-                    color: NotelColors.primary,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Text(
-                  _finished
-                      ? 'Your profile is all set up!'
-                      : 'Getting your profile ready$dots',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w500,
-                    color: NotelColors.textSecondary,
-                  ),
-                ),
-                const SizedBox(height: 24),
-                // Bandit, the app mascot, keeps the user company while
-                // setup finishes — visual only, no copy changes. The
-                // slot reserves the figure's exact box (see
-                // [_banditWidth]) so it paints at its settled size on
-                // the first frame instead of popping in at zero width
-                // once the PNG decodes.
-                const SizedBox(
-                  width: _banditWidth,
-                  height: _banditHeight,
-                  child: CoachMascotFigure(height: _banditHeight),
-                ),
-                if (_finished && _hasSummary) ...[
-                  const SizedBox(height: 24),
-                  // The summary lives in a flexible scrollable
-                  // slot: the finished column's fixed content
-                  // (logo, title, Bandit, button) must never be
-                  // pushed into overflow by a long reflection on
-                  // a short surface.
-                  Flexible(
-                    child: SingleChildScrollView(
-                      child: _reflectiveSummary(),
+                  if (_finished) ...[
+                    const SizedBox(height: 8),
+                    // Match the shared onboarding CTA, but use minimum height
+                    // instead of a fixed height so enlarged text can wrap.
+                    FilledButton(
+                      key: const ValueKey('setup_completion_cta'),
+                      onPressed: widget.onNavigateMain,
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(0, 54),
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                        backgroundColor: NotelColors.primary,
+                        foregroundColor: Colors.white,
+                        shape: BanditOnboardingStyle.buttonShape(context, 24),
+                      ),
+                      child: const Text(
+                        'Start keeping Tabs',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white,
+                        ),
+                      ),
                     ),
-                  ),
+                  ],
                 ],
-                const Spacer(),
-                if (_finished) ...[
-                  OnboardingPrimaryButton(
-                    label: 'Start keeping Tabs',
-                    onPressed: widget.onNavigateMain,
-                  ),
-                  const SizedBox(height: 16),
-                ],
-              ],
+              ),
             ),
           ),
         ),

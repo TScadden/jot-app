@@ -95,6 +95,10 @@ class FakeOnboardingBackend extends TabsBackend {
 
   @override
   Future<List<QuickLogCategory>> fetchLogCategories() async => categories;
+  @override
+  Future<({String owner, int generation})?> captureCoachActionSession() async => null;
+  @override
+  Future<List<QuickLogCategory>?> fetchLogCategoriesOrNull() async => categories;
 
   @override
   Future<bool> postLogCategories(List<QuickLogCategory> cats) async {
