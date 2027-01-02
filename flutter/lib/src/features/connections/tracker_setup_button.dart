@@ -71,9 +71,11 @@ class UniversalHealthPicker extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               Text(
-                'Choose where you already track your health. '
-                'Available features depend on the data source and permissions. '
-                'You can choose what your phone shares with Tabs.',
+                TabsEnvironment.isStaging || stagingHealthDisabled
+                    ? 'Use these provider setup guides. In Tabs Staging, health sync is disabled; an eligible founder may test Steps locally.'
+                    : 'Choose where you already track your health. '
+                      'Available features depend on the data source and permissions. '
+                      'You can choose what your phone shares with Tabs.',
                 style: TextStyle(color: NotelColors.textSecondary),
               ),
               const SizedBox(height: 16),
@@ -342,7 +344,9 @@ Future<void> _openGuide(
       !(isIOS &&
           (source == HealthPickerSource.galaxy ||
               source == HealthPickerSource.withings));
-  final description = switch (source) {
+  final description = disabledInStaging && !isIOS && source == HealthPickerSource.withings
+      ? 'If Withings is already sharing data with Health Connect, keep that connection. In Withings → Profile → Settings → Export health data to Health Connect, check whether Steps writing is available. Existing body readings and other categories are not part of this staging Steps test. Export eligibility depends on your device and account.'
+      : switch (source) {
     HealthPickerSource.phone =>
       isIOS
           ? 'Apple Watch and other compatible apps can share records with Tabs through Apple Health.'

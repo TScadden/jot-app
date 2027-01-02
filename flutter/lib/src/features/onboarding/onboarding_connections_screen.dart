@@ -100,7 +100,7 @@ class _OnboardingConnectionsScreenState
   void initState() {
     super.initState();
     _service = widget.healthConnectService ?? HealthConnectService();
-    _loadStatus();
+    if (!TabsEnvironment.isStaging) _loadStatus();
   }
 
   Future<void> _loadStatus() async {
@@ -445,7 +445,7 @@ class _OnboardingConnectionsScreenState
 
   @override
   Widget build(BuildContext context) {
-    if (widget.universalPicker) return _universalPicker();
+    if (TabsEnvironment.isStaging || widget.universalPicker) return _universalPicker();
     // Use the real provider icons in the approved branded entry, even when
     // the legacy pre-account route remains active. Grant-only behavior and
     // skip-warning semantics are preserved by _onConnectTap / _onSkipTap.

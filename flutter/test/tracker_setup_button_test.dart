@@ -263,6 +263,10 @@ void main() {
       (tester) async {
     final prompts = <HealthPickerSource>[];
     var normal = 0;
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(420, 1000);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(app(
       stagingHealthDisabled: true,
       unavailable: true,

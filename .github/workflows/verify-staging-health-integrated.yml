@@ -28,6 +28,9 @@ jobs:
       - name: Focused entrypoint and consent tests
         working-directory: flutter
         run: flutter test test/staging_health_permission_review_test.dart test/staging_health_server_review_test.dart test/tracker_setup_button_test.dart test/tabs_environment_test.dart
+      - name: Actual default red locked entrypoint
+        working-directory: flutter
+        run: flutter test --dart-define=TABS_ENVIRONMENT=staging --dart-define=TABS_STAGING_APPROVED_HOST=tabs-staging.example.test --dart-define=TABS_STAGING_API_URL=https://tabs-staging.example.test test/tabs_environment_test.dart --plain-name 'staging Settings and onboarding health entry points'
       - name: Actual red candidate welcome and auth routing fixture
         working-directory: flutter
         run: flutter test --dart-define=TABS_ENVIRONMENT=staging --dart-define=TABS_STAGING_APPROVED_HOST=tabs-staging.example.test --dart-define=TABS_STAGING_API_URL=https://tabs-staging.example.test --dart-define=TABS_STAGING_HC_PERMISSION_CANDIDATE=true --dart-define=TABS_STAGING_HC_LOCAL_PREVIEW_CANDIDATE=true test/tabs_environment_test.dart
@@ -106,7 +109,7 @@ jobs:
           reports=list(pathlib.Path("../build/app").rglob("TEST-*StagingStepsPreviewPolicyTest.xml"))
           assert len(reports)==1, reports
           report=ET.parse(reports[0]).getroot()
-          assert report.get("tests")=="3", report.attrib
+          assert report.get("tests")=="4", report.attrib
           assert report.get("failures")=="0" and report.get("errors")=="0", report.attrib
           print("Verified synthetic native policy tests:", report.attrib)
           PY
